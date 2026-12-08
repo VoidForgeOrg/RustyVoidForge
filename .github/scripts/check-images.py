@@ -137,11 +137,16 @@ def filesystem_bytes(container):
             for member in tar:
                 if member.isreg():
                     total += member.size
+    except BaseException:
+        # A signal or a bad stream: stop the export, and let the first cause through.
+        export.kill()
+        export.wait()
+        raise
     finally:
         export.stdout.close()
-        err = export.stderr.read().decode("utf-8", "replace").strip()
-        if export.wait() != 0:
-            raise RuntimeError("docker export %s failed: %s" % (container, err))
+    err = export.stderr.read().decode("utf-8", "replace").strip()
+    if export.wait() != 0:
+        raise RuntimeError("docker export %s failed: %s" % (container, err))
     return total
 
 
