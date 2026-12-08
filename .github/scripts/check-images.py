@@ -16,8 +16,10 @@
             container. Docker's `.Size` depends on the image store (overlay2: unpacked; the
             containerd store: unpacked plus the compressed layers, about 1.5 times as much:
             the Phase 5 gate's QA-1), the files don't, so the bound means the same on CI and on
-            a developer's machine. `.Size` is printed beside it. The container is named after
-            this process and removed on every path, a failure or a signal included.
+            a developer's machine. `.Size` is printed beside it. The container's name carries the
+            PID and a random part (PIDs repeat across sandboxes' PID namespaces: R2's D1), and only
+            the container this run created, by the ID `docker create` returned, is removed, on
+            every path, a failure or a signal included. test-check-images.py is the regression.
 
 Usage: check-images.py --static | --built   (run from the repository root)
 Exit codes: 0 every check passed; 1 a check failed; 2 the checks couldn't run.
@@ -29,6 +31,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import uuid
 
 DOCKERFILE = "dockerfiles/Dockerfile"
 COMPOSE = "deploy/compose.images.yaml"
@@ -167,12 +170,15 @@ def built():
         user = info["Config"].get("User", "")
         check(user == USER, "%s runs as %s (got %r)" % (image, USER, user))
         check(info["Config"].get("Entrypoint") == [binary], "%s's entrypoint is its binary, exec form" % image)
-        container = "voidforge-check-images-%d-%d" % (os.getpid(), n)
+        name = "voidforge-check-images-%d-%s-%d" % (os.getpid(), uuid.uuid4().hex[:12], n)
+        container = None
         try:
-            created = docker("create", "--name", container, image)
+            created = docker("create", "--name", name, image)
             if created.returncode != 0:
+                # Not ours to remove: a failed create (a name in use) made nothing (R2's D1).
                 check(False, "docker create %s: %s" % (image, created.stderr.strip()))
                 continue
+            container = created.stdout.strip()
             size_mb = filesystem_bytes(container) / 1_000_000
             print("%s: %s, %.1f MB of files (the store's .Size: %.1f MB), user %s"
                   % (image, info["Id"], size_mb, info["Size"] / 1_000_000, user or "(root)"))
@@ -181,8 +187,9 @@ def built():
             for path in ABSENT:
                 check(docker("cp", "%s:%s" % (container, path), "-").returncode != 0, "%s holds no %s" % (image, path))
         finally:
-            # Removed on every path; "no such container" (create failed) is fine.
-            docker("rm", "--force", container)
+            # Only the container this run created, by its ID, on every path.
+            if container:
+                docker("rm", "--force", container)
 
 
 def main():
