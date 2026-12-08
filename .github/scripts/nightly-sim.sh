@@ -96,6 +96,19 @@ cleanup() {
     exit "$code"
 }
 trap cleanup EXIT
+# The bots' exit 3, said by when it happened (Phase 5 gate, 11-16). Before "N bots joined", serve
+# or dex didn't let them in. After it, serve answered 503 "catching up" mid-play: its read model
+# was more than 1 s behind, the D-066 known limit (a storage stall on the runner), and the message
+# names the bot and the request from the bots' "NOT READY:" line. Both stay infra, exit 3.
+bots_not_ready() {
+    local log=$1 what
+    if grep -qE 'sim: [0-9]+ bots joined' "$log" 2> /dev/null; then
+        what=$(grep -m1 -oE 'NOT READY: .*' "$log" | sed 's/^NOT READY: //')
+        echo "serve answered 503 'catching up' mid-play (a storage stall?): ${what:-no NOT READY line}; see D-066 known limit: commit stall (exit 3; see $log)"
+    else
+        echo "the bots weren't let in (exit 3; see $log)"
+    fi
+}
 finish() { outcome=$1; why=$2; say "$outcome: $why"; case "$outcome" in passed) exit 0 ;; infra) exit 3 ;; *) exit 1 ;; esac; }
 
 
@@ -206,7 +219,7 @@ window="$(( ( $(date +%s) - started ) / 60 + 3 ))m"
 
 case "$bots_code" in
     0) ;;
-    3) finish infra "the bots weren't let in (exit 3; see $log_dir/bots.log)" ;;
+    3) finish infra "$(bots_not_ready "$log_dir/bots.log")" ;;
     *) finish failed "the bots exited $bots_code: $(grep -m1 -E 'sim (FAILED|HTTP|LOGIN|DEADLINE)' "$log_dir/bots.log" || tail -1 "$log_dir/bots.log")" ;;
 esac
 [ "$serve_code" = 0 ] || finish failed "serve exited $serve_code, not 0, after SIGTERM (see $log_dir/serve.log)"

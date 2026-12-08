@@ -42,11 +42,13 @@ lint:
     .github/scripts/test-check-dex-parity.sh
     python3 .github/scripts/test-web-login-ready.py
     python3 .github/scripts/check-images.py --static
+    python3 .github/scripts/test-check-images.py
     python3 .github/scripts/check-nightly.py
     python3 .github/scripts/check-nightly.py --self-test
     .github/scripts/test-nightly-issue.sh
     python3 .github/scripts/test-nightly-latency.py
     .github/scripts/test-scratch-db.sh
+    .github/scripts/test-database-guard.sh
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     python3 tests/guardrails/check_no_floats.py

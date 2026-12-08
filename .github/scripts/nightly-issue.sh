@@ -53,7 +53,7 @@ if [ "$outcome" = failed ]; then
     meaning="A check failed: a defect until shown otherwise. Rerunning to green is not a fix."
 else
     title=$infra_title
-    meaning="Infrastructure wasn't ready (exit 3): a service or the database stage didn't start, so the night has no verdict on the code."
+    meaning="Infrastructure wasn't ready or stalled (exit 3): a service or the database stage didn't start, or serve answered 503 'catching up' mid-play (D-066 known limit: commit stall). The night has no verdict on the code; the run's summary says which."
 fi
 detail="$meaning
 
