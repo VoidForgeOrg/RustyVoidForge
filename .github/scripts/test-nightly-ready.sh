@@ -9,6 +9,8 @@
 #   - each one, when its service never answers, ends infra (exit 3) at its bound, saying how long
 #     it waited; serve exiting before ready ends its wait at once;
 #   - nightly-crash.sh's Postgres probe waits the same way, and ends infra at its bound.
+#   - the bots' exit 3 is said by when it happened: "weren't let in" before they joined, a 503
+#     "catching up" mid-play (the D-066 known limit) after, with the bot and the request.
 # A wait that's removed fails a "late" case; a bound that's lost hangs a "never" case into its
 # timeout.
 #
@@ -84,8 +86,25 @@ echo "ready: listening on 127.0.0.1:\$FAKE_SERVE_PORT, seq 0"
 exec python3 "$tmp/late.py" "\$FAKE_SERVE_PORT" "\$FAKE_SERVE_LATE"
 EOF
 printf '#!/usr/bin/env bash\necho "sim FAILED: the fake bots stop here" >&2\nexit 1\n' \
-    > "$tmp/target/release/voidforge-bots"
-cp "$tmp/target/release/voidforge-bots" "$tmp/target/release/voidforge-replay"
+    > "$tmp/target/release/voidforge-replay"
+# The fake bots stop the run, exit 1; with FAKE_BOTS_LOG, they write that log instead and exit 3.
+cat > "$tmp/target/release/voidforge-bots" <<'EOF2'
+#!/usr/bin/env bash
+[ -n "${FAKE_BOTS_LOG:-}" ] && { cat "$FAKE_BOTS_LOG" >&2; exit 3; }
+echo "sim FAILED: the fake bots stop here" >&2
+exit 1
+EOF2
+# The bots' exit 3 on 11-16 (run 43856271135's bots.log, verbatim): mid-play, after all joined.
+cat > "$tmp/fixture-mid-play.log" <<'EOF2'
+2026-11-16T11:18:14.279160Z  INFO sim{binary="voidforge-bots" run=n20261116111727_3288 seed=43}: voidforge_bots::sim: sim: 8 bots joined; playing for 1800 s, seed 43
+2026-11-16T11:32:47.206092Z ERROR sim{binary="voidforge-bots" run=n20261116111727_3288 seed=43}: voidforge_bots: sim NOT READY: bot5: GET /players/me: the game state is catching up; retry shortly
+sim NOT READY: bot5: GET /players/me: the game state is catching up; retry shortly
+EOF2
+# And before any joined: the join's 503 while dex's keys load.
+cat > "$tmp/fixture-not-let-in.log" <<'EOF2'
+2026-12-08T18:00:00.000000Z ERROR sim{binary="voidforge-bots" run=n1 seed=43}: voidforge_bots: sim NOT READY: bot1: POST /players: the server isn't ready; retry shortly
+sim NOT READY: bot1: POST /players: the server isn't ready; retry shortly
+EOF2
 chmod +x "$tmp/bin/"* "$tmp/target/release/"*
 # nightly-crash.sh beside a fake database.sh, which passes.
 mkdir -p "$tmp/crash"
@@ -152,6 +171,17 @@ check "sim: after its bound, said" "$(within "$(waited "$tmp/serve-never.log")" 
 sim serve-dies 0 0 0 0 0 FAKE_SERVE=dies NIGHTLY_SERVE_WAIT=60
 check "sim: serve exits before ready: infra" "$code" 3
 check "sim: at once, not at its bound" "$(within "$(waited "$tmp/serve-dies.log")" 0 5)" yes
+
+# The bots' exit 3 is said by when it happened (Phase 5 gate, 11-16): same exit, same no verdict.
+sim bots-mid-play 0 0 0 0 0 FAKE_BOTS_LOG="$tmp/fixture-mid-play.log"
+check "sim: the bots' 503 mid-play: infra" "$code" 3
+check "sim: said as mid-play, with the bot, the request and the precedent" \
+    "$(grep -c "nightly-sim: infra: serve answered 503 'catching up' mid-play (a storage stall?): bot5: GET /players/me: the game state is catching up; retry shortly; see D-066 known limit: commit stall" "$tmp/bots-mid-play.log")" 1
+check "sim: and never as not let in" "$(grep -c "weren't let in" "$tmp/bots-mid-play.log")" 0
+sim bots-not-let-in 0 0 0 0 0 FAKE_BOTS_LOG="$tmp/fixture-not-let-in.log"
+check "sim: the bots' 503 before joining: infra" "$code" 3
+check "sim: said as not let in" "$(grep -c "nightly-sim: infra: the bots weren't let in (exit 3" "$tmp/bots-not-let-in.log")" 1
+check "sim: and never as mid-play" "$(grep -c "mid-play" "$tmp/bots-not-let-in.log")" 0
 
 # crash <name> <pg late> [VAR=value...]
 crash() {

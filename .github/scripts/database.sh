@@ -47,12 +47,14 @@ read -r -a psql <<< "$PSQL"
 [ "$nightly_crash" = 1 ] || command -v sqlx > /dev/null || fail "sqlx-cli not found (docs/versions.md)"
 command -v cargo-nextest > /dev/null || fail "cargo-nextest not found (docs/versions.md)"
 
-# Everything up to the last slash is the server; the rest is the database name, without a query.
+# The guard comes first, before any psql or cargo call, for both entry points: the shared scratch-db.sh
+# (D-067's F2) refuses a URL whose query, fragment or escape could name another database than its
+# path, so `/voidforge_test?dbname=voidforge` never reaches sqlx (Phase 5 gate, P5-R2-1).
+# test-database-guard.sh is the regression.
+"$(dirname "$0")/scratch-db.sh" "$DATABASE_URL" voidforge_test > /dev/null \
+    || fail "DATABASE_URL must name the voidforge_test database plainly; this script only runs against it"
+# Past the guard, everything up to the last slash is the server.
 server=${DATABASE_URL%/*}
-name=${DATABASE_URL##*/}
-name=${name%%\?*}
-[ "$name" = voidforge_test ] \
-    || fail "DATABASE_URL names database '$name'; this script only runs against voidforge_test"
 
 migrations=crates/voidforge-store/migrations
 cli_db=_sqlx_test_cli_migrate

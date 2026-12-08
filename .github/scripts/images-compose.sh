@@ -4,7 +4,8 @@
 # `just images-compose`, after `just images` and with the stack's Postgres and a dex up.
 #
 #   1. creates its own database, voidforge_e2e_<time>_<pid>, and seeds it from the server image;
-#   2. brings up deploy/compose.images.yaml as its own project, voidforge-images, with
+#   2. brings up deploy/compose.images.yaml as this run's own project, voidforge-images-check-<pid>
+#      (never images-up's voidforge-images, whose deployment its cleanup would take down: R1-G2), with
 #      `--wait`: compose returns only once both healthchecks pass (serve's GET /openapi.json, the
 #      web's GET /), and the script checks each container's health is "healthy" and that it runs
 #      the image ID it was given;
@@ -31,7 +32,10 @@ sql() { "${psql[@]}" -c "$1" < /dev/null; }
 say() { echo "images-compose: $*" >&2; }
 # -p pins the project: an inherited COMPOSE_PROJECT_NAME outranks the file's `name:`, and set to
 # voidforge it would make the cleanup's down --remove-orphans remove the stack's containers (R1-1).
-images=(docker compose -f deploy/compose.images.yaml -p voidforge-images)
+# The name is this run's own, as e2e.sh's is, so the cleanup never takes down `just images-up`'s
+# voidforge-images (Phase 5 gate, R1-G2).
+project="voidforge-images-check-$$"
+images=(docker compose -f deploy/compose.images.yaml -p "$project")
 
 case "$db" in
     "$prefix"[0-9]*_[0-9]*) ;;
@@ -55,7 +59,7 @@ cleanup() {
     if [ "$up" = 1 ]; then
         "${images[@]}" logs --no-color > "$log_dir/compose.log" 2>&1 || true
         "${images[@]}" down --timeout 5 --remove-orphans > /dev/null 2>&1 \
-            || say "FAILED to take the project down; run: docker compose -p voidforge-images down"
+            || say "FAILED to take the project down; run: docker compose -p $project down"
     fi
     if out=$(sql "DROP DATABASE IF EXISTS \"$db\"" 2>&1); then
         say "dropped $db; logs in $log_dir"
@@ -111,4 +115,4 @@ if ! grep -q 'stopped cleanly; the final snapshot is at the log head' "$log_dir/
     failed=1
 fi
 [ "$failed" = 0 ] || exit 1
-say "PASSED: both images ran under compose (project voidforge-images), healthy, and stopped cleanly"
+say "PASSED: both images ran under compose (project $project), healthy, and stopped cleanly"
