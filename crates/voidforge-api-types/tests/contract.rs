@@ -346,14 +346,22 @@ fn every_code_has_its_ruled_status() {
             "missing_idempotency_key",
             "invalid_idempotency_key",
             "duplicate_ship_ids",
-            "invalid_query"
+            "invalid_query",
+            "invalid_username",
+            "invalid_email",
+            "invalid_password"
         ])
     );
     assert_eq!(by_status(401), set(&["missing_token", "invalid_token"]));
+    assert_eq!(by_status(403), set(&["invalid_invite"]));
     assert_eq!(by_status(404), set(&["not_found"]));
+    assert_eq!(by_status(409), set(&["username_taken", "email_taken"]));
     assert_eq!(by_status(429), set(&["rate_limited"]));
     assert_eq!(by_status(500), set(&["internal"]));
-    assert_eq!(by_status(503), set(&["busy", "unavailable"]));
+    assert_eq!(
+        by_status(503),
+        set(&["busy", "unavailable", "registration_closed"])
+    );
     let game: BTreeSet<ErrorCode> = ErrorCode::ALL
         .into_iter()
         .filter(|c| c.is_game_rule())
@@ -497,6 +505,7 @@ fn the_document_has_every_endpoint() {
         ("get", "/players/me/fleets"),
         ("get", "/leaderboard"),
         ("get", "/rules"),
+        ("post", "/register"),
         ("get", "/openapi.json"),
     ]
     .into_iter()
@@ -512,11 +521,11 @@ fn the_document_has_every_endpoint() {
         .unwrap();
     assert_eq!(radius["schema"]["minimum"], serde_json::json!(0));
     assert_eq!(radius["schema"]["maximum"], serde_json::json!(i64::MAX));
-    // The contract (D-049, T2) and the rules (D-058) are public; every other path needs a dex
+    // The contract (D-049, T2), the rules (D-058) and registration (D-073) are public; every other path needs a dex
     // token.
     for (method, path) in &paths {
         let security = &doc["paths"][path][method]["security"];
-        if path == "/openapi.json" || path == "/rules" {
+        if path == "/openapi.json" || path == "/rules" || path == "/register" {
             assert!(security.is_null(), "{path} is public: {security}");
         } else {
             assert_eq!(

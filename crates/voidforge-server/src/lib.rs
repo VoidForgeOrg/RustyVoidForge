@@ -3,7 +3,7 @@
 //! who joins the game exactly once) and the game-code mapping ([`codes`]). P3.4 adds the routes
 //! ([`api`]); P3.4s adds [`serve`], which runs them over a recovered host. P3.5 adds the
 //! [`leaderboard`], and P3.8 the rate limits ([`limit`]). P6.2 adds the [`dex`] client, which creates
-//! logins for P6.3's registration.
+//! logins for P6.3's registration ([`register`]: `POST /register`).
 
 pub mod accounts;
 pub mod api;
@@ -12,5 +12,6 @@ pub mod codes;
 pub mod dex;
 pub mod leaderboard;
 pub mod limit;
+pub mod register;
 pub mod rules_view;
 pub mod serve;

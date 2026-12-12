@@ -611,8 +611,12 @@
           "invalid_idempotency_key",
           "duplicate_ship_ids",
           "invalid_query",
+          "invalid_username",
+          "invalid_email",
+          "invalid_password",
           "missing_token",
           "invalid_token",
+          "invalid_invite",
           "not_found",
           "already_joined",
           "no_free_homeworld",
@@ -646,10 +650,13 @@
           "cargo_aboard",
           "planet_not_owned",
           "idempotency_key_conflict",
+          "username_taken",
+          "email_taken",
           "rate_limited",
           "internal",
           "busy",
-          "unavailable"
+          "unavailable",
+          "registration_closed"
         ],
         "type": "string"
       },
@@ -1700,6 +1707,54 @@
           "intake_g_per_h",
           "ingots_per_ore",
           "output_g_per_h"
+        ],
+        "type": "object"
+      },
+      "RegisterAccepted": {
+        "additionalProperties": false,
+        "description": "A login was created: log in through dex with the email address and password.",
+        "properties": {
+          "username": {
+            "description": "The username as stored (trimmed, case kept).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "type": "object"
+      },
+      "RegisterRequest": {
+        "additionalProperties": false,
+        "description": "A registration. Every field is required and no other field is accepted. Neither the invite\nnor the password is ever logged, echoed or stored by the API: `Debug` prints neither.",
+        "properties": {
+          "email": {
+            "description": "The login's email address: printable ASCII, at most 254 bytes, one `@`. Surrounding\nwhitespace is trimmed. dex lowercases it.",
+            "maxLength": 254,
+            "minLength": 3,
+            "type": "string"
+          },
+          "invite": {
+            "description": "The environment's invite secret, from the invite.",
+            "type": "string"
+          },
+          "password": {
+            "description": "At least 8 characters (Unicode scalar values), at most 72 bytes of UTF-8, and no control\ncharacters. Never trimmed or changed.",
+            "minLength": 8,
+            "type": "string"
+          },
+          "username": {
+            "description": "3 to 20 ASCII letters, digits, `-` or `_`, starting with a letter; unique ignoring case;\n`you` and `unowned` are reserved. Surrounding whitespace is trimmed.",
+            "maxLength": 20,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "required": [
+          "invite",
+          "username",
+          "email",
+          "password"
         ],
         "type": "object"
       },
@@ -2908,6 +2963,119 @@
           }
         ],
         "summary": "The player's own fleets; no one sees another player's.",
+        "tags": [
+          "paths"
+        ]
+      }
+    },
+    "/register": {
+      "post": {
+        "operationId": "post_register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterAccepted"
+                }
+              }
+            },
+            "description": "The login was created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "malformed_body, invalid_username, invalid_email, invalid_password"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "invalid_invite"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "username_taken (case ignored) or email_taken (dex has a login with this email)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "rate_limited: over the global registration cap, with Retry-After",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds until the cap admits one registration",
+                "schema": {
+                  "format": "int64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "internal: something failed, possibly after dex created the login, so logging in may work"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "unavailable (dex can't be reached, with Retry-After), or registration_closed (no invite is configured; no Retry-After)",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds before a retry is worth trying; only with unavailable",
+                "schema": {
+                  "format": "int64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Create a login for an invited person (P6.3, D-073). Public: no token, and no per-player\nlimit; a global cap bounds it instead. The checks run in this order, and the first refusal\nanswers: the body; whether registration is open; the invite (constant time, before any\nother work); the username, email and password; the cap; the username's uniqueness; dex.\nThen log in through dex with the email address and password; the first call joins as\nusual (D-047).",
         "tags": [
           "paths"
         ]

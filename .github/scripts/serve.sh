@@ -21,5 +21,8 @@ esac
 # binary wherever cargo builds it (CARGO_TARGET_DIR included), and on Unix it execs the binary in
 # its own place, so after this exec Ctrl-C and SIGTERM reach serve itself, which stops with its
 # final snapshot. (Compose runs the binary directly, never `just`: D-050.)
+# Registration is open locally with the TEST-ONLY invite (P6.3, D-073); set
+# VOIDFORGE_REGISTER_INVITE to use another; run serve yourself without it for a closed registration.
+VOIDFORGE_REGISTER_INVITE="${VOIDFORGE_REGISTER_INVITE-test-only-invite-not-a-secret-0123456789ab}" \
 VOIDFORGE_DATABASE_URL="postgres://voidforge:voidforge-local-test-password@localhost:5432/$db" \
     SQLX_OFFLINE=true exec cargo run -q -p voidforge-server --locked -- serve --rules "$rules"

@@ -2177,3 +2177,54 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **Config:** `serve --dex-grpc` / `VOIDFORGE_DEX_GRPC`, default `http://127.0.0.1:5557`. Anything but an `http://` URL is a usage error (exit 2) before the database is opened. `serve` builds the client without connecting and holds it in the API state.
 - Proof (slice 58, on a scratch project with the CI dex config; the owner's stack stopped and untouched): `tests/dex_grpc.rs`, nine tests: dex down and a silent dex (no dex needed, in the test job), and against the real dex a created login logs in with its subject, a duplicate, a static user's email, the 72-byte pair, the email's case, the cost bounds and the no-secret capture (the e2e job and `just dex-test`). Seven mutants of the module (the bool ignored, the static match removed, a wrong connector, the hash logged, the hash in `Other`, 71 bytes hashed, a timeout as `Other`) each failed at least one test, and so did two for review-r2's repair (dex's text kept in `Other`, dex's text logged).
 - Where it's recorded: `crates/voidforge-server/src/dex/`, `crates/voidforge-server/proto/dex/`, `.github/scripts/gen-dex-proto.sh` and `check-dex-proto.sh`, `deny.toml`, `docs/versions.md`, the CI lint and e2e jobs and the justfile (`lint`, `dex-test`).
+
+### D-073: `POST /register`: the invite, the cap, the username table and the half-done states
+
+- Date and package: 2026-12-12, P6.3 (iteration 2, Phase 6; slice 59). Built by dev-build. The lead approved the proposal (slices/59-p6-3-register/PROPOSAL.md) at 14:39Z with four rulings, and review-r1's pre-build notes (C1 to C5) are folded in.
+- Decision:
+  - **The order.** The first refusal answers:
+    1. The body: at most 4 KiB, `application/json`, exactly `invite`, `username`, `email` and `password` as strings. Otherwise 400 `malformed_body` with **one fixed message**: serde's and axum's text can quote a value, so neither is returned or logged (R1's C4).
+    2. Whether registration is open.
+    3. **The invite**, before any database read, hashing or dex call (Decision 6).
+    4. Validation: username, then email, then password.
+    5. **The cap.**
+    6. The username's row.
+    7. bcrypt and dex's `CreatePassword`.
+    8. The row confirmed, then 201 `{"username": …}`.
+  - **The invite** (Decision 5): `serve --register-invite` / `VOIDFORGE_REGISTER_INVITE`, never printed. Only its SHA-256 digest is kept, and a candidate's digest is compared with `subtle`'s constant-time equality. Comparing digests also hides the secret's length, which a slice compare would leak (R1's C1). **Unset, registration is closed**: 503 `registration_closed` with no Retry-After, and serve logs that at INFO. **Set but weak, serve refuses to start** (exit 2, before the database): fewer than 32 bytes, empty included, more than 1,024, or anything outside printable ASCII without spaces. The lead ruled this over R1's "treat as closed": an operator who set a secret meant registration to be open, so a quiet close would be graceful degradation. Wrong invites never count toward the cap, so only the secret's entropy bounds guessing. The invite is read only from the body; the request span carries the route, never the URI (D-064). CI and local use the TEST-ONLY `test-only-invite-not-a-secret-0123456789ab`. `deploy/compose.images.yaml` passes the variable through only when it is set: unset stays closed, while an empty value would refuse to start.
+  - **Validation.** Surrounding ASCII whitespace is trimmed from the username and the email; the password is never changed.
+    - **username** (`invalid_username`): `^[A-Za-z][A-Za-z0-9_-]{2,19}$`. `you` and `unowned` are reserved in any case (phase6-ux §8). Stored as typed, unique ignoring case.
+    - **email** (`invalid_email`): at most 254 bytes of printable ASCII without spaces, exactly one `@`, a local part of 1 to 64 bytes, and a domain of 1 to 253 bytes with at least two labels, none empty and none starting or ending with `-`. This refuses the empty and 5 MB values dex accepts (D-072). It goes to dex as given; dex lowercases it. **Known limit:** internationalized addresses are refused, which keeps one ASCII case rule on both sides.
+    - **password** (`invalid_password`): at least 8 characters (Unicode scalar values), at most 72 UTF-8 bytes, and **no control characters**, so no NUL either (R1's C5).
+  - **The cap:** one global GCRA, in D-054's form with a period in milliseconds. `--register-per-minute` (1 to 60, default 6) and `--register-burst` (1 to 20, default 3). One slot is taken atomically under a mutex and never refunded. It is taken after validation and before the first database or dex work, so it counts every attempt that reaches the database, bcrypt or dex: username_taken, email_taken (hashed, then refused, QA's I2), the resolution calls and the successes. Wrong invites, closed answers, malformed bodies and validation failures do no expensive work and are not counted. Counting them would let one invite holder's typos spend everyone's slots and turn a useful 400 into a 429. The refusal is 429 `rate_limited`, with Retry-After set to the real time until a slot conforms (rounded up, at least 1). It logs at WARN at most once a minute.
+  - **The username table** (`0005_usernames.sql`): `(issuer, subject)` primary key, the same key as `accounts` (the lead's ruling, which supersedes "subject alone"). It holds `dex_user_id` (a UUIDv7, unique), `username` (the rules as a CHECK, reserved names included), `reserved_at` and `confirmed_at`, with a unique index on `lower(username)`. That index closes the race Decision 4 accepted. **No email column**: dex holds it (data minimisation, ruled). The username is shown only to its owner this iteration (NOTES 12:48Z). `OWN_TABLES` gains it, so seeding a migrated database still treats it as Voidforge's own.
+  - **The half-done states.** The dex user ID is chosen before dex is called (`DexClient::create_login_as`), so the row is written first, *pending*, with its subject. It is confirmed after dex creates the login.
+    - **dex says taken** (either shape): the row is deleted, since dex certainly didn't create this ID. 409 `email_taken`.
+    - **gRPC `Unavailable`**: 503 `unavailable`, Retry-After 5, row kept.
+    - **A timeout** (P6.2's `Unavailable` is split: `NoAnswer` is `DeadlineExceeded` or tonic's "Timeout expired"), the overall bound, or any other dex refusal: 500 `internal` ("may or may not; try logging in first"), row kept.
+    - **The confirm failing after dex created the login**: 500, row kept.
+  - **Resolving a pending row** happens lazily, only when a reservation collides with it:
+    - confirmed → 409 `username_taken`;
+    - pending → dex's `ListPasswords` finds the row's user ID (no lookup by ID exists; at the pre-alpha's scale, listing is fine):
+      - found, with the submitted email (lowercased) and `VerifyPassword` true → the same person's half-done registration: the row is confirmed, 201;
+      - found otherwise → confirmed, 409;
+      - not found and older than the grace → reclaimed (a conditional delete), then reserved again once;
+      - not found and younger → 503 `unavailable` with Retry-After set to the rest of the grace;
+      - dex down → 503.
+    - **The bounds:** the grace is **60 s**, and the whole of hashing plus `CreatePassword` sits under one overall bound of **20 s**: the wait for a blocking thread, bcrypt at cost 12, the 2 s connect and the 5 s request. That overall bound is well inside the grace, so a row whose registration is still in flight is never reclaimed (R1's probe). A row's age is measured by the database's clock.
+    - **Known limits:** a dex that commits a timed-out `CreatePassword` more than 60 s late, after someone else has reclaimed the name, would leave two dex users with one username claim. `ListPasswords` lists every dex user, but only on a collision with a pending row. A pending row with a real login stays pending until a collision confirms it, which is harmless: it still holds the name.
+  - **Codes** (the names dev-design's phase4-ux §6.1 rows carry, 51 codes in total):
+    - new: `invalid_username`, `invalid_email` and `invalid_password` (400), `invalid_invite` (403), `username_taken` and `email_taken` (409), `registration_closed` (503);
+    - reused: `malformed_body`, `rate_limited`, `unavailable`, `internal`.
+    - Both of dex's taken shapes are `email_taken`. **`email_taken` tells an invite holder that an account exists for that email**; phase6-ux §4.2 accepts this disclosure, recorded here.
+    - `/openapi.json` documents the path, its body (with bounds) and every answer. The route-parity check allows `/register`'s 503 without Retry-After, since only `unavailable` carries one.
+  - **No secrets:** `RegisterRequest`'s `Debug` prints nothing. The invite and password are held in `Zeroizing`. Every `/register` message is fixed text. Logs carry outcome labels and the dex user ID only, never the email, username or subject (D-047's habit). The resolution's `VerifyPasswordReq` (generated, with a `Debug` that would print the password) is never formatted.
+  - **Dependencies:** sha2 0.11.1 and subtle 2.6.1, direct in voidforge-server. Both were already in the tree (sqlx-postgres, bcrypt), so there is no new crate or duplicate (`cargo deny check bans` passes).
+  - D-054's per-player limits and the web's session cap are unchanged; `/register` takes no `Player`. Per-IP limits stay with the deployment plan (D-070).
+- Proof (slice 59; scratch project vf-p63; the owner's stack stopped and untouched, and the dex image built under a scratch tag, never `voidforge-dex:local`): see PROOF.md.
+  - `tests/register.rs`, through the real route and layers with a fake dex and an in-memory store, stages every answer and half-done state, R1's late-committing dex and the no-secret capture.
+  - `tests/database.rs` covers the table's constraints by effect and concurrent reservations.
+  - `tests/dex_grpc.rs` covers the resolution calls and multibyte passwords at both bounds against the real dex.
+  - `tests/cli.rs` covers the weak invite and the cap's flags.
+  - The e2e job's `register-check.py` registers through serve, logs in through dex and joins on the first `/players/me`. e2e.sh then greps serve's log for the invite and the password.
+- Where it's recorded: `crates/voidforge-server/src/register.rs`, `src/dex/mod.rs` (`create_login_as`, `email_of`, `verify`, `NoAnswer`), `crates/voidforge-store/migrations/0005_usernames.sql` and `src/usernames.rs`, `crates/voidforge-api-types/src/{error,register,lib}.rs` and `openapi.json`, `crates/voidforge-web/src/messages.rs` (the copy from phase4-ux §6.1), `.github/scripts/e2e.sh` and `register-check.py`, `deploy/compose.images.yaml`, `docs/versions.md`.

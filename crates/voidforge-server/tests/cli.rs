@@ -201,9 +201,37 @@ fn serve_usage_settings_and_a_bad_url() {
         assert_eq!(code, 2, "--dex-grpc {address}: {out}");
         assert!(out.contains("http://"), "{out}");
     }
+    // Registration (P6.3, D-073): a weak invite refuses to start, before the database, and is
+    // never printed; the cap's flags are bounded.
+    assert!(help.contains("VOIDFORGE_REGISTER_INVITE"), "{help}");
+    let short = "x".repeat(31);
+    let spaced = format!("{} y", "x".repeat(40));
+    let non_ascii = format!("{}é", "x".repeat(40));
+    for (invite, says) in [
+        ("", "at least 32"),
+        (short.as_str(), "31 bytes"),
+        (spaced.as_str(), "printable ASCII"),
+        (non_ascii.as_str(), "printable ASCII"),
+    ] {
+        let (code, out) = serve(&["--register-invite", invite], bad);
+        assert_eq!(code, 2, "invite {invite:?}: {out}");
+        assert!(out.contains(says), "{out}");
+        if !invite.is_empty() {
+            assert!(!out.contains(invite), "the invite was printed: {out}");
+        }
+    }
+    for (flag, over) in [("--register-per-minute", "61"), ("--register-burst", "21")] {
+        for bad_value in ["0", over] {
+            let (code, out) = serve(&[flag, bad_value], bad);
+            assert_eq!(code, 2, "{flag} {bad_value}: {out}");
+        }
+    }
     let (code, out) = serve(&[], bad);
     assert_eq!(code, 4, "{out}");
     assert!(!out.contains("secret-password"), "{out}");
+    // A 32-byte invite passes the startup check (and the run fails later, at the database).
+    let (code, out) = serve(&["--register-invite", &"k".repeat(32)], bad);
+    assert_eq!(code, 4, "{out}");
     let (code, out) = serve(&[], Some("not a url"));
     assert_eq!(code, 4, "{out}");
     assert!(out.contains("not a Postgres URL"), "{out}");

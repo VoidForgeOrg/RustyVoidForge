@@ -289,6 +289,26 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
         ErrorCode::PlanetNotOwned => {
             "The fleet isn't at one of your planets, so it can't unload there. Move it to one of your planets first."
         }
+        // The registration codes (P6.3): §6.1 gives both contexts the register page's copy.
+        ErrorCode::InvalidUsername => {
+            "Choose a username of 3 to 20 letters, digits, - or _, starting with a letter."
+        }
+        ErrorCode::InvalidEmail => {
+            "Enter an email address, like name@example.com. Addresses with accented letters or other non-ASCII characters aren't accepted yet."
+        }
+        ErrorCode::InvalidPassword => {
+            "Choose a password of at least 8 characters and at most 72 bytes. Most letters and digits are 1 byte each; accented letters, symbols and emoji are 2 to 4."
+        }
+        ErrorCode::InvalidInvite => {
+            "That invite code isn't right. Check it against your invite, or open the invite link again."
+        }
+        ErrorCode::UsernameTaken => "That username is taken. Choose another.",
+        ErrorCode::EmailTaken => {
+            "That email address already has an account. If it's yours, log in instead."
+        }
+        ErrorCode::RegistrationClosed => {
+            "Registration is closed, so your account wasn't created. Trying again won't change that."
+        }
         // 422, the protocol.
         ErrorCode::IdempotencyKeyConflict => {
             "That form was already used for a different order, so this one wasn't sent. The page has fresh forms now: submit it again."
@@ -433,7 +453,10 @@ mod tests {
                 continue;
             }
             let heading = order_retry_heading(&e);
-            if m.copy.contains("your order wasn't sent") {
+            // registration_closed (P6.3) is the register page's copy: nothing was created.
+            if m.copy.contains("your order wasn't sent")
+                || m.copy.contains("your account wasn't created")
+            {
                 assert_eq!(heading, "Not sent yet", "{code:?}");
             } else {
                 assert!(
@@ -451,6 +474,7 @@ mod tests {
                 (ErrorCode::Internal, "Not confirmed yet"),
                 (ErrorCode::Busy, "Not sent yet"),
                 (ErrorCode::Unavailable, "Not sent yet"),
+                (ErrorCode::RegistrationClosed, "Not sent yet"),
             ]
         );
         for e in [

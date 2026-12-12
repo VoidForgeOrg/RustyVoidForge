@@ -369,8 +369,14 @@ async fn api_with(
         limiter: limiter
             .unwrap_or_else(|| Arc::new(Limiter::new(GENEROUS, Arc::new(Instant::now)))),
         rules: rules_body,
-        dex: voidforge_server::dex::DexClient::new(voidforge_server::dex::DEFAULT_DEX_GRPC)
-            .unwrap(),
+        // Registration closed: tests/register.rs covers `/register` itself.
+        registrar: Arc::new(voidforge_server::register::for_serve(
+            None,
+            voidforge_server::register::Cap::new(6, 3, Arc::new(Instant::now)),
+            "http://127.0.0.1:5556/dex".to_owned(),
+            voidforge_store::usernames::PgUsernames::new(PgPool::connect(&url).await.unwrap()),
+            voidforge_server::dex::DexClient::new(voidforge_server::dex::DEFAULT_DEX_GRPC).unwrap(),
+        )),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -524,6 +530,12 @@ impl Drop for Api {
                 "{method} {route} answered {status}, which the document doesn't declare"
             );
             for (header, sent) in [("Retry-After", retry), ("WWW-Authenticate", www)] {
+                // `/register`'s 503 is `unavailable` (with Retry-After) or `registration_closed`
+                // (without: it stays closed); the document declares the header for the first.
+                let optional = route == "/register" && *status == 503 && header == "Retry-After";
+                if optional && !*sent {
+                    continue;
+                }
                 assert_eq!(
                     *sent,
                     !declared["headers"][header].is_null(),
@@ -1887,7 +1899,7 @@ async fn every_authenticated_route_is_limited_and_the_contract_never_is(pool: Pg
     let concrete = |path: &str| -> String {
         match path {
             "/commands" | "/players/me" | "/players/me/fleets" | "/leaderboard" | "/rules"
-            | "/openapi.json" => path.to_owned(),
+            | "/openapi.json" | "/register" => path.to_owned(),
             "/planets/{id}" => format!("/planets/{}", api.ids.alice_home.0),
             "/planets" => "/planets?near=0,0,0&radius=1".to_owned(),
             other => panic!("a new route, {other}: say here how to call it"),
@@ -1895,7 +1907,7 @@ async fn every_authenticated_route_is_limited_and_the_contract_never_is(pool: Pg
     };
     let mut n = 0;
     let all = routes();
-    assert_eq!(all.len(), 8, "the table this test was written against");
+    assert_eq!(all.len(), 9, "the table this test was written against");
     for route in all {
         let path = concrete(route.path);
         // A full budget for each route.
@@ -1905,7 +1917,11 @@ async fn every_authenticated_route_is_limited_and_the_contract_never_is(pool: Pg
             for _ in 0..50 {
                 n += 1;
                 let r = api.call(&route.method, &path, ALICE_SUB, n).await;
-                assert_eq!(r.status, 200, "{} {path}: {r:?}", route.method);
+                // `/register` has no per-player limit (its global cap is tests/register.rs's).
+                // The body here is a command, not a registration, so it answers 400 every time,
+                // never 429.
+                let ok = if route.path == "/register" { 400 } else { 200 };
+                assert_eq!(r.status, ok, "{} {path}: {r:?}", route.method);
             }
             continue;
         }

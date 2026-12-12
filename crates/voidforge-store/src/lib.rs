@@ -16,6 +16,7 @@ pub mod golden;
 pub mod log;
 pub mod replay;
 pub mod snapshot;
+pub mod usernames;
 pub mod verify;
 
 use sqlx::PgPool;
@@ -106,12 +107,13 @@ pub enum BootstrapError {
 }
 
 /// The tables Voidforge's migrations create, and sqlx's own bookkeeping.
-const OWN_TABLES: [&str; 5] = [
+const OWN_TABLES: [&str; 6] = [
     "_sqlx_migrations",
     "snapshots",
     "log_records",
     "accounts",
     "universe",
+    "usernames",
 ];
 
 /// Refuses a database that isn't empty **before anything is migrated**, so a refused seed writes

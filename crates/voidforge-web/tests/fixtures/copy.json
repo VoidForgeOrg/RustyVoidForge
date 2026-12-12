@@ -161,6 +161,34 @@
    "page": "That form was already used for a different order, so this one wasn't sent. The page has fresh forms now: submit it again.",
    "command": "That form was already used for a different order, so this one wasn't sent. The page has fresh forms now: submit it again."
   },
+  "invalid_invite": {
+   "page": "That invite code isn't right. Check it against your invite, or open the invite link again.",
+   "command": "That invite code isn't right. Check it against your invite, or open the invite link again."
+  },
+  "username_taken": {
+   "page": "That username is taken. Choose another.",
+   "command": "That username is taken. Choose another."
+  },
+  "email_taken": {
+   "page": "That email address already has an account. If it's yours, log in instead.",
+   "command": "That email address already has an account. If it's yours, log in instead."
+  },
+  "invalid_username": {
+   "page": "Choose a username of 3 to 20 letters, digits, - or _, starting with a letter.",
+   "command": "Choose a username of 3 to 20 letters, digits, - or _, starting with a letter."
+  },
+  "invalid_email": {
+   "page": "Enter an email address, like name@example.com. Addresses with accented letters or other non-ASCII characters aren't accepted yet.",
+   "command": "Enter an email address, like name@example.com. Addresses with accented letters or other non-ASCII characters aren't accepted yet."
+  },
+  "invalid_password": {
+   "page": "Choose a password of at least 8 characters and at most 72 bytes. Most letters and digits are 1 byte each; accented letters, symbols and emoji are 2 to 4.",
+   "command": "Choose a password of at least 8 characters and at most 72 bytes. Most letters and digits are 1 byte each; accented letters, symbols and emoji are 2 to 4."
+  },
+  "registration_closed": {
+   "page": "Registration is closed, so your account wasn't created. Trying again won't change that.",
+   "command": "Registration is closed, so your account wasn't created. Trying again won't change that."
+  },
   "rate_limited": {
    "command": "Too many requests at once. Try again in a moment; your order wasn't sent.",
    "page": "Too many requests at once. Try again in a moment."

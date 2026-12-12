@@ -28,6 +28,9 @@ services:
       VOIDFORGE_DATABASE_URL: ${VOIDFORGE_DATABASE_URL:?name a scratch database; never voidforge}
       VOIDFORGE_ISSUER: ${VOIDFORGE_ISSUER:-http://localhost:5556/dex}
       VOIDFORGE_LEADERBOARD_SECS: ${VOIDFORGE_LEADERBOARD_SECS:-60}
+      # Passed through only when set: unset, registration is closed; an empty value would refuse
+      # to start (D-073).
+      VOIDFORGE_REGISTER_INVITE:
       # Empty means no export (D-016); `just images-up` names the stack's collector.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RUST_LOG: ${RUST_LOG:-info}

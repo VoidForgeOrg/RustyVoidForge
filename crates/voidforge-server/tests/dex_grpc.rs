@@ -111,7 +111,8 @@ async fn dex_down_is_unavailable() {
     );
 }
 
-/// A dex that accepts the connection and never answers: `Unavailable`, at the request timeout.
+/// A dex that accepts the connection and never answers: `NoAnswer` (P6.3 split it from
+/// `Unavailable`: a timeout's outcome is unknown, D-073), at the request timeout.
 #[tokio::test]
 async fn a_silent_dex_is_unavailable() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -135,7 +136,7 @@ async fn a_silent_dex_is_unavailable() {
         .create_login("x@voidforge.test", "x", &password("long-enough"))
         .await
         .unwrap_err();
-    assert_eq!(error, CreateLoginError::Unavailable);
+    assert_eq!(error, CreateLoginError::NoAnswer);
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "{:?}",
@@ -404,4 +405,92 @@ async fn no_secret_reaches_a_log_or_an_error() {
             "{needle:?} reached an error:\n{shown}"
         );
     }
+}
+
+// --- P6.3's calls (D-073) ---
+
+/// `create_login_as` uses the caller's ID, so the subject is known before dex is asked; then
+/// `email_of` finds the login by that ID (lowercased, as dex stores it), and `verify` tells the
+/// right password from a wrong one, without logging in.
+#[tokio::test]
+#[ignore = "needs dex with the password grant: DEX_CONFIG=config.ci.yaml just up"]
+async fn the_resolution_calls_find_and_verify_a_login_by_its_id() {
+    let (email, username) = fresh("p63-resolve");
+    let id = uuid::Uuid::now_v7();
+    let mixed = email.to_uppercase();
+    let created = client()
+        .create_login_as(id, &mixed, &username, &password("correct horse battery"))
+        .await
+        .unwrap();
+    assert_eq!(created.user_id, id);
+    assert_eq!(
+        created.subject,
+        voidforge_server::dex::subject_for(&id.to_string(), "local")
+    );
+    let claims = login(&email, b"correct horse battery").await.unwrap();
+    assert_eq!(claims["sub"], created.subject.as_str());
+    assert_eq!(client().email_of(id).await.unwrap(), Some(email.clone()));
+    assert_eq!(client().email_of(uuid::Uuid::now_v7()).await.unwrap(), None);
+    assert!(
+        client()
+            .verify(&email, &password("correct horse battery"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !client()
+            .verify(&email, &password("correct horse batterY"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !client()
+            .verify(
+                "nobody-p63@voidforge.test",
+                &password("correct horse battery")
+            )
+            .await
+            .unwrap()
+    );
+}
+
+/// R1's C5: Rust hashes and Go verifies. Exactly 72 bytes of multibyte characters (24 €) and 8
+/// multibyte characters (the minimum, counted in characters) both log in.
+#[tokio::test]
+#[ignore = "needs dex with the password grant: DEX_CONFIG=config.ci.yaml just up"]
+async fn multibyte_passwords_at_both_bounds_log_in() {
+    for text in ["€".repeat(24), "éééééééé".to_owned()] {
+        let (email, username) = fresh("p63-mb");
+        client()
+            .create_login(&email, &username, &password(&text))
+            .await
+            .unwrap();
+        assert!(login(&email, text.as_bytes()).await.is_some(), "{text}");
+    }
+}
+
+/// dex down for the resolution calls: `Unavailable`, as for a create.
+#[tokio::test]
+async fn the_resolution_calls_report_dex_down() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let down = DexClient::with_timeouts(
+        &format!("http://127.0.0.1:{port}"),
+        Duration::from_millis(500),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(
+        down.email_of(uuid::Uuid::now_v7()).await.unwrap_err(),
+        CreateLoginError::Unavailable
+    );
+    assert_eq!(
+        down.verify("a@b.co", &password("12345678"))
+            .await
+            .unwrap_err(),
+        CreateLoginError::Unavailable
+    );
 }

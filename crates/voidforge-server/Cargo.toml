@@ -28,6 +28,8 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
 tonic.workspace = true
 tonic-prost.workspace = true
 tracing.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 uuid.workspace = true
 voidforge-api-types.workspace = true
 voidforge-host.workspace = true
