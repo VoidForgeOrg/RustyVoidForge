@@ -31,11 +31,12 @@ does.
   8  logout:       a GET can't log out; the POST does and says so, and the old cookie is logged
                    out too
   9  second login: dex shows its password form again (A2: no silent login)
-  R  register:     phase6-ux §9's steps 2 to 7 (P6.4, D-074), with --invite, in fresh browsers:
-                   the empty and the invite-link forms; a wrong invite is 403 with the invite
+  R  register:     phase6-ux §9's steps 1 to 7 (P6.4, D-074; P6.5), with --invite, in fresh
+                   browsers: the logged-out / is the landing page, whose Register link opens the
+                   empty form; the invite-link form; a wrong invite is 403 with the invite
                    emptied and the rest kept; the right one is 303 to /, which says the account is
-                   ready; the same again is 409 username_taken; the new email and password log in
-                   through dex to "Your empire", "Logged in as <username>" and the welcome note,
+                   ready above the landing page; the same again is 409 username_taken; its Log in
+                   link and the new email and password log in through dex to "Your empire", "Logged in as <username>" and the welcome note,
                    then play the forms' MVP loop (5c) as that player; logged in, /register is
                    303 to / with "You're already logged in"
   10 no secrets:   no token, code, state or the client secret in any page or the web app's log;
@@ -303,8 +304,8 @@ def forward_ready(port, proc):
     return False
 
 
-def start_login(web, dex_origin):
-    status, headers, _ = web.request(WEB + "/login")
+def start_login(web, dex_origin, path="/login"):
+    status, headers, _ = web.request(WEB + path)
     if status != 303:
         raise RuntimeError("/login answered %s" % status)
     return headers["Location"], set_cookie_header(headers)
@@ -752,8 +753,14 @@ def field_value(body, name):
     return html.unescape(value.group(1)) if value else None
 
 
+def landing_links(body):
+    """The landing page's Register and Log in hrefs (phase6-ux §3), or (None, None)."""
+    m = re.search(r'<a href="([^"]*)">Register</a> · Already registered\? <a href="([^"]*)">Log in</a>', body)
+    return (html.unescape(m.group(1)), html.unescape(m.group(2))) if m else (None, None)
+
+
 def register_walk(args, issuer, origin):
-    """Step R: phase6-ux §9's steps 2 to 7 against the run's serve and dex, in fresh browsers, with
+    """Step R: phase6-ux §9's steps 1 to 7 against the run's serve and dex, in fresh browsers, with
     a fresh username and email. Returns (the pages, the password, the wrong invite) for step 10."""
     web, dex = Browser(), Browser()
     suffix = os.urandom(4).hex()
@@ -761,8 +768,16 @@ def register_walk(args, issuer, origin):
     password, wrong = "walk-pw-" + os.urandom(6).hex(), "wrong-invite-" + suffix
     post = lambda form: web.request(WEB + "/register", data=urllib.parse.urlencode(form).encode(), method="POST")
 
-    # 2. The empty form, then the invite link's.
-    status, headers, body = web.request(WEB + "/register")
+    # 1. The logged-out / is the landing page, linking to /register and /login (P6.5).
+    status, headers, body = web.request(WEB + "/")
+    register, login = landing_links(body)
+    check(status == 200 and "<h1>Voidforge</h1>" in body and "<h2>How to start</h2>" in body
+          and register == "/register" and login == "/login" and set_cookie_header(headers) is None,
+          "landing: the logged-out / explains Voidforge and links to /register and /login, and makes no session",
+          "%s %s" % (status, body[:400]))
+
+    # 2. Follow Register: the empty form. Then the invite link's.
+    status, headers, body = web.request(WEB + (register or "/register"))
     check(status == 200 and "<h1>Register</h1>" in body and field_value(body, "invite") == ""
           and field_value(body, "password") is None and set_cookie_header(headers) is None,
           "register: the empty form, and no session", "%s %s" % (status, body[:300]))
@@ -785,8 +800,10 @@ def register_walk(args, issuer, origin):
         raise Failed("POST /register with the right invite answered %s, not 303: %s" % (status, body[:400]))
     check(headers.get("Location") == "/", "register: 201 from the API is a 303 to /", headers.get("Location"))
     status, _, body = web.request(WEB + "/")
-    check("Your account is ready. Log in with your email address and password." in body and "Logged in" not in body,
-          "register: / says the account is ready", body[:300])
+    ready = body.find("Your account is ready. Log in with your email address and password.")
+    login = landing_links(body)[1]
+    check(0 <= ready < body.find("<h1>Voidforge</h1>") and "Logged in" not in body and login == "/login",
+          "register: / says the account is ready, above the landing page", body[:300])
 
     # 5. The same again: the username is taken (P6.3 reserves it before dex).
     status, _, body = post(form)
@@ -794,8 +811,8 @@ def register_walk(args, issuer, origin):
           and field_value(body, "password") is None,
           "register: the same again is 409 username_taken, the invite kept", "%s %s" % (status, body[:400]))
 
-    # 6. Log in with the new email and password, and play.
-    location, _ = start_login(web, origin)
+    # 6. Follow Log in, with the new email and password, and play.
+    location, _ = start_login(web, origin, login or "/login")
     shown, callback = dex_login(dex, location, origin, email, password)
     check(shown, "register: dex shows its password form for the new login")
     status, _, _ = web.request(callback)

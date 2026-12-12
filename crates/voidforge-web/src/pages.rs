@@ -226,7 +226,20 @@ fn freshness(
     }
 }
 
-/// Home, logged out.
+/// phase6-ux §7: the landing page's paragraphs, in order (P6.5).
+pub const LANDING_WHAT: &str =
+    "A persistent space strategy game: build an empire across a universe of free-floating planets.";
+/// phase6-ux §7: the landing page's second paragraph.
+pub const LANDING_START: &str = "You start with a homeworld whose Drill mines iron ore and whose Refinery turns it into ingots. Spend the ingots on more buildings and a Shipyard, then send Colony Ships to claim new planets, with Cargo Vessels to supply them, because a new colony starts empty.";
+/// phase6-ux §7: the landing page's third paragraph.
+pub const LANDING_AWAY: &str = "The game keeps running while you're away: mines keep mining and fleets keep flying. Your score counts everything you own, and the leaderboard shows where you stand.";
+/// phase6-ux §7: the landing page's `<h2>`.
+pub const LANDING_HOW: &str = "How to start";
+/// phase6-ux §7: the landing page's fourth paragraph, under the `<h2>`.
+pub const LANDING_REGISTER: &str = "Voidforge is in a closed pre-alpha, so you need an invite to register. Register with your invite, a username, your email address and a password, then log in with the email address and password.";
+
+/// Home, logged out: the landing page (phase6-ux §3; P6.5). A one-shot notice, if any, is above
+/// the `<h1>`.
 #[must_use]
 pub fn home_logged_out(notice: Option<Notice>, login_href: &str, fast: bool) -> Markup {
     layout(
@@ -236,7 +249,6 @@ pub fn home_logged_out(notice: Option<Notice>, login_href: &str, fast: bool) -> 
             ..Frame::default()
         },
         html! {
-            h1 { "Voidforge" }
             @match notice {
                 Some(Notice::Expired) => p { strong { (EXPIRED) } },
                 Some(Notice::LoggedOut) => p { strong { (LOGGED_OUT) } },
@@ -245,8 +257,17 @@ pub fn home_logged_out(notice: Option<Notice>, login_href: &str, fast: bool) -> 
                 Some(Notice::Registered) => p { strong { (REGISTERED) } },
                 None => {}
             }
-            p { "A persistent space strategy game. Log in to play." }
-            p { a href=(login_href) { "Log in" } }
+            h1 { "Voidforge" }
+            p { (LANDING_WHAT) }
+            p { (LANDING_START) }
+            p { (LANDING_AWAY) }
+            h2 { (LANDING_HOW) }
+            p { (LANDING_REGISTER) }
+            p {
+                a href="/register" { "Register" }
+                " · Already registered? "
+                a href=(login_href) { "Log in" }
+            }
         },
     )
 }

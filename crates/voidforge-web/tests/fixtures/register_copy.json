@@ -45,7 +45,14 @@
       "status": 409
     }
   },
-  "source": "phase6-ux.md §4.2 and §4.4 (dev-design), extracted mechanically for P6.4's copy test",
+  "landing": {
+    "h2": "How to start",
+    "paragraph 1": "A persistent space strategy game: build an empire across a universe of free-floating planets.",
+    "paragraph 2": "You start with a homeworld whose Drill mines iron ore and whose Refinery turns it into ingots. Spend the ingots on more buildings and a Shipyard, then send Colony Ships to claim new planets, with Cargo Vessels to supply them, because a new colony starts empty.",
+    "paragraph 3": "The game keeps running while you're away: mines keep mining and fleets keep flying. Your score counts everything you own, and the leaderboard shows where you stand.",
+    "paragraph 4": "Voidforge is in a closed pre-alpha, so you need an invite to register. Register with your invite, a username, your email address and a password, then log in with the email address and password."
+  },
+  "source": "phase6-ux.md §4.2 and §4.4 (P6.4) and §7's landing rows (P6.5) (dev-design), extracted mechanically for the copy test",
   "web": {
     "no_answer": "The game server didn't answer in time, so your account may or may not have been created. Try logging in first; if that doesn't work, register again.",
     "unexpected": "The game server answered something unexpected, so your account may or may not have been created. Try logging in first; if that doesn't work, register again. This is a bug; please report it.",

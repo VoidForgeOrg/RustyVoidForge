@@ -1467,3 +1467,54 @@ async fn any_other_path_is_not_found_with_no_call() {
     }
     insta::assert_snapshot!("not_found", pretty(&b.get("/nowhere").await.body));
 }
+
+/// P6.5: the logged-out `/` is the landing page (phase6-ux §3): §7's copy, a Register link to
+/// `/register` and Log in to `/login`, and only the public `/rules` read. Under v0-fast it keeps
+/// the fast-rules line; a one-shot notice sits above the `<h1>`.
+#[tokio::test]
+async fn logged_out_home_is_the_landing_page() {
+    use voidforge_web::pages::{self, LANDING_HOW, LANDING_REGISTER, LANDING_WHAT, Notice};
+    let w = World::start().await;
+    let mut b = w.browser();
+    let from = count(&w);
+    let page = b.get("/").await;
+    assert_eq!(page.status, 200);
+    for want in [
+        "<title>Home – Voidforge</title>",
+        "<h1>Voidforge</h1>",
+        LANDING_WHAT,
+        &format!("<h2>{LANDING_HOW}</h2>"),
+        LANDING_REGISTER,
+        r#"<a href="/register">Register</a> · Already registered? <a href="/login">Log in</a>"#,
+    ] {
+        has(&page.body, want);
+    }
+    lacks(&page.body, "<nav>");
+    lacks(&page.body, "Fast test rules");
+    lacks(&page.body, "<form");
+    lacks(&page.body, r#"href="/leaderboard""#);
+    assert_eq!(reads_since(&w, from), reads(&["/rules"]));
+    assert_eq!(b.cookie, None, "the landing page made a session");
+    insta::assert_snapshot!("landing", pretty(&page.body));
+
+    *w.api.rules.lock().unwrap() = Reply::json(StatusCode::OK, &rules_view("v0-fast"));
+    let fast = b.get("/").await.body;
+    has(&fast, "<strong>Fast test rules:</strong>");
+    has(&fast, LANDING_WHAT);
+    insta::assert_snapshot!("landing_fast", pretty(&fast));
+
+    // The notices render through the same function; the routes that set them have their own tests
+    // (login.rs, register.rs, the expired-login tests above).
+    for (notice, name) in [
+        (Notice::LoggedOut, "landing_logged_out"),
+        (Notice::Registered, "landing_registered"),
+    ] {
+        let body = pages::home_logged_out(Some(notice), "/login", false).into_string();
+        let (line, h1) = (
+            body.find("<p><strong>").expect("the notice"),
+            body.find("<h1>").expect("the h1"),
+        );
+        assert!(line < h1, "{notice:?} is above the h1:\n{}", pretty(&body));
+        insta::assert_snapshot!(name, pretty(&body));
+    }
+}
