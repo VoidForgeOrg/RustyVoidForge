@@ -96,6 +96,8 @@ jobs:
         run: |
           .github/scripts/test-scratch-db.sh
           .github/scripts/test-database-guard.sh
+      - name: The build identity follows its inputs without a clean, a git worktree's commit included (P7.1, D-076)
+        run: .github/scripts/test-build-identity.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy, warnings as errors
@@ -241,10 +243,22 @@ jobs:
           tool: cargo-nextest@0.9.148
       - name: Postgres and dex (CI config), healthy
         run: docker compose -f deploy/compose.yaml up --build --detach --wait --wait-timeout 300 postgres dex
+      - name: The build's identity, from the checkout (P7.1, D-076)
+        run: .github/scripts/build-identity.sh >> "$GITHUB_ENV"
       - name: Build the server and the bots
         run: SQLX_OFFLINE=true cargo build --locked -p voidforge-server -p voidforge-bots
       - name: The end-to-end scenario
         run: .github/scripts/e2e.sh
+      - name: Every telemetry-starting binary exports its build on its resource (P7.1, D-076)
+        run: |
+          SQLX_OFFLINE=true cargo build --locked -p voidforge-server -p voidforge-web -p voidforge-bots -p voidforge-replay
+          for bin in server web bots replay; do
+            check=telemetry-check; [ "$bin" = web ] && check=--telemetry-check
+            python3 .github/scripts/check-otlp-resource.py --service "voidforge-$bin" \
+              --commit "$VOIDFORGE_GIT_SHA" --build "$VOIDFORGE_BUILD" -- "target/debug/voidforge-$bin" "$check"
+            python3 .github/scripts/check-otlp-resource.py --service "voidforge-$bin" --release "ci-release" \
+              --commit "$VOIDFORGE_GIT_SHA" --build "$VOIDFORGE_BUILD" -- "target/debug/voidforge-$bin" "$check"
+          done
       - name: Token checks against the real dex
         run: SQLX_OFFLINE=true cargo nextest run -p voidforge-server --test dex --locked --run-ignored only --no-capture
       - name: The dex client against the real dex (P6.2, D-072)
@@ -277,13 +291,16 @@ jobs:
       DEX_CONFIG: config.ci.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The build's identity, from the checkout (P7.1, D-076)
+        run: .github/scripts/build-identity.sh >> "$GITHUB_ENV"
       - name: Build both images (dockerfiles/Dockerfile)
         run: |
           docker info --format 'docker {{.ServerVersion}}, storage driver {{.Driver}}, {{.OperatingSystem}}'
           started=$(date +%s)
           for target in server web; do
             docker build -f dockerfiles/Dockerfile --target "$target" --build-arg CARGO_BUILD_JOBS=4 \
-              --build-arg VOIDFORGE_GIT_SHA="${GITHUB_SHA::12}" -t "voidforge-$target:local" .
+              --build-arg VOIDFORGE_GIT_SHA="$(git rev-parse HEAD)" --build-arg VOIDFORGE_BUILD="$VOIDFORGE_BUILD" \
+              -t "voidforge-$target:local" .
           done
           echo "both images built in $(( $(date +%s) - started )) s"
       - name: The built images' checks (user, size, nothing but the binary)

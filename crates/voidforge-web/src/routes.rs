@@ -101,6 +101,36 @@ pub struct AppState {
     pub api: Api,
     /// The bounded session store (R1-1).
     pub sessions: BoundedStore,
+    /// `GET /version`'s answer (P7.1, D-076): the web's own identity, built once by
+    /// [`version_body`].
+    pub version: Bytes,
+}
+
+/// `GET /version`'s body for `v`: the same shape as the server's (P7.1, D-076).
+#[must_use]
+pub fn version_body(v: &voidforge_telemetry::Version) -> Bytes {
+    let view = voidforge_api_types::version::VersionView {
+        service: v.service.to_owned(),
+        build: v.build.build.to_owned(),
+        commit: v.build.commit.to_owned(),
+        release: v.release.clone(),
+    };
+    serde_json::to_vec(&view)
+        .expect("a VersionView always serializes")
+        .into()
+}
+
+/// `GET /version`: public, JSON, never cached (the `headers` layer's no-store), and it reads no
+/// session and calls nothing.
+async fn version(State(s): State<AppState>) -> Response {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        s.version,
+    )
+        .into_response()
 }
 
 /// The web app: the routes, the session layer and the headers.
@@ -125,6 +155,7 @@ pub fn app(state: AppState, secure_cookie: bool) -> Router {
         .route("/universe", get(universe))
         .route("/leaderboard", get(leaderboard))
         .route("/act", post(act))
+        .route("/version", get(version))
         .route(
             "/register",
             get(register_form)

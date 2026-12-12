@@ -13,6 +13,10 @@
 //!
 //! Call [`Telemetry::shutdown`] before the process exits: it flushes buffered spans and reports
 //! spans that could not be delivered, instead of dropping them silently.
+//!
+//! Every exported span and metric carries the binary's [`Version`] on its resource (Decision 9,
+//! D-076): `service.version` is the release when [`RELEASE_VAR`] is set, else the build, beside
+//! `voidforge.build`, `voidforge.commit` and, when set, `voidforge.release`.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -28,6 +32,18 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
+
+mod version;
+pub use version::{
+    BUILD, BUILD_DISPLAY, BuildInfo, InvalidRelease, MAX_RELEASE_LEN, RELEASE_VAR, Version,
+};
+
+/// The resource key for the build (`main.482`, or `local`).
+pub const BUILD_KEY: &str = "voidforge.build";
+/// The resource key for the full commit (or `unknown`).
+pub const COMMIT_KEY: &str = "voidforge.commit";
+/// The resource key for the release, present only when one is set.
+pub const RELEASE_KEY: &str = "voidforge.release";
 
 /// The standard OpenTelemetry variable naming the OTLP base URL; `/v1/traces` is appended.
 pub const ENDPOINT_VAR: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -46,6 +62,9 @@ pub enum Error {
         /// The exporter's own error.
         source: opentelemetry_otlp::ExporterBuildError,
     },
+    /// `VOIDFORGE_RELEASE` holds something a release can't be: a usage error, so binaries exit 2.
+    #[error(transparent)]
+    Release(#[from] InvalidRelease),
     /// A global `tracing` subscriber is already installed in this process.
     #[error("telemetry is already initialized in this process: {0}")]
     AlreadyInitialized(#[from] tracing_subscriber::util::TryInitError),
@@ -65,6 +84,7 @@ pub enum Error {
 #[must_use = "call Telemetry::shutdown before exit, or buffered spans may be lost"]
 pub struct Telemetry {
     exporter: Option<Exporter>,
+    version: Version,
 }
 
 #[derive(Debug)]
@@ -75,7 +95,11 @@ struct Exporter {
 }
 
 /// Initializes telemetry for the binary named `service_name`, which becomes the OpenTelemetry
-/// `service.name`. Reads [`ENDPOINT_VAR`] to decide whether spans and metrics are exported.
+/// `service.name`. Reads [`ENDPOINT_VAR`] to decide whether spans and metrics are exported, and
+/// [`RELEASE_VAR`] for the release ([`Telemetry::version`]).
+///
+/// # Errors
+/// [`Error::Release`] for an invalid release, before anything is installed; the others as named.
 pub fn init(service_name: &'static str) -> Result<Telemetry, Error> {
     init_quieting(service_name, &[])
 }
@@ -89,7 +113,8 @@ pub fn init_quieting(
     let endpoint = std::env::var(ENDPOINT_VAR)
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let (subscriber, telemetry) = build(service_name, endpoint.as_deref(), quiet)?;
+    let version = Version::from_env(service_name)?;
+    let (subscriber, telemetry) = build(version, endpoint.as_deref(), quiet)?;
     subscriber.try_init()?;
     if let Some(exporter) = &telemetry.exporter {
         opentelemetry::global::set_meter_provider(exporter.meters.clone());
@@ -98,6 +123,11 @@ pub fn init_quieting(
 }
 
 impl Telemetry {
+    /// The binary's identity, as its resource carries it (and `/version` reports it).
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
     /// Whether spans and metrics are exported over OTLP (an endpoint was configured).
     pub fn exports(&self) -> bool {
         self.exporter.is_some()
@@ -289,13 +319,12 @@ impl tracing::field::Visit for FieldText {
 
 /// Builds the subscriber without installing it, so tests can scope it to one thread.
 fn build(
-    service_name: &'static str,
+    version: Version,
     endpoint: Option<&str>,
     quiet: &'static [Quiet],
 ) -> Result<(impl tracing::Subscriber + Send + Sync, Telemetry), Error> {
-    let exporter = endpoint
-        .map(|base| exporter(service_name, base))
-        .transpose()?;
+    let service_name = version.service;
+    let exporter = endpoint.map(|base| exporter(&version, base)).transpose()?;
     let otel_layer = exporter.as_ref().map(|exporter| {
         span_layer(exporter.provider.tracer(service_name)).with_filter(Quieting(quiet))
     });
@@ -306,7 +335,7 @@ fn build(
                 .with_filter(Quieting(quiet)),
         )
         .with(otel_layer);
-    Ok((subscriber, Telemetry { exporter }))
+    Ok((subscriber, Telemetry { exporter, version }))
 }
 
 /// The OpenTelemetry layer every exporting subscriber uses, the tests' capture included. It
@@ -326,7 +355,25 @@ where
 /// How often metrics are sent while the process runs.
 const METRICS_EVERY: Duration = Duration::from_secs(10);
 
-fn exporter(service_name: &'static str, base: &str) -> Result<Exporter, Error> {
+/// The resource every span and metric carries: the SDK's defaults (its `telemetry.sdk.*` and
+/// `OTEL_RESOURCE_ATTRIBUTES`), then `service.name`, `service.version` and the build's keys, which
+/// win over the same keys from the environment.
+fn resource(version: &Version) -> Resource {
+    let mut attributes = vec![
+        KeyValue::new("service.version", version.service_version().to_owned()),
+        KeyValue::new(BUILD_KEY, version.build.build),
+        KeyValue::new(COMMIT_KEY, version.build.commit),
+    ];
+    if let Some(release) = &version.release {
+        attributes.push(KeyValue::new(RELEASE_KEY, release.clone()));
+    }
+    Resource::builder()
+        .with_service_name(version.service)
+        .with_attributes(attributes)
+        .build()
+}
+
+fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
     let base = base.trim_end_matches('/');
     let endpoint = format!("{base}/v1/traces");
     let span_exporter = opentelemetry_otlp::SpanExporter::builder()
@@ -348,7 +395,7 @@ fn exporter(service_name: &'static str, base: &str) -> Result<Exporter, Error> {
             endpoint: metrics_endpoint,
             source,
         })?;
-    let resource = Resource::builder().with_service_name(service_name).build();
+    let resource = resource(version);
     let provider = SdkTracerProvider::builder()
         .with_resource(resource.clone())
         .with_batch_exporter(span_exporter)
@@ -458,6 +505,88 @@ mod tests {
         }
     }
 
+    fn test_version() -> Version {
+        Version::with_release("telemetry-test", BUILD, None).expect("no release")
+    }
+
+    /// The resource attributes of a decoded export, as key -> string value.
+    fn resource_of(
+        resource: Option<&opentelemetry_proto::tonic::resource::v1::Resource>,
+    ) -> HashMap<String, String> {
+        use opentelemetry_proto::tonic::common::v1::any_value::Value;
+        resource
+            .expect("the export has a resource")
+            .attributes
+            .iter()
+            .filter_map(|kv| match kv.value.as_ref()?.value.as_ref()? {
+                Value::StringValue(v) => Some((kv.key.clone(), v.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// P7.1 (D-076): the resource on what is actually exported, traces and metrics, decoded:
+    /// service.name kept, service.version the release when set else the build, the build's keys,
+    /// and the SDK's own attributes not dropped.
+    #[test]
+    fn the_exported_resource_carries_the_version() {
+        use opentelemetry::metrics::MeterProvider as _;
+        use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+        use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+        use prost::Message as _;
+        let sentinel = BuildInfo {
+            build: "sentinel-a.7",
+            commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        };
+        for release in [None, Some("2027.01-alpha")] {
+            let version = Version::with_release("telemetry-test", sentinel, release).unwrap();
+            let (base, requests) = collector("200 OK");
+            let (subscriber, telemetry) = build(version, Some(&base), &[]).expect("build");
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info_span!("resource_probe").in_scope(|| tracing::info!("probe"));
+            });
+            let meters = telemetry.exporter.as_ref().expect("exports").meters.clone();
+            meters
+                .meter("test")
+                .u64_counter("resource_counter")
+                .build()
+                .add(1, &[]);
+            telemetry.shutdown().expect("delivered");
+            let got: Vec<Request> =
+                std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(10)).ok())
+                    .take(2)
+                    .collect();
+            let body = |line: &str| {
+                &got.iter()
+                    .find(|r| r.line == line)
+                    .unwrap_or_else(|| panic!("no {line}"))
+                    .body
+            };
+            let traces =
+                ExportTraceServiceRequest::decode(body("POST /v1/traces HTTP/1.1").as_slice())
+                    .expect("a trace export");
+            let metrics =
+                ExportMetricsServiceRequest::decode(body("POST /v1/metrics HTTP/1.1").as_slice())
+                    .expect("a metrics export");
+            let exported = [
+                resource_of(traces.resource_spans[0].resource.as_ref()),
+                resource_of(metrics.resource_metrics[0].resource.as_ref()),
+            ];
+            for attrs in exported {
+                assert_eq!(attrs["service.name"], "telemetry-test");
+                assert_eq!(
+                    attrs["service.version"],
+                    release.unwrap_or("sentinel-a.7"),
+                    "{release:?}"
+                );
+                assert_eq!(attrs[BUILD_KEY], "sentinel-a.7");
+                assert_eq!(attrs[COMMIT_KEY], sentinel.commit);
+                assert_eq!(attrs.get(RELEASE_KEY).map(String::as_str), release);
+                assert!(attrs.contains_key("telemetry.sdk.name"), "{attrs:?}");
+            }
+        }
+    }
+
     fn contains(haystack: &[u8], needle: &str) -> bool {
         haystack
             .windows(needle.len())
@@ -476,7 +605,7 @@ mod tests {
     fn shutdown_delivers_metrics_to_the_configured_endpoint() {
         use opentelemetry::metrics::MeterProvider as _;
         let (base, requests) = collector("200 OK");
-        let (_subscriber, telemetry) = build("telemetry-test", Some(&base), &[]).expect("build");
+        let (_subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
         let meters = telemetry.exporter.as_ref().expect("exports").meters.clone();
         meters
             .meter("test")
@@ -510,7 +639,7 @@ mod tests {
             thread::sleep(Duration::from_secs(60));
             drop(streams);
         });
-        let (subscriber, telemetry) = build("telemetry-test", Some(&base), &[]).expect("build");
+        let (subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
         let meters = telemetry.exporter.as_ref().expect("exports").meters.clone();
         let counter = meters.meter("test").u64_counter("hung_counter").build();
         let started = Instant::now();
@@ -541,7 +670,7 @@ mod tests {
     #[test]
     fn a_traceparent_round_trips_and_nothing_else_is_read() {
         let (base, _requests) = collector("200 OK");
-        let (subscriber, telemetry) = build("telemetry-test", Some(&base), &[]).expect("build");
+        let (subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
         tracing::subscriber::with_default(subscriber, || {
             let caller = tracing::info_span!("caller");
             let header = traceparent(&caller).expect("an exported span has a traceparent");
@@ -630,8 +759,8 @@ mod tests {
     #[test]
     fn shutdown_delivers_a_span_to_the_configured_endpoint() {
         let (base, requests) = collector("200 OK");
-        let (subscriber, telemetry) = build("telemetry-test", Some(&format!("{base}/")), &[])
-            .expect("build with an endpoint");
+        let (subscriber, telemetry) =
+            build(test_version(), Some(&format!("{base}/")), &[]).expect("build with an endpoint");
         assert!(telemetry.exports());
         let trace_id = tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!("bootstrap_probe");
@@ -664,7 +793,7 @@ mod tests {
     #[test]
     fn shutdown_reports_spans_it_could_not_deliver() {
         let base = closed_port_base();
-        let (subscriber, telemetry) = build("telemetry-test", Some(&base), &[]).expect("build");
+        let (subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
         tracing::subscriber::with_default(subscriber, || {
             tracing::info_span!("undeliverable").in_scope(|| tracing::info!("nobody listens"));
         });
@@ -686,7 +815,7 @@ mod tests {
         // Regression (P0.6 review): a failed flush used to skip shutdown, leaving the exporter
         // alive in the subscriber, so spans recorded after shutdown were still exported.
         let (base, requests) = collector("400 Bad Request");
-        let (subscriber, telemetry) = build("telemetry-test", Some(&base), &[]).expect("build");
+        let (subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
         let result = tracing::subscriber::with_default(subscriber, || {
             tracing::info_span!("before_shutdown")
                 .in_scope(|| tracing::info!("rejected by the collector"));
@@ -716,7 +845,7 @@ mod tests {
     #[test]
     fn without_an_endpoint_it_logs_locally_and_exports_nothing() {
         let (subscriber, telemetry) =
-            build("telemetry-test", None, &[]).expect("build without endpoint");
+            build(test_version(), None, &[]).expect("build without endpoint");
         assert!(!telemetry.exports());
         let trace_id = tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!("offline");

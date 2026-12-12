@@ -11,6 +11,7 @@ pub mod error;
 pub mod event;
 pub mod register;
 pub mod rules;
+pub mod version;
 pub mod view;
 pub mod wire;
 
@@ -28,6 +29,7 @@ mod paths {
     use crate::error::ErrorBody;
     use crate::register::{RegisterAccepted, RegisterRequest};
     use crate::rules::RulesView;
+    use crate::version::VersionView;
     use crate::view::{FleetsView, Leaderboard, PlanetView, PlanetsNearView, PlayerView};
 
     /// Submit a command. Every write goes through here, one command per log record.
@@ -177,6 +179,20 @@ mod paths {
     )]
     pub fn get_rules() {}
 
+    /// Which build is running (P7.1, D-076): the build, the full commit and the release, the same
+    /// shape as the web's `/version`. Public: no token, never rate limited per player, and never
+    /// cached.
+    #[utoipa::path(
+        get,
+        path = "/version",
+        responses(
+            (status = 200, description = "The running server's build identity", body = VersionView,
+                headers(("Cache-Control" = String, description = "no-store"))),
+            (status = 500, description = "internal", body = ErrorBody),
+        )
+    )]
+    pub fn get_version() {}
+
     /// Create a login for an invited person (P6.3, D-073). Public: no token, and no per-player
     /// limit; a global cap bounds it instead. The checks run in this order, and the first refusal
     /// answers: the body; whether registration is open; the invite (constant time, before any
@@ -273,6 +289,7 @@ impl Modify for Closed {
         paths::get_leaderboard,
         paths::get_rules,
         paths::post_register,
+        paths::get_version,
         paths::get_openapi,
     ),
     components(schemas(error::ErrorCode, event::Event)),

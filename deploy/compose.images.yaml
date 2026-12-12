@@ -33,6 +33,8 @@ services:
       VOIDFORGE_REGISTER_INVITE:
       # Empty means no export (D-016); `just images-up` names the stack's collector.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      # The release /version and the traces report (D-076); empty means none.
+      VOIDFORGE_RELEASE: ${VOIDFORGE_RELEASE:-}
       RUST_LOG: ${RUST_LOG:-info}
     # docker stop sends SIGTERM to serve itself (exec form, PID 1), then SIGKILL after this long:
     # longer than every bounded step of a clean stop (the drain, at most 60 s by flag but 5 by
@@ -62,6 +64,8 @@ services:
       VOIDFORGE_WEB_BIND: 127.0.0.1:8081
       VOIDFORGE_WEB_CLIENT_SECRET: ${VOIDFORGE_WEB_CLIENT_SECRET:?the web client secret from deploy/dex/config.yaml}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      # The release /version and the traces report (D-076); empty means none.
+      VOIDFORGE_RELEASE: ${VOIDFORGE_RELEASE:-}
       RUST_LOG: ${RUST_LOG:-info}
     stop_grace_period: 15s
     healthcheck:

@@ -6,8 +6,9 @@
 //! (D-057). Sessions are in memory, so a restart logs everyone out; nothing else is lost.
 //!
 //! Exit codes: 0 after a clean stop; 1 when it can't start (configuration, discovery, the
-//! address) or the drain timed out; 2 for a bad command line (clap's). `--health-check <url>`
-//! (P5.2, D-065), a container's healthcheck: 0 on a 200 within 2 s, otherwise 1.
+//! address) or the drain timed out; 2 for a bad command line (clap's) or a bad
+//! `VOIDFORGE_RELEASE` (D-076). `--health-check <url>` (P5.2, D-065), a container's healthcheck:
+//! 0 on a 200 within 2 s, otherwise 1.
 
 use std::future::IntoFuture;
 use std::process::ExitCode;
@@ -35,6 +36,11 @@ fn main() -> ExitCode {
     }
     let telemetry = match voidforge_telemetry::init_quieting(SERVICE, voidforge_web::store::QUIET) {
         Ok(telemetry) => telemetry,
+        // A bad VOIDFORGE_RELEASE is a usage error, as clap's (D-076).
+        Err(error @ voidforge_telemetry::Error::Release(_)) => {
+            eprintln!("{SERVICE}: {error}");
+            return ExitCode::from(2);
+        }
         Err(error) => {
             eprintln!("{SERVICE}: {error}");
             return ExitCode::FAILURE;
@@ -55,7 +61,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let code = run(args);
+    let code = run(args, routes::version_body(telemetry.version()));
     match telemetry.shutdown() {
         Ok(()) => code,
         // The exit code reports the web's own stop; telemetry that couldn't be delivered is
@@ -73,7 +79,7 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run(args: Args) -> ExitCode {
+fn run(args: Args, version: axum::body::Bytes) -> ExitCode {
     let config = match args.into_config(std::env::var(SECRET_ENV).ok()) {
         Ok(c) => c,
         Err(e) => return fail(&format!("bad configuration: {e}")),
@@ -109,6 +115,7 @@ fn run(args: Args) -> ExitCode {
             provider: Arc::new(provider),
             api,
             sessions: voidforge_web::store::BoundedStore::default(),
+            version,
         };
         let app = routes::app(state, config.secure_cookie);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();

@@ -9,6 +9,10 @@
 #      `--wait`: compose returns only once both healthchecks pass (serve's GET /openapi.json, the
 #      web's GET /), and the script checks each container's health is "healthy" and that it runs
 #      the image ID it was given;
+#   2b. which build is running (P7.1, D-076): each container's /version equals its image's OCI
+#      revision and version labels, with no release (check-version.py); then both are recreated
+#      with VOIDFORGE_RELEASE set, without a rebuild, and report it from the same images; and each
+#      image's own OTLP export carries the label's commit and build (check-otlp-resource.py);
 #   3. `docker compose stop`: SIGTERM to each PID 1, then each must exit 0 (serve with its final
 #      snapshot at the log head, D-050);
 #   4. takes the project down and drops its database, on every exit.
@@ -51,6 +55,7 @@ sql "SELECT 1" > /dev/null || { say "can't reach the stack's Postgres; start it 
 curl -sf -o /dev/null "$issuer/.well-known/openid-configuration" || { say "no dex at $issuer"; exit 3; }
 
 port=$(python3 .github/scripts/free-port.py)
+unset VOIDFORGE_RELEASE
 export VOIDFORGE_DATABASE_URL="$url_base/$db" VOIDFORGE_PORT="$port" VOIDFORGE_ISSUER="$issuer" \
     VOIDFORGE_RULES_FILE=v0-fast.toml VOIDFORGE_WEB_CLIENT_SECRET=voidforge-web-local-test-secret
 up=0
@@ -97,6 +102,40 @@ for service in server web; do
     say "$service: container ${container:0:12}, image $ran, health $health"
     [ "$health" = healthy ] || { say "FAILED: $service is $health, not healthy"; failed=1; }
     [ "$ran" = "$want" ] || { say "FAILED: $service runs $ran, not $want"; failed=1; }
+done
+[ "$failed" = 0 ] || exit 1
+
+# 2b. Which build is running (D-076): /version against the labels, the release set at runtime, and
+# each image's own export.
+version_checks() {
+    python3 .github/scripts/check-version.py --release "$1" \
+        "server=$("${images[@]}" ps -q server)=http://127.0.0.1:$port" \
+        "web=$("${images[@]}" ps -q web)=http://127.0.0.1:8081"
+}
+version_checks "" || failed=1
+release="gate-check-$$"
+if ! VOIDFORGE_RELEASE="$release" "${images[@]}" up --no-build --detach --wait --wait-timeout 360 \
+        --force-recreate > "$log_dir/up-release.log" 2>&1; then
+    say "FAILED: compose didn't bring both up again with VOIDFORGE_RELEASE set:"
+    cat "$log_dir/up-release.log" >&2
+    exit 1
+fi
+for service in server web; do
+    ran=$(docker inspect -f '{{.Image}}' "$("${images[@]}" ps -q "$service")")
+    want=$server_image
+    [ "$service" = web ] && want=$web_image
+    [ "$ran" = "$want" ] || { say "FAILED: recreated, $service runs $ran, not $want"; failed=1; }
+done
+version_checks "$release" || failed=1
+for image in "$server_image" "$web_image"; do
+    service=$(docker inspect -f '{{index .Config.Entrypoint 0}}' "$image" | xargs basename)
+    check=telemetry-check
+    [ "$service" = voidforge-web ] && check=--telemetry-check
+    python3 .github/scripts/check-otlp-resource.py --service "$service" --release "$release" \
+        --commit "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" \
+        --build "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")" \
+        -- docker run --rm --network host -e OTEL_EXPORTER_OTLP_ENDPOINT={endpoint} -e VOIDFORGE_RELEASE \
+        "$image" "$check" || failed=1
 done
 [ "$failed" = 0 ] || exit 1
 

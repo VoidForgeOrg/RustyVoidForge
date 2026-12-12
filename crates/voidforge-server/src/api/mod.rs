@@ -71,6 +71,9 @@ pub struct AppState {
     pub rules: axum::body::Bytes,
     /// `POST /register` (P6.3): the invite, the cap, the username rows and dex.
     pub registrar: Arc<crate::register::Registrar>,
+    /// `GET /version`'s answer (P7.1, D-076): the server's identity as JSON, built once by
+    /// [`version_body`].
+    pub version: axum::body::Bytes,
 }
 
 impl FromRef<AppState> for Arc<crate::register::Registrar> {
@@ -103,7 +106,8 @@ pub struct Route {
     pub method: Method,
     /// The path, with `{param}` segments.
     pub path: &'static str,
-    /// Whether it needs a token (only `/openapi.json`, `/rules` and `/register` don't).
+    /// Whether it needs a token (only `/openapi.json`, `/rules`, `/register` and `/version`
+    /// don't).
     pub authenticated: bool,
     handler: MethodRouter<AppState>,
 }
@@ -125,6 +129,7 @@ pub fn routes() -> Vec<Route> {
         route(Method::GET, "/players/me/fleets", true, get(fleets)),
         route(Method::GET, "/leaderboard", true, get(leaderboard)),
         route(Method::GET, "/rules", false, get(rules)),
+        route(Method::GET, "/version", false, get(version)),
         route(
             Method::POST,
             "/register",
@@ -466,6 +471,31 @@ async fn rules(State(s): State<AppState>) -> Response {
             (CACHE_CONTROL, HeaderValue::from_static("no-cache")),
         ],
         s.rules,
+    )
+        .into_response()
+}
+
+/// `GET /version`'s body for `v` (P7.1, D-076).
+#[must_use]
+pub fn version_body(v: &voidforge_telemetry::Version) -> axum::body::Bytes {
+    let view = voidforge_api_types::version::VersionView {
+        service: v.service.to_owned(),
+        build: v.build.build.to_owned(),
+        commit: v.build.commit.to_owned(),
+        release: v.release.clone(),
+    };
+    serde_json::to_vec(&view)
+        .expect("a VersionView always serializes")
+        .into()
+}
+
+async fn version(State(s): State<AppState>) -> Response {
+    (
+        [
+            (CONTENT_TYPE, HeaderValue::from_static("application/json")),
+            (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        s.version,
     )
         .into_response()
 }

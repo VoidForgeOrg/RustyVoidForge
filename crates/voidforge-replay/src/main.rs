@@ -23,6 +23,17 @@ use voidforge_store::verify::{self, Finding, Report, VerifyError};
 
 const SERVICE: &str = "voidforge-replay";
 
+/// `--version`: the build (Decision 9, D-076) and, beside it, the engine build snapshots record.
+fn version_text() -> &'static str {
+    static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{} (engine {ENGINE_BUILD})",
+            voidforge_telemetry::BUILD_DISPLAY
+        )
+    });
+    &TEXT
+}
+
 const BUILD_HELP: &str = "The build the log was written by, asserted (default: this binary's own \
     build). A pass under --build means this binary's code reproduces that log, not that the \
     named build's code was verified: a production incident log is verified by its own build's \
@@ -33,7 +44,7 @@ const EXIT_CODES: &str = "Exit codes: 0 verified, 1 diverged, 2 usage error, 3 r
 
 /// Replays a Voidforge log offline and reports the first divergent record.
 #[derive(Debug, Parser)]
-#[command(name = SERVICE, version = ENGINE_BUILD, about, long_about = None, after_help = EXIT_CODES)]
+#[command(name = SERVICE, version = version_text(), about, long_about = None, after_help = EXIT_CODES)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -281,6 +292,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let telemetry = match voidforge_telemetry::init(SERVICE) {
         Ok(telemetry) => telemetry,
+        // A bad VOIDFORGE_RELEASE is a usage error, as clap's (D-076).
+        Err(error @ voidforge_telemetry::Error::Release(_)) => {
+            eprintln!("{SERVICE}: {error}");
+            return ExitCode::from(2);
+        }
         Err(error) => {
             eprintln!("{SERVICE}: {error}");
             return ExitCode::from(Exit::Telemetry as u8);

@@ -2269,3 +2269,51 @@ Each entry records its date, the package that made it, the decision, the reasons
 - Tests: `tests/pages.rs` `logged_out_home_is_the_landing_page` (the copy, the links, only `/rules` read, no session, the notice above the `<h1>`) with four snapshots (`landing`, `landing_fast`, `landing_logged_out`, `landing_registered`); `tests/copy.rs` `the_landing_page_s_copy_is_phase6_ux_section_7`, against §7's landing rows, which `extract_register_copy.py` now extracts into `register_copy.json` too.
 - **The smoke walk** (D-062, D-074): `web-login.py` step R now starts at §9's step 1: the logged-out `/` is the landing page with its `h1` and `h2`, links to `/register` and `/login`, and no session. Step 2 follows its Register link; step 4 checks the ready line is above the landing's `<h1>`; step 6 follows that page's Log in link to dex.
 - Where it's recorded: `crates/voidforge-web/src/pages.rs`, `tests/{pages,copy}.rs`, `tests/fixtures/{extract_register_copy.py,register_copy.json}`, the snapshots, `.github/scripts/web-login.py`.
+
+### D-076: version info: the build identity, /version and the trace resource
+
+- Date and package: 2026-12-12, P7.1 (iteration 2, Phase 7, its first package; slice 62). Built by dev-build to the lead's ruling (slices/62-p7-1-version-info/RULING.md) on the proposal (PROPOSAL.md beside it), which answered the SPEC's questions and R2's pre-build concerns (prebuild-r2.md).
+- Decision:
+  - **One identity per build**, fixed at compile time by `voidforge-telemetry/build.rs` and read as `voidforge_telemetry::BUILD`:
+    - `build` is `VOIDFORGE_BUILD` (CI: `<branch>.<run number>`, the PR's head branch else the pushed ref, with characters outside `[A-Za-z0-9._-]` turned into `-`), else `local`;
+    - `commit` is `VOIDFORGE_GIT_SHA` when it is a full lowercase 40-hex commit, else `git rev-parse HEAD`, else `unknown`.
+
+    An invalid value falls back with a cargo warning, and nothing fails the build. **On a pull request the commit is the merge commit CI checked out and built**, not the PR's head (the lead's ruling 1): `/version` and the image's label both describe what the binary contains. CI takes it from `git rev-parse HEAD` in the checkout (`.github/scripts/build-identity.sh`), never from the event's SHA. Uncommitted edits aren't marked, as with the engine build.
+  - **Never stale:** the script reruns when either variable changes. When it asks git, it also reruns when HEAD, the branch ref HEAD names, or `packed-refs` changes, each resolved with `git rev-parse --git-path`. In a git worktree (`.git` is a file), that gives the worktree's own HEAD and the common dir's refs (the lead's worktree check). It also reruns when `GIT_DIR` or `GIT_CEILING_DIRECTORIES` changes. When git finds no repository, it watches where the checkout's `.git` would be. Without these, a build that once couldn't ask git kept saying `unknown` after git could answer: the rebuild test caught it, and `voidforge-store/build.rs` had the same gap and gets the same fix.
+  - **The engine build keeps its value and meaning** (D-035): CI and the images now pass the full commit, and the store takes its first 12 characters, so snapshots still record `0.1.0+<12 hex>`.
+  - **The release** is `VOIDFORGE_RELEASE`, read once at startup by `telemetry::init`; changing it rebuilds nothing. Unset, empty or only spaces means none. Anything other than at most 64 bytes of `[A-Za-z0-9._+-]` **refuses startup** with a usage error naming the variable, exit 2 on every binary (ruling 2).
+  - **The resource:** one resource, shared by traces and metrics as before. It holds the SDK's defaults (`telemetry.sdk.*`, `OTEL_RESOURCE_ATTRIBUTES`), then `service.name`, then:
+    - `service.version`: the release when set, else the build;
+    - `voidforge.build` and `voidforge.commit`;
+    - `voidforge.release` when set.
+
+    Ours win over the same keys from the environment. The keys are our own (ruling 4). The semconv `vcs.ref.head.revision` / `vcs.ref.head.name` keys are the later migration path, once they leave development status.
+  - **`GET /version`** on the server and the web: public (no token, no session), `Cache-Control: no-store`, JSON `{"service", "build", "commit", "release"}`. `release` is always present and `null` without one. Nothing else is exposed: no host, path or environment value beyond the release.
+    - The server's route is in the route table and OpenAPI (`VersionView` in api-types; 200 and the layers' 500), never rate limited per player, and its body is built once at start. It answers once serve is listening, after recovery.
+    - The web's reports the web's own build, not the server's (two images), and touches neither the session nor the API.
+  - **`--version`** on every binary: `voidforge-web main.482 at a1b2c3d`. The server and the replay tool add ` (engine 0.1.0+<12 hex>)`, since their `--version` printed the engine build before.
+  - **The images:** `VOIDFORGE_GIT_SHA` and `VOIDFORGE_BUILD` are build args declared after cargo-chef's dependency cook, so a new commit or run invalidates only the final build layer. Both final stages carry the labels `org.opencontainers.image.revision` (the commit), `.version` (the build) and `.source` (the repository); there's no build-time label. Unset, they're `unknown` and `local`, as the binaries say. `just images` passes the checked-out commit and build `local`. CI passes the checkout's commit and its `<branch>.<run>`.
+- Tests and proof:
+  - `voidforge-telemetry`: the version rules, with sentinel builds (display, the fallback, the release unset, set, empty and invalid, `service.version`). `the_exported_resource_carries_the_version` decodes the trace **and** metrics exports the SDK actually sent to a fake collector, with the release unset and set, and checks `service.name`, every key above, and that `telemetry.sdk.name` survives.
+  - The routes: `routes.rs` `the_version_is_public_exact_and_joins_nobody` and the web's `tests/version.rs`, with sentinel identities distinct from the compiled build. Parity: the contract test, the declared-statuses snapshot, the HEAD and rate-limit tables.
+  - `.github/scripts/test-build-identity.sh` (the lint job) builds the web and reads `--version`, without a clean between steps:
+    1. two sentinel identities;
+    2. no git and no variables (`local at unknown`);
+    3. git back (the checkout's commit, never a cached `unknown`);
+    4. then, in a fresh git worktree on a branch of its own, its HEAD, and after an empty commit on that branch, the new commit.
+
+    A mutant without the `GIT_DIR` and missing-`.git` reruns fails step 3. The worktree builds into its own target directory: cargo names a workspace crate's artifacts the same whatever the checkout's path, so two checkouts sharing a target directory overwrite each other with files newer than either's sources.
+  - `.github/scripts/check-otlp-resource.py` runs a binary's telemetry check against a stdlib fake collector and decodes its protobuf export's resource. The e2e job runs it for the cargo-built server, web, bots and replay, with and without a release, against the job's own identity.
+  - The images job (`images-compose.sh` step 2b):
+    1. each running container's `/version` equals its image's revision and version labels, with a null release (`check-version.py`, which compares the running binary with the label, never two copies of a build argument);
+    2. both are recreated with `VOIDFORGE_RELEASE` set and no rebuild, and report it from the same image IDs;
+    3. each image's own export carries the label's commit and build.
+  - `check-images.py` requires the labels in both stages, the args after the cook, full-commit callers, and a full revision on the built images. `just trace-check` (`verify_trace.py`) also checks that the Tempo trace's resource names the build that binary's `--version` reports.
+- **Dependencies:** `opentelemetry-proto` (gen-tonic-messages, trace, metrics) and `prost` become dev-dependencies of `voidforge-telemetry`, for the decoding test (ruling 3). Both were already in `Cargo.lock` through opentelemetry-otlp at the same versions and features, so the lock gains only the two edges and `deny.toml` needed nothing new (`cargo deny check`: advisories, bans, licenses, sources ok). Nothing is added at runtime.
+- **The rebuild cost of a commit** (a local dev build of server, web, bots and replay after an empty commit, in a worktree):
+  - before, store, host, server and replay recompiled (6.1 s);
+  - after, those four plus telemetry, web and bots (2.5 s, on a warmer machine).
+
+  The crate lists are the firm part; the times are noisy. core, rules, worldgen, api-types and every external crate stay cached. In CI every build is fresh anyway.
+- **Not done here** (P7.2's evaluation, SPEC NOTES 19:25Z): check_otel's bare OTLP connect (R1 N-pre) sits next to the telemetry check this touches, but is unchanged.
+- Where it's recorded: `crates/voidforge-telemetry/{build.rs,src/version.rs,src/lib.rs}`, `crates/voidforge-store/build.rs`, `crates/voidforge-api-types/src/version.rs` and `openapi.json`, the `/version` routes in `voidforge-server/src/api/mod.rs` and `voidforge-web/src/routes.rs`, each binary's `main.rs`, `dockerfiles/Dockerfile`, `deploy/compose.images.yaml`, `.github/scripts/{build-identity.sh,test-build-identity.sh,check-otlp-resource.py,check-version.py,check-images.py,images-compose.sh}`, `deploy/verify_trace.py`, `.github/workflows/ci.yml`, `justfile`, `deploy/RUNBOOK.md` ("Which build is running") and `deploy/README.md` (Telemetry), and `docs/versions.md`.

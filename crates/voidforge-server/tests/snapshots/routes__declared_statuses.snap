@@ -54,6 +54,10 @@ expression: declared
     "200",
     "500"
   ],
+  "GET /version": [
+    "200",
+    "500"
+  ],
   "POST /commands": [
     "200",
     "400",

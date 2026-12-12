@@ -20,14 +20,22 @@ fn git(args: &[&str]) -> Option<String> {
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-env-changed=VOIDFORGE_GIT_SHA");
+    // As voidforge-telemetry's (D-076): a build that couldn't ask git must rerun once it can.
+    println!("cargo:rerun-if-env-changed=GIT_DIR");
+    println!("cargo:rerun-if-env-changed=GIT_CEILING_DIRECTORIES");
     let sha = match std::env::var("VOIDFORGE_GIT_SHA") {
         Ok(sha) if !sha.trim().is_empty() => Some(sha.trim().to_owned()),
         _ => {
             // Rebuild when HEAD moves: HEAD itself, the branch it names, and packed refs.
+            let mut watched = false;
             for path in ["HEAD", "packed-refs"] {
                 if let Some(p) = git(&["rev-parse", "--git-path", path]) {
                     println!("cargo:rerun-if-changed={p}");
+                    watched = true;
                 }
+            }
+            if !watched {
+                println!("cargo:rerun-if-changed=../../.git");
             }
             if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"])
                 && let Some(p) = git(&["rev-parse", "--git-path", &branch])
@@ -39,8 +47,11 @@ fn main() {
     };
     // Keep only what an engine build may contain (crate::snapshot::EngineBuild); anything else
     // in a hand-set variable becomes "unknown".
+    // CI and the images pass the full commit since P7.1 (D-076); the engine build keeps its first
+    // 12 characters, so its value and meaning don't change.
     let sha = sha
         .filter(|s| s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|s| s.chars().take(12).collect::<String>())
         .unwrap_or_else(|| "unknown".to_owned());
     let version = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:rustc-env=VOIDFORGE_ENGINE_BUILD={version}+{sha}");

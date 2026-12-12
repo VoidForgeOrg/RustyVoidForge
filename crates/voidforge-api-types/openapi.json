@@ -2185,6 +2185,39 @@
         "format": "date-time",
         "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$",
         "type": "string"
+      },
+      "VersionView": {
+        "additionalProperties": false,
+        "description": "A running binary's build identity. Nothing about the host, its paths or its environment beyond\nthe release.",
+        "properties": {
+          "build": {
+            "description": "The branch and CI build number, as `main.482`; `local` for a build outside CI.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "commit": {
+            "description": "The full 40-hex commit that was checked out and built (on a pull request, the merge\ncommit CI built); `unknown` when the build had none. Equals the image's\n`org.opencontainers.image.revision` label.",
+            "type": "string"
+          },
+          "release": {
+            "description": "`VOIDFORGE_RELEASE` at startup; `null` when it is unset or empty.",
+            "maxLength": 64,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service": {
+            "description": "The binary: `voidforge-server` or `voidforge-web`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "build",
+          "commit"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -3115,6 +3148,45 @@
           }
         },
         "summary": "The rules the running universe was loaded with: costs, build and demolition times, flows,\nship speeds and capacities, slots and caps, the homeworld start and the score's weights,\nnamed as in the rules file (D-058). Public: it needs no token, so reading it never joins\nanyone (D-047), and it's never rate limited per player (D-054).",
+        "tags": [
+          "paths"
+        ]
+      }
+    },
+    "/version": {
+      "get": {
+        "operationId": "get_version",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionView"
+                }
+              }
+            },
+            "description": "The running server's build identity",
+            "headers": {
+              "Cache-Control": {
+                "description": "no-store",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "internal"
+          }
+        },
+        "summary": "Which build is running (P7.1, D-076): the build, the full commit and the release, the same\nshape as the web's `/version`. Public: no token, never rate limited per player, and never\ncached.",
         "tags": [
           "paths"
         ]
