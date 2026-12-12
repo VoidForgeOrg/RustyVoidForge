@@ -16,5 +16,13 @@ export VOIDFORGE_RELEASE=p72-eval
 export P72_INVITE=p72-eval-test-only-invite-not-a-secret-000
 p72_psql() { docker exec -i "${P72_PG_CONTAINER:-qa-p72-postgres-1}" psql -U voidforge -X -q -v ON_ERROR_STOP=1 -At "$@"; }
 p72_db_guard() { case "$1" in qa_p72_*) ;; *) echo "refusing database $1" >&2; return 2 ;; esac; }
+# The Postgres that serve reaches by URL must be the scratch container that psql execs into: a
+# direct URL port must be the one that container publishes (15432, the delay proxy, is exempt).
+p72_pg_guard() {
+    local c="${P72_PG_CONTAINER:-qa-p72-postgres-1}" port="${P72_URL_BASE##*:}"
+    [ "$port" = 15432 ] && return 0
+    docker port "$c" 5432 2> /dev/null | grep -qx "127.0.0.1:$port" \
+        || { echo "refusing: $P72_URL_BASE is not $c's published port" >&2; return 2; }
+}
 p72_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 mkdir -p "$P72_LOGS"

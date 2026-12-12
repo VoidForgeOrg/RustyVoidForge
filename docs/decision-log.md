@@ -2335,6 +2335,12 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **"Diagnosable"** means R1's a–e (something is wrong, the component, the cause class, the scope, start and end), judged in two columns: the operator today (Grafana, stderr, exit codes, dex's and Postgres's container logs) and Grafana alone (the Phase 7 gate's rule).
   - **Every scenario is restageable** from a recipe in `docs/telemetry-evaluation/staging/`, on the scratch compose project `qa-p72` (`deploy/compose.yaml` plus an override that tags dex `qa-p72-dex:ci`). The Phase 7 gate and every P7.3–P7.6 done-when restage those recipes.
   - **The packages after P7.2** are rewritten from the gap list: P7.3 (logs over OTLP and the failures that leave nothing in Grafana), P7.4 (the log-cut list and one field convention), P7.5 (dashboards), and P7.6a to P7.6e (API and registration signals; host progress and timing; database calls and pools; Postgres and dex in the stack; replay verification). A restart policy and the deployment's database health are recorded for the deployment plan.
+  - **G2.3, decided by the lead (ruling 2, after R1's review):**
+    - P7.3 adds a bounded flush of traces, metrics and logs before every fatal exit (exit 4 and exit 6 at least), with a time bound so a dead collector can't hold the exit. Without it, the Phase 7 gate couldn't pass s1 iv, s2 (b) or s7's recovery failure.
+    - D-065's fence is kept: before the flush starts, the host has stopped appending and the lock-loss ERROR is logged, and the flush writes nothing to the database. A mutant that appends during the flush must fail.
+    - The lock watch also says which of its two causes it saw (G2.5, P7.4): this process wasn't running, or Postgres didn't answer.
+    - **G7.1's root cause** (dev-build): the lock watch's in-flight query holds a clone of the `serve` span, which `Held::drop` forgets with the watch, so every exit after the lock that doesn't release it loses `serve`. P7.3 fixes the span's lifetime (the watch outside the span; recovery and start instrumented), not only the flush.
+  - **The staging scripts** under `docs/telemetry-evaluation/staging/` are staging tools: CI classifies them as docs, and no lint runs on them.
   - **The carries:**
     - N-pre: check_otel's OTLP check uses the HTTP/2 preface (P7.3).
     - N2: a registration refusal counter by code, plus a once-a-minute WARN.

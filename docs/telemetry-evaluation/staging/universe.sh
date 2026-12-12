@@ -18,6 +18,7 @@ mkdir -p "$P72_LOGS"
 case "$cmd" in
 up)
     shift 2
+    p72_pg_guard
     p72_psql -d postgres -c "CREATE DATABASE \"$db\"" < /dev/null
     VOIDFORGE_DATABASE_URL="$P72_URL_BASE/$db" "$P72_BIN/voidforge-server" seed --seed 20261023 \
         --players "${P72_PLAYERS:-8}" --rules rules/v0-fast.toml > "$P72_LOGS/seed.log" 2>&1
