@@ -9,6 +9,7 @@ The project is in Phase 0 (Foundations) of the [Technical Plan](docs/Voidforge%2
 - [MVP Game Design](docs/Voidforge%20MVP%20Game%20Design.md): the game rules.
 - [Architectural Design](docs/Voidforge%20Architectural%20Design.md): engine, persistence and API behavior.
 - [Technical Plan](docs/Voidforge%20Technical%20Plan.md): stack, crate layering, phases and work packages.
+- [Technical Plan, iteration 2](docs/Voidforge%20Technical%20Plan%20Iteration%202.md): Phases 6 and 7, registration and telemetry.
 
 ## Conventions
 

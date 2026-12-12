@@ -9,6 +9,7 @@ The documents decide; code follows them. If code and documents disagree, stop an
 - [Voidforge MVP Game Design](docs/Voidforge%20MVP%20Game%20Design.md): the rules of the game, including Rules v0.
 - [Voidforge Architectural Design](docs/Voidforge%20Architectural%20Design.md): engine behavior, determinism rules, persistence and the API.
 - [Voidforge Technical Plan](docs/Voidforge%20Technical%20Plan.md): stack, crate layering, phases, work packages and the [Agent factory rules](docs/Voidforge%20Technical%20Plan.md#agent-factory-rules).
+- [Voidforge Technical Plan: Iteration 2](docs/Voidforge%20Technical%20Plan%20Iteration%202.md): Phases 6 and 7, registration and telemetry, under the same Agent factory rules.
 - [Decision log](docs/decision-log.md): every team decision, including each new dependency.
 - [Version table](docs/versions.md): pinned toolchain, tools and dependency versions.
 
