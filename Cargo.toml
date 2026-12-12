@@ -52,6 +52,14 @@ base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
 maud = { version = "=0.27.0", default-features = false, features = ["axum"] }
 tower-sessions = { version = "=0.15.0", default-features = false, features = ["axum-core"] }
 async-trait = "=0.1.92"
+# The dex client (P6.2, D-072): tonic's client only (no server, no TLS: dex's gRPC is on
+# loopback), prost for the committed generated messages, bcrypt for the password hash, zeroize to
+# wipe the password from memory (already in the tree through aws-lc-rs and bcrypt).
+tonic = { version = "=0.14.10", default-features = false, features = ["channel", "codegen"] }
+tonic-prost = { version = "=0.14.10", default-features = false }
+prost = { version = "=0.14.4", default-features = false, features = ["std", "derive"] }
+bcrypt = { version = "=0.19.3", default-features = false, features = ["std", "zeroize"] }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

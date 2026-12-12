@@ -12,14 +12,21 @@ repository.workspace = true
 # jsonwebtoken for the signature, reqwest for dex's keys, api-types for the error body. Accounts
 # (P3.3, D-047): the host for Join game and the read model, uuid for new player IDs.
 axum.workspace = true
+# The dex client (P6.2, D-072): the generated gRPC client (tonic, tonic-prost, prost), the bcrypt
+# hash, the password wiped on drop (zeroize), and base64 for the subject it computes.
+base64.workspace = true
+bcrypt.workspace = true
 clap.workspace = true
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+prost.workspace = true
 thiserror.workspace = true
 # serve (P3.4s, D-050): SIGINT and SIGTERM, and a multi-threaded runtime for the API.
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
+tonic.workspace = true
+tonic-prost.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 voidforge-api-types.workspace = true
@@ -28,6 +35,7 @@ voidforge-rules.workspace = true
 voidforge-store.workspace = true
 voidforge-telemetry.workspace = true
 voidforge-worldgen.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 # The database-stage tests boot the host on a seeded database (P2.9, D-043); api_codes checks the

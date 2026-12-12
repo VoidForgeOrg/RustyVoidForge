@@ -194,6 +194,13 @@ fn serve_usage_settings_and_a_bad_url() {
     let (code, out) = serve(&["--token-leeway-secs", "301"], bad);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("token-leeway-secs"), "{out}");
+    // dex's gRPC address (P6.2, D-072): plaintext http only, refused before the database.
+    assert!(help.contains("VOIDFORGE_DEX_GRPC"), "{help}");
+    for address in ["https://127.0.0.1:5557", "127.0.0.1:5557"] {
+        let (code, out) = serve(&["--dex-grpc", address], bad);
+        assert_eq!(code, 2, "--dex-grpc {address}: {out}");
+        assert!(out.contains("http://"), "{out}");
+    }
     let (code, out) = serve(&[], bad);
     assert_eq!(code, 4, "{out}");
     assert!(!out.contains("secret-password"), "{out}");

@@ -69,6 +69,8 @@ pub struct AppState {
     /// `GET /rules`'s answer (P4.1r): the loaded rules' view as JSON, built once by
     /// [`crate::rules_view::body`].
     pub rules: axum::body::Bytes,
+    /// dex's gRPC API (P6.2): creates logins for P6.3's registration. No route uses it yet.
+    pub dex: crate::dex::DexClient,
 }
 
 impl FromRef<AppState> for Arc<TokenVerifier> {

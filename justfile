@@ -41,6 +41,8 @@ lint:
     .github/scripts/test-docs-only.sh
     .github/scripts/check-dex-parity.sh
     .github/scripts/test-check-dex-parity.sh
+    .github/scripts/check-dex-proto.sh
+    .github/scripts/test-check-dex-proto.sh
     python3 .github/scripts/test-web-login-ready.py
     python3 .github/scripts/check-images.py --static
     python3 .github/scripts/test-check-images.py
@@ -204,10 +206,11 @@ smoke-images: images
 smoke:
     .github/scripts/e2e.sh --smoke
 
-# The token checks against the real dex (decision log D-046). Needs the CI dex config, which has the
-# password grant: DEX_CONFIG=config.ci.yaml just up.
+# The token checks (decision log D-046) and the dex client (P6.2, D-072) against the real dex.
+# Needs the CI dex config, which has the password grant: DEX_CONFIG=config.ci.yaml just up. The
+# client's tests create dex logins (p62-*@voidforge.test), which stay in dex's database.
 dex-test:
-    cargo nextest run -p voidforge-server --test dex --locked --run-ignored only --no-capture
+    cargo nextest run -p voidforge-server --test dex --test dex_grpc --locked --run-ignored only --no-capture
 
 # Writes crates/voidforge-api-types/openapi.json from the API types (decision log D-045). The
 # public contract changes only this way, and a reviewer checks every change: call it out in the

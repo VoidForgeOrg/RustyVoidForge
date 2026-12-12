@@ -161,6 +161,9 @@ pub struct ServeArgs {
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_BURST))
     )]
     pub write_burst: u32,
+    /// dex's gRPC API, where registration creates logins (P6.2, D-072): plaintext, so loopback.
+    #[arg(long, env = "VOIDFORGE_DEX_GRPC", default_value = crate::dex::DEFAULT_DEX_GRPC)]
+    pub dex_grpc: String,
     /// The token checks (D-046).
     #[command(flatten)]
     pub auth: AuthArgs,
@@ -385,6 +388,9 @@ async fn serve(args: &ServeArgs) -> ServeExit {
         Ok(auth) => auth,
         Err(e) => return fail(ServeExit::Usage, &e.to_string()),
     };
+    if let Err(e) = crate::dex::check_address(&args.dex_grpc) {
+        return fail(ServeExit::Usage, &e.to_string());
+    }
     let rules_path = args.rules.display();
     let rules = match std::fs::read_to_string(&args.rules)
         .map_err(|e| e.to_string())
@@ -458,6 +464,7 @@ async fn serve(args: &ServeArgs) -> ServeExit {
         epoch,
         Duration::from_secs(args.leaderboard_secs),
         args.limits(),
+        args.dex_grpc.clone(),
     ));
     let Started {
         task,
@@ -614,6 +621,7 @@ async fn start(
     epoch: i64,
     leaderboard_every: Duration,
     limits: Limits,
+    dex_grpc: String,
 ) -> Result<Started, ServeExit> {
     let build =
         EngineBuild::new(ENGINE_BUILD).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
@@ -644,6 +652,10 @@ async fn start(
         issuer = %auth.issuer,
         "dex's keys load in the background; until they do, token checks answer 503"
     );
+    // The dex client (P6.2, D-072) for P6.3's registration: built here, on the server runtime,
+    // without connecting; no route uses it yet.
+    let dex = crate::dex::DexClient::new(&dex_grpc)
+        .map_err(|e| fail(ServeExit::Usage, &e.to_string()))?;
     let watch = host.clone();
     let seq = host.read().seq;
     let now_unix_ms: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| SystemClock.now_unix_ms());
@@ -677,6 +689,7 @@ async fn start(
         leaderboard: board,
         limiter: Arc::new(Limiter::new(limits, Arc::new(Instant::now))),
         rules: rules_body,
+        dex,
     };
     tracing::info!(
         read_rate = limits.read.per_sec,

@@ -336,6 +336,25 @@ allow = [
     # tokio's signal feature, for serve's SIGINT and SIGTERM (P3.4s, decision log D-050):
     # signal-hook-registry, with errno and libc already in the graph.
     { crate = "signal-hook-registry" },
+    # voidforge-server's dex client (P6.2, decision log D-072): tonic's client (no server, no TLS)
+    # and tonic-prost for the committed generated code, bcrypt for the password hash; prost and
+    # zeroize were already here. What they pull in: h2 (gRPC is HTTP/2), fnv, hyper-timeout,
+    # tokio-util, pin-project(-internal); blowfish, cipher, inout and subtle under bcrypt. MIT or
+    # MIT/Apache-2.0, and subtle BSD-3-Clause, all already allowed. The codegen crates (tonic-prost-build, protox) stay out of the
+    # workspace: they would add duplicate hashbrown and foldhash versions.
+    { crate = "bcrypt" },
+    { crate = "blowfish" },
+    { crate = "cipher" },
+    { crate = "fnv" },
+    { crate = "h2" },
+    { crate = "hyper-timeout" },
+    { crate = "inout" },
+    { crate = "pin-project" },
+    { crate = "pin-project-internal" },
+    { crate = "subtle" },
+    { crate = "tokio-util" },
+    { crate = "tonic" },
+    { crate = "tonic-prost" },
 ]
 # Duplicates allowed by name and version, each with its reason (decision log D-017).
 skip = [
