@@ -97,7 +97,9 @@ jobs:
           .github/scripts/test-scratch-db.sh
           .github/scripts/test-database-guard.sh
       - name: The build identity follows its inputs without a clean, a git worktree's commit included (P7.1, D-076)
-        run: .github/scripts/test-build-identity.sh
+        run: |
+          .github/scripts/test-build-identity.sh --self-test
+          .github/scripts/test-build-identity.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy, warnings as errors

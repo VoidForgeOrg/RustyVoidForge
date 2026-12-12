@@ -17,35 +17,15 @@ fn git(args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-// The same rule as voidforge-telemetry's build script (D-076): a full lowercase 40-hex commit, or
-// nothing. Both scripts read the same VOIDFORGE_GIT_SHA, so a malformed one gives "unknown" in
-// the engine build and in the build identity alike, never two different answers.
-fn commit_ok(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-env-changed=VOIDFORGE_GIT_SHA");
     // As voidforge-telemetry's (D-076): a build that couldn't ask git must rerun once it can.
     println!("cargo:rerun-if-env-changed=GIT_DIR");
     println!("cargo:rerun-if-env-changed=GIT_CEILING_DIRECTORIES");
-    let set = std::env::var("VOIDFORGE_GIT_SHA")
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty());
-    let sha = match set {
-        Some(sha) => {
-            if !commit_ok(&sha) {
-                println!(
-                    "cargo:warning=VOIDFORGE_GIT_SHA isn't a full lowercase 40-hex commit; the engine build says \"unknown\""
-                );
-            }
-            Some(sha)
-        }
-        None => {
+    let sha = match std::env::var("VOIDFORGE_GIT_SHA") {
+        Ok(sha) if !sha.trim().is_empty() => Some(sha.trim().to_owned()),
+        _ => {
             // Rebuild when HEAD moves: HEAD itself, the branch it names, and packed refs.
             let mut watched = false;
             for path in ["HEAD", "packed-refs"] {
@@ -62,15 +42,16 @@ fn main() {
             {
                 println!("cargo:rerun-if-changed={p}");
             }
-            git(&["rev-parse", "HEAD"])
+            git(&["rev-parse", "--short=12", "HEAD"])
         }
     };
-    // Only a full commit counts, as in the build identity (commit_ok); anything else is "unknown".
+    // Keep only what an engine build may contain (crate::snapshot::EngineBuild); anything else
+    // in a hand-set variable becomes "unknown".
     // CI and the images pass the full commit since P7.1 (D-076); the engine build keeps its first
     // 12 characters, so its value and meaning don't change.
     let sha = sha
-        .filter(|s| commit_ok(s))
-        .map(|s| s[..12].to_owned())
+        .filter(|s| s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|s| s.chars().take(12).collect::<String>())
         .unwrap_or_else(|| "unknown".to_owned());
     let version = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:rustc-env=VOIDFORGE_ENGINE_BUILD={version}+{sha}");
