@@ -521,6 +521,12 @@ async fn each_invalid_field_is_its_400_and_spends_nothing() {
             "correct horse",
         ),
         ("invalid_email", "alice", "a@-x.com".into(), "correct horse"),
+        (
+            "invalid_email",
+            "alice",
+            "a@xn--exmple-cua.com".into(),
+            "correct horse",
+        ),
         ("invalid_email", "alice", "a@x..com".into(), "correct horse"),
         (
             "invalid_email",
