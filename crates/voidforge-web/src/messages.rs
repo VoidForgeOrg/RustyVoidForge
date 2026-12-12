@@ -193,7 +193,7 @@ pub fn register_copy(code: ErrorCode) -> Option<&'static str> {
             "Registration is closed, so your account wasn't created. Trying again won't change that."
         }
         ErrorCode::Unavailable => {
-            "Registration couldn't finish this time, and this attempt didn't create an account. Try again in a moment with the same details. If you pressed Register twice, the first press may have worked: try logging in first."
+            "Registration couldn't be confirmed, so your account may or may not exist. Try logging in first; if that doesn't work, try again in a moment with the same details."
         }
         ErrorCode::Internal => {
             "Something went wrong, so your account may or may not have been created. Try logging in first; if that doesn't work, register again."

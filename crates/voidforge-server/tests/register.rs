@@ -30,6 +30,9 @@ enum Mode {
     Other,
     /// Wait this long, then create the user anyway: a dex that commits after the client gave up.
     Late(Duration),
+    /// Create the user, then answer UNAVAILABLE: a reply lost after dex's commit (Phase 6 gate,
+    /// R2's repro).
+    CommittedUnavailable,
 }
 
 #[derive(Default)]
@@ -93,6 +96,10 @@ impl Logins for Dex {
                 .unwrap_or_default();
             match mode {
                 Mode::Unavailable => return Err(CreateLoginError::Unavailable),
+                Mode::CommittedUnavailable => {
+                    f.insert(user_id, email, username, &pw);
+                    return Err(CreateLoginError::Unavailable);
+                }
                 Mode::NoAnswer => {
                     f.insert(user_id, email, username, &pw);
                     return Err(CreateLoginError::NoAnswer);
@@ -831,6 +838,40 @@ async fn dex_unavailable_is_503_and_the_row_stays_pending() {
     h.store.advance(Duration::from_secs(15));
     let r = h.ok("Alice", "alice@example.com").await;
     assert_eq!(r.status, 201, "{}", r.raw);
+    assert!(h.store.row("alice").unwrap().confirmed);
+}
+
+/// Phase 6 gate, R2's MEDIUM: UNAVAILABLE doesn't prove nothing was created. dex commits the
+/// login and the reply is lost: the 503 says the outcome is uncertain (never "nothing was
+/// created"), the row stays pending, and the same person's retry, inside the grace, is 201.
+#[tokio::test]
+async fn unavailable_after_dex_committed_is_honest_and_the_retry_is_201() {
+    let h = harness(Setup::default()).await;
+    h.dex.set(Mode::CommittedUnavailable);
+    let r = h.ok("Alice", "alice@example.com").await;
+    assert_error(&r, 503, "unavailable");
+    assert_eq!(r.retry_after.as_deref(), Some("60"));
+    assert!(
+        h.dex.has_email("alice@example.com"),
+        "dex created the login"
+    );
+    assert!(!h.store.row("alice").unwrap().confirmed, "kept pending");
+    assert!(!r.raw.contains("nothing was created"), "{}", r.raw);
+    assert!(
+        r.raw.contains("may or may not have been created"),
+        "{}",
+        r.raw
+    );
+    // The same details, a little later and well inside the grace: resolved to 201.
+    h.dex.set(Mode::Normal);
+    h.store.advance(Duration::from_secs(5));
+    let r = h.ok("Alice", "alice@example.com").await;
+    assert_eq!(
+        (r.status, &r.body),
+        (201, &json!({"username": "Alice"})),
+        "{}",
+        r.raw
+    );
     assert!(h.store.row("alice").unwrap().confirmed);
 }
 

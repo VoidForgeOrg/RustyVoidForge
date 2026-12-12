@@ -282,7 +282,7 @@ async fn every_answer_has_its_status_its_line_and_keeps_the_right_fields() {
         refusal(
             503,
             "unavailable",
-            "Registration couldn't finish this time, and this attempt didn't create an account. Try again in a moment with the same details. If you pressed Register twice, the first press may have worked: try logging in first.",
+            "Registration couldn't be confirmed, so your account may or may not exist. Try logging in first; if that doesn't work, try again in a moment with the same details.",
         ),
         refusal(
             429,
@@ -295,7 +295,7 @@ async fn every_answer_has_its_status_its_line_and_keeps_the_right_fields() {
             ..refusal(
                 503,
                 "unavailable",
-                "Registration couldn't finish this time, and this attempt didn't create an account. Try again in 60 seconds with the same details. If you pressed Register twice, the first press may have worked: try logging in first.",
+                "Registration couldn't be confirmed, so your account may or may not exist. Try logging in first; if that doesn't work, try again in 60 seconds with the same details.",
             )
         },
         Case {
@@ -304,7 +304,7 @@ async fn every_answer_has_its_status_its_line_and_keeps_the_right_fields() {
             ..refusal(
                 503,
                 "unavailable",
-                "Registration couldn't finish this time, and this attempt didn't create an account. Try again in 60 seconds with the same details. If you pressed Register twice, the first press may have worked: try logging in first.",
+                "Registration couldn't be confirmed, so your account may or may not exist. Try logging in first; if that doesn't work, try again in 60 seconds with the same details.",
             )
         },
         Case {

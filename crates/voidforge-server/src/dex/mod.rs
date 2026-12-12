@@ -112,8 +112,9 @@ pub enum CreateLoginError {
     /// The email already has a login: a dex user, or one of dex's static users.
     #[error("the email already has a login")]
     Taken,
-    /// dex couldn't be reached, or dropped the connection (gRPC `Unavailable`): the login was
-    /// almost certainly not created.
+    /// dex couldn't be reached, or dropped the connection (gRPC `Unavailable`). That doesn't prove
+    /// the login wasn't created: a keepalive timeout or a reply lost after dex's commit is
+    /// `Unavailable` too (Phase 6 gate, R2), so callers treat it as uncertain.
     #[error("dex is unavailable")]
     Unavailable,
     /// dex didn't answer in time (`DeadlineExceeded`, or tonic's `Cancelled` "Timeout expired"):
