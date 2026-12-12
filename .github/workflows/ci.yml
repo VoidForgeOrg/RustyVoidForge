@@ -53,7 +53,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event.after }}
-        run: echo "probe c1: the classifier fails" >&2; exit 1
+        run: |
+          echo "probe c1, the classifier fails" >&2
+          exit 1
 
   lint:
     name: lint
