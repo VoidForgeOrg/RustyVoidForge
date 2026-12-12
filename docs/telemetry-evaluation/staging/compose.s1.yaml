@@ -1,0 +1,20 @@
+# Scenario 1's supervisor: the server image under compose with `restart: on-failure`, its own
+# project (qa-p72-s1), host networking as in deploy/compose.images.yaml. It names no owner state:
+# image qa-p72-server:ci, database qa_p72_s1* only (S1_DB is required). The deployment today has
+# no restart policy at all (deploy/compose.images.yaml); this is the staging's choice, named.
+name: qa-p72-s1
+services:
+  server:
+    image: qa-p72-server:ci
+    network_mode: host
+    restart: on-failure
+    command:
+      - serve
+      - --rules=/etc/voidforge/rules/v0-fast.toml
+      - --bind=${S1_BIND:-127.0.0.1:18181}
+    environment:
+      VOIDFORGE_DATABASE_URL: postgres://voidforge:voidforge-local-test-password@localhost:5432/${S1_DB:?qa_p72_s1 database}
+      VOIDFORGE_ISSUER: http://localhost:5556/dex
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://localhost:4318
+      VOIDFORGE_RELEASE: p72-eval
+    stop_grace_period: 40s

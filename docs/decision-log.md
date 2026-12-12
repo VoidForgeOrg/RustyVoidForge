@@ -2327,3 +2327,18 @@ Each entry records its date, the package that made it, the decision, the reasons
   The crate lists are the firm part; the times are noisy. core, rules, worldgen, api-types and every external crate stay cached. In CI every build is fresh anyway.
 - **Not done here** (P7.2's evaluation, SPEC NOTES 19:25Z): check_otel's bare OTLP connect (R1 N-pre) sits next to the telemetry check this touches, but is unchanged.
 - Where it's recorded: `crates/voidforge-telemetry/{build.rs,src/version.rs,src/lib.rs}`, `crates/voidforge-store/build.rs`, `crates/voidforge-api-types/src/version.rs` and `openapi.json`, the `/version` routes in `voidforge-server/src/api/mod.rs` and `voidforge-web/src/routes.rs`, each binary's `main.rs`, `dockerfiles/Dockerfile`, `deploy/compose.images.yaml`, `.github/scripts/{build-identity.sh,test-build-identity.sh,check-otlp-resource.py,check-version.py,check-images.py,images-compose.sh}`, `deploy/verify_trace.py`, `.github/workflows/ci.yml`, `justfile`, `deploy/RUNBOOK.md` ("Which build is running") and `deploy/README.md` (Telemetry), and `docs/versions.md`.
+
+### D-077: the telemetry evaluation, its gap list and its log-cut list
+
+- Date and package: 2026-12-12, P7.2 (iteration 2, Phase 7; slice 63). A written report with no code, by dev-qa, to the lead's ruling on its outline with R1's pre-work bars (S-1, S-2, S-7, D-1, D-2, D-4, L-1, L-3). **Pending the owner's agreement to both lists**, the plan's only owner gate in iteration 2.
+- Decision:
+  - **"Diagnosable"** means R1's a–e (something is wrong, the component, the cause class, the scope, start and end), judged in two columns: the operator today (Grafana, stderr, exit codes, dex's and Postgres's container logs) and Grafana alone (the Phase 7 gate's rule).
+  - **Every scenario is restageable** from a recipe in `docs/telemetry-evaluation/staging/`, on the scratch compose project `qa-p72` (`deploy/compose.yaml` plus an override that tags dex `qa-p72-dex:ci`). The Phase 7 gate and every P7.3–P7.6 done-when restage those recipes.
+  - **The packages after P7.2** are rewritten from the gap list: P7.3 (logs over OTLP and the failures that leave nothing in Grafana), P7.4 (the log-cut list and one field convention), P7.5 (dashboards), and P7.6a to P7.6e (API and registration signals; host progress and timing; database calls and pools; Postgres and dex in the stack; replay verification). A restart policy and the deployment's database health are recorded for the deployment plan.
+  - **The carries:**
+    - N-pre: check_otel's OTLP check uses the HTTP/2 preface (P7.3).
+    - N2: a registration refusal counter by code, plus a once-a-minute WARN.
+    - I1 stays open and is answered by dex's own ERROR lines, shipped with emails and usernames dropped at the collector, plus a `dex_unknown` outcome. There are no new serve labels.
+    - R1-1: no registration correlator now; route plus time suffice at this traffic.
+    - N1: dex's logs are never shipped as they are.
+- Where it's recorded: `docs/Telemetry Evaluation.md`, `docs/telemetry-evaluation/staging/`, the plan's Phase 7 rows. The raw evidence stays in the slice's `proof/`.
