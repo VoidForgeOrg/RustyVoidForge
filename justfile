@@ -87,7 +87,8 @@ determinism:
 # Eight bots play through the API against serve on the fast rules, in a voidforge_nightly_* database
 # of the stack's Postgres only, never voidforge; then the log is replayed from its snapshots, the
 # core's invariants are checked after every record, and the step latency is read through Grafana.
-# Needs a password-grant dex: E2E_ISSUER=http://localhost:5563/dex (a throwaway CI-config dex).
+# Needs a password-grant dex: E2E_ISSUER=http://localhost:5563/dex (a second stack of your own with
+# the CI config, deploy/README.md#a-second-stack-of-your-own).
 # SIM_MINUTES (30), SIM_SEED; the latency's p99 bounds are the workflow's (0.05 s a step, 0.25 s an
 # append) unless SIM_STEP_P99_MAX or SIM_APPEND_P99_MAX says otherwise.
 # The backup and restore drill (Technical Plan P5.4, D-067; deploy/RUNBOOK.md): two scratch Postgres
@@ -95,7 +96,8 @@ determinism:
 # 5441 and 5442, taken down with their volumes), never the stack's. A live backup of a universe
 # with history, a restore into the fresh stack, the state hash compared at the restored head, the
 # restored server playing on, and a truncated and a tampered backup that must fail. Needs a
-# password-grant dex: E2E_ISSUER=http://localhost:5563/dex for a throwaway one. About 8 minutes.
+# password-grant dex: E2E_ISSUER=http://localhost:5563/dex for a second stack of your own
+# (deploy/README.md#a-second-stack-of-your-own). About 8 minutes.
 backup-drill:
     .github/scripts/backup-drill.sh
 
@@ -148,8 +150,8 @@ bless:
 # The CI e2e job's scenario (decision log D-052): bots log in through dex, join, build, race to
 # colonize and transport cargo, against a fresh universe and the real serve binary; then the
 # terminal's device code login (D-053), then the web walk (D-057 to D-062). Needs the CI
-# dex config: best E2E_ISSUER naming a throwaway dex with it, or DEX_CONFIG=config.ci.yaml just up
-# when the stack's dex is yours to reconfigure. The web walk refuses a taken :8081. It uses
+# dex config: best E2E_ISSUER naming a second stack of your own with it (deploy/README.md#a-second-stack-of-your-own),
+# or DEX_CONFIG=config.ci.yaml just up when the stack's dex is yours to reconfigure. The web walk refuses a taken :8081. It uses
 # only its own voidforge_e2e_<time>_<pid> database, dropped on exit, never voidforge.
 e2e:
     .github/scripts/e2e.sh
@@ -183,7 +185,8 @@ images-down:
 
 # Both images under compose, health-gated, then stopped cleanly and taken down (D-065, the
 # advisor's A1), on a seeded scratch database: the CI images job's step. Needs `just images` and a
-# dex: E2E_ISSUER=http://localhost:5563/dex for a throwaway one. The web binds :8081.
+# dex: E2E_ISSUER=http://localhost:5563/dex for a second stack of your own
+# (deploy/README.md#a-second-stack-of-your-own). The web binds :8081.
 images-compose:
     .github/scripts/images-compose.sh
 

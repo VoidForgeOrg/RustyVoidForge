@@ -19,7 +19,8 @@
 # It never touches voidforge or any database but its own.
 #
 # Environment: SIM_MINUTES (30), SIM_SEED (default: the time), E2E_ISSUER (default
-# http://localhost:5556/dex; it needs the password grant, so locally a throwaway CI-config dex),
+# http://localhost:5556/dex; it needs the password grant, so locally a second stack of your own with
+# the CI config, deploy/README.md#a-second-stack-of-your-own),
 # OTEL_EXPORTER_OTLP_ENDPOINT (default http://localhost:4318), NIGHTLY_PROMETHEUS (see
 # nightly-latency.py), NIGHTLY_LOG_DIR (default target/nightly/sim), GITHUB_STEP_SUMMARY;
 # NIGHTLY_PSQL (a psql command for the server, instead of the stack's), NIGHTLY_SWEEP_ONLY.
@@ -154,7 +155,7 @@ dex_grants() {
     [ "$grant" = 200 ]
 }
 ready_within "$ready_wait" 2 dex_grants \
-    || finish infra "dex at $issuer doesn't grant bot1 a token (HTTP $grant, waited $waited s): it needs deploy/dex/config.ci.yaml (locally, a throwaway dex on its own port: E2E_ISSUER)"
+    || finish infra "dex at $issuer doesn't grant bot1 a token (HTTP $grant, waited $waited s): it needs deploy/dex/config.ci.yaml (locally, a second stack of your own, its dex on its own port, named by E2E_ISSUER: deploy/README.md#a-second-stack-of-your-own)"
 say "dex granted bot1 a token after $waited s"
 answer=
 prometheus_answers() {

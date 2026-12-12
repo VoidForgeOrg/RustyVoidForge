@@ -115,7 +115,7 @@ The diagram shows the login, which iteration 2 keeps. Its "static user" is any d
 
 Neither the web nor the API stores or logs a password. Only `POST /register` ([iteration 2](Voidforge%20Technical%20Plan%20Iteration%202.md), Decision 4) receives one: it passes through `voidforge-web` and the API once, in transit, to be bcrypt-hashed and handed to dex's gRPC API ([D-070](decision-log.md#d-070-registrations-in-transit-password-and-decision-6-changed)). No other route receives a password. The authenticated API routes check tokens as before: the API checks the token's signature against dex's published keys, plus its issuer, audience and expiry, then maps issuer and subject to the player; this is the pattern dex documents for backends that consume ID tokens.
 
-- dex config lives in `deploy/dex/`: the built-in local connector with two static test users, static clients and in-memory storage. Iteration 2 changes this (P6.1; Decisions 3 and 7): Postgres storage in its own database, the gRPC API published on 127.0.0.1 only on the local stack, the static users kept in the local and CI configs only, and the password grant still off outside CI.
+- dex config lives in `deploy/dex/`: the built-in local connector with static test users (two people and six nightly bots), static clients, and since iteration 2 (P6.1; Decisions 3 and 7) Postgres storage in its own `dex` database, so users created through its gRPC API persist. The gRPC API is published on 127.0.0.1 only on the local stack. The static users stay in the local and CI configs only, and the password grant stays off outside CI ([D-071](decision-log.md#d-071-dex-as-the-user-store-postgres-storage-and-the-grpc-api)).
 - `voidforge-web` is a confidential client using the authorization code flow with PKCE, redirecting to `http://localhost:8081/callback`.
 - The ID token stays in the web app's server-side session; the browser only holds a session cookie.
 - `voidforge-cli` is a public client for bots and command-line use, logging in with the device code grant.
@@ -151,12 +151,12 @@ One `docker compose` file runs everything a developer or an agent needs, and `ju
 | Service | Purpose | Local address |
 | --- | --- | --- |
 | postgres | Log, snapshots and accounts | localhost:5432 |
-| dex | OIDC provider with static users and clients | localhost:5556, issuer `http://localhost:5556/dex` |
+| dex | OIDC provider with static users and clients; its users, keys and sessions in Postgres, database `dex` (D-071) | localhost:5556, issuer `http://localhost:5556/dex`; gRPC API on 127.0.0.1:5557 |
 | otel-lgtm | Collector, traces, metrics and Grafana in one container | Grafana on localhost:3000, OTLP on 4317 and 4318 |
 | voidforge-server | Game API | localhost:8080 |
 | voidforge-web | Rudimentary server-rendered frontend | localhost:8081 |
 
-`just seed` creates a universe from a fixed seed in the local stack's `voidforge_dev` database, never in `voidforge`, and refuses when one already exists; `just seed-reset` drops and recreates `voidforge_dev`, then seeds (decision log D-043). Dex ships with two static test users. A fixed seed means every developer and every CI run starts from the same world. Rules v0 is the default; RULES=fast swaps in the fast test variant, where an hour of play takes a second, for end-to-end tests, smoke tests and hand-played gates.
+`just seed` creates a universe from a fixed seed in the local stack's `voidforge_dev` database, never in `voidforge`, and refuses when one already exists; `just seed-reset` drops and recreates `voidforge_dev`, then seeds (decision log D-043). Dex ships with static test users: two people and the nightly's six bots. A fixed seed means every developer and every CI run starts from the same world. Rules v0 is the default; RULES=fast swaps in the fast test variant, where an hour of play takes a second, for end-to-end tests, smoke tests and hand-played gates.
 
 dex's issuer URL must resolve the same way from the browser and from the containers. dex is published on `localhost:5556`, and containers that need the issuer (the discovery probe of `just up` now, the server and web images later) use host networking, so `http://localhost:5556/dex` means the same thing in the browser, on the host and in those containers. A host alias cannot redirect `localhost` inside a container. A host-network container cannot use compose service names either, so it reaches Postgres and the other services through their published `localhost` ports, like a binary run with cargo.
 
