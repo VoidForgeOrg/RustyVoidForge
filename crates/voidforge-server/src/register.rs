@@ -235,36 +235,6 @@ pub fn email_ok(e: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-mod email_tests {
-    use super::email_ok;
-
-    /// P6.4 QA's F1: a punycode label anywhere in the domain, in any case, is refused; `xn--`
-    /// elsewhere, or a label merely containing it, is not.
-    #[test]
-    fn a_punycode_label_anywhere_in_the_domain_is_refused() {
-        for refused in [
-            "qa@xn--exmple-cua.com",
-            "qa@XN--exmple-cua.com",
-            "qa@Xn--exmple-cua.com",
-            "qa@mail.xn--exmple-cua.com",
-            "qa@example.xn--p1ai",
-            "qa@a.b.xn--c.d",
-        ] {
-            assert!(!email_ok(refused), "{refused}");
-        }
-        for accepted in [
-            "xn--qa@example.com",
-            "qa@axn--b.com",
-            "qa@xn-a.com",
-            "qa@xn.com",
-            "qa@example.com",
-        ] {
-            assert!(email_ok(accepted), "{accepted}");
-        }
-    }
-}
-
 /// At least 8 characters (Unicode scalar values), at most 72 bytes, no control characters.
 #[must_use]
 pub fn password_ok(p: &str) -> bool {
@@ -770,4 +740,34 @@ fn parse(
     }
     let body = body.map_err(|_| malformed())?;
     serde_json::from_slice(&body).map_err(|_| malformed())
+}
+
+#[cfg(test)]
+mod email_tests {
+    use super::email_ok;
+
+    /// P6.4 QA's F1: a punycode label anywhere in the domain, in any case, is refused; `xn--`
+    /// elsewhere, or a label merely containing it, is not.
+    #[test]
+    fn a_punycode_label_anywhere_in_the_domain_is_refused() {
+        for refused in [
+            "qa@xn--exmple-cua.com",
+            "qa@XN--exmple-cua.com",
+            "qa@Xn--exmple-cua.com",
+            "qa@mail.xn--exmple-cua.com",
+            "qa@example.xn--p1ai",
+            "qa@a.b.xn--c.d",
+        ] {
+            assert!(!email_ok(refused), "{refused}");
+        }
+        for accepted in [
+            "xn--qa@example.com",
+            "qa@axn--b.com",
+            "qa@xn-a.com",
+            "qa@xn.com",
+            "qa@example.com",
+        ] {
+            assert!(email_ok(accepted), "{accepted}");
+        }
+    }
 }
