@@ -69,7 +69,10 @@ pub const CREATE_BOUND: Duration = Duration::from_secs(20);
 /// The longest a resolution call to dex (list or verify) may take.
 pub const LOOKUP_BOUND: Duration = Duration::from_secs(10);
 
-/// Seconds a client waits after `unavailable` from `/register`.
+/// Seconds a client waits after `unavailable` when dex was down during a collision's resolution.
+/// Nothing of this request's is held then. When dex is down for the request's own
+/// `CreatePassword`, its row stays pending, and Retry-After is the rest of [`GRACE`] instead
+/// (QA's F2; D-073).
 pub const UNAVAILABLE_RETRY_AFTER_SECS: u64 = 5;
 
 /// The default cap: registrations a minute, steady.
@@ -436,6 +439,7 @@ fn refuse(code: ErrorCode, message: &'static str) -> ApiError {
     ApiError::new(code, message)
 }
 
+/// dex was down while resolving someone else's row: nothing is held for this request.
 fn unavailable() -> ApiError {
     tracing::info!("registration refused: dex is unavailable");
     ApiError::new(
@@ -443,6 +447,22 @@ fn unavailable() -> ApiError {
         "the login service can't be reached; nothing was created; retry shortly",
     )
     .retry_after(UNAVAILABLE_RETRY_AFTER_SECS)
+}
+
+/// dex was down for this request's own `CreatePassword`: its pending row holds the name until
+/// the grace has passed and only then can be reclaimed, so the honest wait is the rest of it.
+fn unavailable_held(left: Duration) -> ApiError {
+    tracing::info!("registration refused: dex is unavailable; the username stays held");
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "the login service can't be reached; nothing was created, but the username stays held until Retry-After has passed",
+    )
+    .retry_after(whole_secs(left))
+}
+
+/// Seconds, rounded up, at least 1.
+fn whole_secs(d: Duration) -> u64 {
+    (d.as_secs() + u64::from(d.subsec_nanos() > 0)).max(1)
 }
 
 /// 500 with the cause logged; the cause never holds a secret or personal data.
@@ -525,7 +545,12 @@ impl Registrar {
         for attempt in 0..2 {
             match self.usernames.reserve(&login, &valid.username).await {
                 Err(e) => return Err(store_failed(&e)),
-                Ok(Reserve::Reserved) => return self.create(&login, user_id, &valid).await,
+                Ok(Reserve::Reserved) => {
+                    // Taken after the database wrote reserved_at, so the grace measured from
+                    // here never ends before the database's (F2).
+                    let reserved = tokio::time::Instant::now();
+                    return self.create(&login, user_id, &valid, reserved).await;
+                }
                 Ok(Reserve::Held(holder)) => {
                     if attempt == 1 {
                         break;
@@ -546,6 +571,7 @@ impl Registrar {
         login: &Login,
         user_id: Uuid,
         valid: &Valid,
+        reserved: tokio::time::Instant,
     ) -> Result<RegisterAccepted, ApiError> {
         let created = tokio::time::timeout(
             self.create_bound,
@@ -561,8 +587,10 @@ impl Registrar {
                         username: valid.username.clone(),
                     })
                 }
-                // Only a reclaim deletes a pending row, and only after GRACE, well past
-                // CREATE_BOUND: unreachable unless the bounds are broken.
+                // Confirm is idempotent for the row's own login, so a collider that confirmed it
+                // first is fine (QA's F1). False means the row is gone, and only a reclaim deletes
+                // a pending row, only after GRACE, well past CREATE_BOUND: unreachable unless the
+                // bounds are broken.
                 Ok(false) => Err(internal("the pending row was gone when dex confirmed")),
                 Err(e) => Err(store_failed(&e)),
             },
@@ -577,7 +605,9 @@ impl Registrar {
                     "that email address already has a login",
                 ))
             }
-            Ok(Err(CreateLoginError::Unavailable)) => Err(unavailable()),
+            Ok(Err(CreateLoginError::Unavailable)) => Err(unavailable_held(
+                self.grace.saturating_sub(reserved.elapsed()),
+            )),
             Ok(Err(CreateLoginError::NoAnswer)) => Err(internal("dex did not answer in time")),
             Err(_) => Err(internal("hashing and dex took longer than the bound")),
             Ok(Err(CreateLoginError::TooLong)) => {
@@ -643,15 +673,14 @@ impl Registrar {
                 let left = self
                     .grace
                     .saturating_sub(Duration::from_millis(holder.age_ms));
-                let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
                 tracing::info!(
                     "registration refused: the username's registration may be in flight"
                 );
                 Resolved::Answer(Err(ApiError::new(
                     ErrorCode::Unavailable,
-                    "that username's registration may still be in progress; retry shortly",
+                    "that username's registration may still be in progress; retry after Retry-After",
                 )
-                .retry_after(secs.max(1))))
+                .retry_after(whole_secs(left))))
             }
         }
     }

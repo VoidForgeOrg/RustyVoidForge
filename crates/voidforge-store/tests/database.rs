@@ -1026,9 +1026,21 @@ mod usernames {
         assert!(!store.release(&b, 0).await.unwrap(), "not b's row");
         assert!(store.release(&a, 0).await.unwrap());
         assert_eq!(store.reserve(&b, "alice").await.unwrap(), Reserve::Reserved);
-        // Confirmed rows are never released, and confirm happens once.
+        // Confirmed rows are never released. Confirm is idempotent for the row's own login and
+        // keeps the first confirmation's time (QA's F1); a login without a row gets false.
         assert!(store.confirm(&b).await.unwrap());
-        assert!(!store.confirm(&b).await.unwrap());
+        let first: String = sqlx::query_scalar("SELECT confirmed_at::text FROM usernames")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(store.confirm(&b).await.unwrap());
+        let second: String = sqlx::query_scalar("SELECT confirmed_at::text FROM usernames")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(first, second, "the first confirmation's time is kept");
+        assert!(!store.confirm(&a).await.unwrap(), "a has no row");
         assert!(!store.release(&b, 0).await.unwrap());
         let Reserve::Held(h) = store.reserve(&a, "Alice").await.unwrap() else {
             panic!("held");

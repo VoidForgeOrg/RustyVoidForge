@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE usernames SET confirmed_at = COALESCE(confirmed_at, now())\n               WHERE issuer = $1 AND subject = $2 AND dex_user_id = $3::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "154a816d4a6a94e9f930377ab316c9f6995d4966803887dd3e3efc170f88e43b"
+}

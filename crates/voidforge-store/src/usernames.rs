@@ -84,7 +84,9 @@ pub trait UsernameStore: Send + Sync + 'static {
         username: &str,
     ) -> impl Future<Output = Result<Reserve, UsernameError>> + Send;
 
-    /// Mark `login`'s row confirmed. False if there is no pending row for it.
+    /// Mark `login`'s row confirmed, keeping the first confirmation's time. True if the row
+    /// exists for `login`, whether this call or an earlier one confirmed it (a collider's
+    /// resolution can confirm it first, QA's F1); false if there is no row for it.
     fn confirm(&self, login: &Login) -> impl Future<Output = Result<bool, UsernameError>> + Send;
 
     /// Delete `login`'s row if it is still pending and at least `min_age_ms` old by the database's
@@ -171,9 +173,8 @@ impl UsernameStore for PgUsernames {
 
     async fn confirm(&self, login: &Login) -> Result<bool, UsernameError> {
         let done = sqlx::query!(
-            r#"UPDATE usernames SET confirmed_at = now()
-               WHERE issuer = $1 AND subject = $2 AND dex_user_id = $3::text::uuid
-                 AND confirmed_at IS NULL"#,
+            r#"UPDATE usernames SET confirmed_at = COALESCE(confirmed_at, now())
+               WHERE issuer = $1 AND subject = $2 AND dex_user_id = $3::text::uuid"#,
             login.issuer,
             login.subject,
             login.dex_user_id,

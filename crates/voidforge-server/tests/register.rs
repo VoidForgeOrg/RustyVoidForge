@@ -223,7 +223,7 @@ impl UsernameStore for Store {
 
     async fn confirm(&self, login: &Login) -> Result<bool, UsernameError> {
         let mut rows = self.0.rows.lock().unwrap();
-        match rows.iter_mut().find(|r| r.login == *login && !r.confirmed) {
+        match rows.iter_mut().find(|r| r.login == *login) {
             Some(r) => {
                 r.confirmed = true;
                 Ok(true)
@@ -778,13 +778,40 @@ async fn a_taken_username_ignores_case_and_a_taken_email_releases_the_row() {
     assert_eq!(h.ok("Bob", "bob@example.com").await.status, 201);
 }
 
+/// QA's F1 (0421e2d's `qa_s1_collider_confirms_first_then_a_gets_500`): dex commits A's user,
+/// B collides on the name, finds A's login and confirms A's row (409 for B), and only then does
+/// A's own confirm run. A's login and row are both fine, so A gets 201, not 500.
+#[tokio::test]
+async fn a_collider_confirming_the_row_first_still_gives_its_owner_201() {
+    let h = Arc::new(harness(Setup::default()).await);
+    // dex commits A's user at 300 ms and answers A at 600 ms.
+    h.dex.set(Mode::Late(Duration::from_millis(300)));
+    let ha = h.clone();
+    let a = tokio::spawn(async move { ha.ok("Racer", "a@example.com").await });
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(h.dex.has_email("a@example.com"), "dex has A by now");
+    let b = h.ok("racer", "b@example.com").await;
+    assert_error(&b, 409, "username_taken");
+    assert!(
+        h.store.row("Racer").unwrap().confirmed,
+        "B's resolution confirmed A's row"
+    );
+    let a = a.await.unwrap();
+    assert_eq!(a.status, 201, "{}", a.raw);
+    assert_eq!(a.body, json!({"username": "Racer"}));
+    assert!(h.store.row("Racer").unwrap().confirmed);
+}
+
 #[tokio::test]
 async fn dex_unavailable_is_503_and_the_row_stays_pending() {
     let h = harness(Setup::default()).await;
     h.dex.set(Mode::Unavailable);
     let r = h.ok("Alice", "alice@example.com").await;
     assert_error(&r, 503, "unavailable");
-    assert_eq!(r.retry_after.as_deref(), Some("5"));
+    // The row stays pending and holds the name for the grace, so the honest wait is all of it,
+    // not a short retry (QA's F2), and the message promises nothing sooner.
+    assert_eq!(r.retry_after.as_deref(), Some("60"));
+    assert!(!r.raw.contains("shortly"), "{}", r.raw);
     assert!(!h.store.row("alice").unwrap().confirmed);
     // dex back, within the grace: the row may still be in flight, so 503 with the rest of it.
     h.dex.set(Mode::Normal);
@@ -792,7 +819,9 @@ async fn dex_unavailable_is_503_and_the_row_stays_pending() {
     let r = h.ok("Alice", "alice@example.com").await;
     assert_error(&r, 503, "unavailable");
     assert_eq!(r.retry_after.as_deref(), Some("15"));
-    // After the grace, dex has no such user: reclaimed, and the retry succeeds.
+    assert!(!r.raw.contains("shortly"), "{}", r.raw);
+    // Exactly the first Retry-After later, dex has no such user: reclaimed, and the retry
+    // succeeds.
     h.store.advance(Duration::from_secs(15));
     let r = h.ok("Alice", "alice@example.com").await;
     assert_eq!(r.status, 201, "{}", r.raw);
