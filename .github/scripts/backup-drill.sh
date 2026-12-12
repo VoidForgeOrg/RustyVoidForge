@@ -25,7 +25,7 @@
 # It never names the stack's project, containers, port 5432 or the voidforge database.
 #
 # Environment: E2E_ISSUER (default http://localhost:5556/dex; it needs the password grant, so
-# locally a throwaway CI-config dex), DRILL_SOURCE_PORT (5441), DRILL_RESTORE_PORT (5442),
+# locally a second stack of your own with the CI config, deploy/README.md#a-second-stack-of-your-own), DRILL_SOURCE_PORT (5441), DRILL_RESTORE_PORT (5442),
 # DRILL_SNAPSHOT_WAIT seconds (600), DRILL_LOG_DIR (target/drill).
 # Exit codes: 0 passed; 1 a check failed (a defect; serve exiting before ready on a restored
 # database is one); 2 usage; 3 not ready (dex, Docker, the stacks, serve on the source, or no
@@ -103,7 +103,7 @@ bin="$target_dir/debug"
 grant=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$issuer/token" \
     -d 'grant_type=password&username=bot1%40voidforge.test&password=bot1-local-test-password&client_id=voidforge-cli&scope=openid' \
     || true)
-[ "$grant" = 200 ] || finish infra "dex at $issuer doesn't grant bot1 a token (HTTP $grant): it needs deploy/dex/config.ci.yaml (locally, a throwaway dex on its own port: E2E_ISSUER)"
+[ "$grant" = 200 ] || finish infra "dex at $issuer doesn't grant bot1 a token (HTTP $grant): it needs deploy/dex/config.ci.yaml (locally, a second stack of your own, its dex on its own port, named by E2E_ISSUER: deploy/README.md#a-second-stack-of-your-own)"
 
 # 3. The two stacks.
 src up --detach --wait --wait-timeout 120 > "$log_dir/compose-source.log" 2>&1 || finish infra "the source stack isn't healthy (see $log_dir/compose-source.log)"

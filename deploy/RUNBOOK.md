@@ -75,4 +75,4 @@ It runs steps 1 to 5 against two scratch stacks of its own (projects `voidforge-
 - The restored server must recover to B, then the bots play a minute more on it.
 - A truncated backup, a tampered record and a restored copy that lost a snapshot must all fail, and serve must refuse a copy without its epoch.
 
-It needs a dex with the password grant (`E2E_ISSUER`; locally a throwaway CI-config dex). It takes about 8 minutes, and CI runs it on every pull request.
+It needs a dex with the password grant (`E2E_ISSUER`; locally a second stack of your own with the CI config, [README](README.md#a-second-stack-of-your-own), since dex now needs a Postgres beside it, D-071). It takes about 8 minutes, and CI runs it on every pull request.

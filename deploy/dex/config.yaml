@@ -5,8 +5,23 @@
 # One issuer for the browser, the host and host-network containers (decision log D-015).
 issuer: http://localhost:5556/dex
 
+# Users created through the gRPC API persist here (iteration 2, P6.1; decision log D-071). The
+# database and role are created if absent by compose's dex-db service. TEST-ONLY password.
 storage:
-  type: memory
+  type: postgres
+  config:
+    host: postgres
+    port: 5432
+    database: dex
+    user: dex
+    password: dex-local-test-password
+    ssl:
+      mode: disable
+
+# The gRPC API (CreatePassword for /register, P6.2 and P6.3). It has no authentication of its own:
+# compose publishes it on 127.0.0.1 only, but any container on the compose network reaches it (D-071).
+grpc:
+  addr: 0.0.0.0:5557
 
 web:
   http: 0.0.0.0:5556
