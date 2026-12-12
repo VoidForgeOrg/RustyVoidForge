@@ -2090,3 +2090,31 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **`--exit-on-error` is redundant** beside `--single-transaction`, which implies it (pg_restore's documentation); dropping it changes nothing. It stays for the reader.
 - Proof: `slices/51-p5-4-backup-restore/PROOF.md`.
 - Where it's recorded: `deploy/{compose.drill.yaml, RUNBOOK.md, README.md}`, `.github/scripts/{backup-drill.sh, scratch-db.sh, test-scratch-db.sh}`, `.github/workflows/ci.yml` (lint and the drill job), `justfile` (`backup-drill`, `images-up`, `lint`), `AGENTS.md`.
+
+### D-068: The docs-only CI fast path
+
+- Date and package: 2026-12-12, slice 55 (Tom's outcome, through the advisor; `slices/55-docs-fast-path/SPEC.md`). Built by dev-build; the lead added the gate's result check.
+- Decision:
+  - **A docs-only change skips the build and test jobs.** CI's first job, `changes`, classifies the diff. When every changed file is docs, every other job is skipped. A skipped job counts as passed for a required check, so the six required checks (lint, supply-chain, test, determinism, database, e2e) pass in about a minute, with no ruleset change. images and drill skip too. A change with any other file runs the full CI, unchanged. The Nightly is out of scope: it is already path-filtered.
+  - **Docs means** a path ending in `.md` (case-sensitive: `README.MD` is code) or starting with `docs/` (the diagrams included). `docs.rs` and `src/docs/x.rs` are code.
+  - **The diff:**
+    - on a pull request, from the merge base of the event's base and head SHAs to the head;
+    - on a push to main, `before..after`.
+    - It is read with `git diff --name-only -z --no-renames`. A rename is its deletion plus its addition, so renaming or deleting code is code. NUL separators keep a name with spaces or newlines one path.
+  - **Fail-closed** (`.github/scripts/docs-only.sh`). It prints `docs_only=true` only at the end of its success path. Each of these is undetermined, prints `docs_only=false`, and the full CI runs:
+    - a zero or missing `before`;
+    - a `before` that isn't an ancestor of `after` (a force-push);
+    - a SHA that isn't in the clone (a shallow gap);
+    - an empty diff.
+    An error prints nothing and fails the job.
+  - **The gate is fail-closed too** (the lead's hardening): every other job has `needs: changes` and `if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}`. A step's output survives a later step's failure. So a `changes` job that failed after setting `true` still runs everything, and so does a `changes` job that printed nothing.
+  - **`changes` isn't a required check.** That is why both its own step order and the gate matter: the managed-block check runs first, on every change (it scans tracked `.md` files such as AGENTS.md), then the classifier's cases, then the classifier, last. lint still runs the managed-block check on code changes.
+  - **Nothing builds from the docs** (re-verified, slice 55):
+    - no `include_str!` or `#![doc]` of an `.md`, and no `readme =` in any Cargo.toml;
+    - the scripts name docs/versions.md only in error strings;
+    - the test fixtures write their own `.md` files;
+    - `crates/voidforge-web/tests/fixtures/extract_copy.py` is a dev-time tool, and the tests read its committed output, `copy.json`.
+    One lint check skips with the rest: `check-migrations-only-add.sh` would flag a new `.md` in the migrations directory. That is harmless, because sqlx's resolver ignores every file that isn't `.sql`.
+  - **Merging is unchanged:** a factory docs PR keeps QA and review (Tom's ruling, slice 55). Direct pushes to main and ruleset bypass actors are out of scope.
+- Proof: `slices/55-docs-fast-path/PROOF.md`.
+- Where it's recorded: `.github/workflows/ci.yml` (the `changes` job and every job's gate), `.github/scripts/{docs-only.sh, test-docs-only.sh}`, `justfile` (`lint`), `AGENTS.md` (Commands; Conventions).
