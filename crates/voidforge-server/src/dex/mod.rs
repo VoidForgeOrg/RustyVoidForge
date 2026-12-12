@@ -8,8 +8,9 @@
 //!   and a longer password must be refused, never quietly cut. It is wiped from memory on drop,
 //!   and its `Debug` prints no part of it.
 //! - **No secret leaves through a log or an error:** this module logs neither the password nor its
-//!   hash (nor the email), and no [`CreateLoginError`] carries either: dex's own message, kept in
-//!   [`CreateLoginError::Other`], describes the failure, never the request.
+//!   hash (nor the email), and no [`CreateLoginError`] can carry them. dex's status text is never
+//!   kept, since it could echo the request (review-r2 on c415a47): [`CreateLoginError::Other`]
+//!   holds only a fixed `&'static str`, the gRPC code's description or a local label.
 //! - **"Taken" has two shapes** (QA's I1 on P6.1): a normal duplicate is gRPC OK with
 //!   `already_exists: true`; a static user's email is gRPC `Unknown`, "static passwords:
 //!   read-only cannot create password". Both are [`CreateLoginError::Taken`]. The second is the
@@ -117,9 +118,10 @@ pub enum CreateLoginError {
     /// The password has more than 72 bytes.
     #[error("the password has more than {MAX_PASSWORD_BYTES} bytes")]
     TooLong,
-    /// Anything else: the gRPC code and dex's message (never the request).
-    #[error("dex refused the login: {0}")]
-    Other(String),
+    /// Anything else: a fixed label, the gRPC code's description (tonic's) or the local step that
+    /// failed. Never dex's status text, which could echo the request.
+    #[error("dex did not create the login: {0}")]
+    Other(&'static str),
 }
 
 /// The configured address isn't a usable endpoint.
@@ -206,11 +208,7 @@ impl DexClient {
                     subject: subject_for(&user_id.to_string(), LOCAL_CONNECTOR),
                 })
             }
-            Err(status) => {
-                let error = classify(&status);
-                tracing::warn!(%error, "dex did not create a login");
-                Err(error)
-            }
+            Err(status) => Err(refused(&status)),
         }
     }
 
@@ -225,8 +223,8 @@ impl DexClient {
             bcrypt::hash(copy.as_bytes(), cost).map(Zeroizing::new)
         })
         .await
-        .map_err(|e| CreateLoginError::Other(format!("the hashing task failed: {e}")))?
-        .map_err(|e| CreateLoginError::Other(format!("bcrypt: {e}")))
+        .map_err(|_| CreateLoginError::Other("the hashing task failed"))?
+        .map_err(|_| CreateLoginError::Other("bcrypt failed"))
     }
 }
 
@@ -250,8 +248,16 @@ fn endpoint(address: &str) -> Result<Endpoint, ConfigError> {
     Endpoint::from_shared(address.to_owned()).map_err(|e| error(&e.to_string()))
 }
 
+/// The error for dex's refusal, logged at WARN. Only the classified error is logged: dex's status
+/// text is read here and dropped.
+fn refused(status: &Status) -> CreateLoginError {
+    let error = classify(status);
+    tracing::warn!(%error, "dex did not create a login");
+    error
+}
+
 /// Map dex's gRPC status to an error. Transport failures arrive as `Unavailable`; the timeouts as
-/// `Cancelled` ("Timeout expired") or `DeadlineExceeded`.
+/// `Cancelled` ("Timeout expired") or `DeadlineExceeded`. The message is only matched, never kept.
 fn classify(status: &Status) -> CreateLoginError {
     match status.code() {
         Code::Unknown if status.message().contains(STATIC_USER_MESSAGE) => CreateLoginError::Taken,
@@ -259,7 +265,7 @@ fn classify(status: &Status) -> CreateLoginError {
         Code::Cancelled if status.message().contains("Timeout expired") => {
             CreateLoginError::Unavailable
         }
-        code => CreateLoginError::Other(format!("{code:?}: {}", status.message())),
+        code => CreateLoginError::Other(code.description()),
     }
 }
 
@@ -286,6 +292,8 @@ fn varint(out: &mut Vec<u8>, mut n: usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     #[test]
@@ -359,11 +367,68 @@ mod tests {
         );
         assert_eq!(
             classify(&Status::unknown("something else")),
-            CreateLoginError::Other("Unknown: something else".to_owned())
+            CreateLoginError::Other("Unknown error")
         );
-        assert!(matches!(
+        assert_eq!(
             classify(&Status::invalid_argument("bad hash")),
-            CreateLoginError::Other(m) if m.contains("InvalidArgument")
-        ));
+            CreateLoginError::Other("Client specified an invalid argument")
+        );
+    }
+
+    /// review-r2's MEDIUM on c415a47: a status whose text echoes the request (an email, a bcrypt
+    /// hash) reaches neither the error's Display or Debug nor the warning, on every code.
+    #[test]
+    fn dex_s_status_text_is_never_kept_or_logged() {
+        let capture = Arc::new(Mutex::new(Vec::new()));
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || Writer(writer.clone()))
+            .finish();
+        let email = "victim@voidforge.test";
+        let hash = "$2b$12$R2markerR2markerR2markerR2markerR2markerR2markerR2ma";
+        let echo = format!("backend rejected {email} with {hash}");
+        let codes = [
+            Code::Unknown,
+            Code::InvalidArgument,
+            Code::AlreadyExists,
+            Code::Internal,
+            Code::Cancelled,
+            Code::FailedPrecondition,
+        ];
+        let shown = tracing::subscriber::with_default(subscriber, || {
+            codes
+                .iter()
+                .map(|&code| {
+                    let error = refused(&Status::new(code, echo.clone()));
+                    format!("{error} {error:?}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let logged = String::from_utf8(capture.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logged.matches("dex did not create a login").count(),
+            codes.len(),
+            "{logged}"
+        );
+        for needle in [email, hash, "$2b$", "R2marker", "backend rejected"] {
+            assert!(!shown.contains(needle), "{needle:?} in an error:\n{shown}");
+            assert!(!logged.contains(needle), "{needle:?} logged:\n{logged}");
+        }
+    }
+
+    struct Writer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 }

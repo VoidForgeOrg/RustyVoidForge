@@ -246,7 +246,7 @@ async fn dex_ignores_the_emails_case() {
 }
 
 /// The bcrypt cost (D-072): dex refuses a hash below 10 (and above 16, measured), and accepts the
-/// module's 12. A refusal is `Other`, with dex's message.
+/// module's 12. A refusal is `Other`, with the code's fixed description.
 #[tokio::test]
 #[ignore = "needs dex with the password grant: DEX_CONFIG=config.ci.yaml just up"]
 async fn dex_accepts_the_modules_cost_and_refuses_below_10() {
@@ -257,10 +257,9 @@ async fn dex_accepts_the_modules_cost_and_refuses_below_10() {
         .create_login(&email, &username, &password("cost password"))
         .await
         .unwrap_err();
-    assert!(
-        matches!(&error, CreateLoginError::Other(m) if m.contains("minimum cost requirement = 10")),
-        "{error:?}"
-    );
+    // dex refuses with gRPC Unknown, "does not meet minimum cost requirement = 10" (measured); its
+    // text isn't kept (review-r2), so only the code's fixed description is.
+    assert_eq!(error, CreateLoginError::Other("Unknown error"));
     client()
         .with_bcrypt_cost(10)
         .create_login(&email, &username, &password("cost password"))
@@ -313,7 +312,7 @@ impl log::Log for Capture {
 }
 
 /// Every path at TRACE, tonic's, h2's and hyper's own logging included: a login created, both
-/// shapes of taken, a refusal with dex's message (`Other`, the lead's note on the proposal) and
+/// shapes of taken, a refusal (`Other`, the lead's note on the proposal) and
 /// dex down. Neither the password nor any bcrypt hash, nor the email, appears in the capture, in
 /// an error's Display or Debug, or in the `Password`'s Debug. (nextest runs each test in its own
 /// process, so the global subscriber sees only this test.)
