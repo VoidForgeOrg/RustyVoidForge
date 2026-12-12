@@ -4,7 +4,12 @@ Step-by-step procedures for an operator, beside the compose files they name. `de
 
 ## Backup and restore
 
-A universe lives entirely in its Postgres database: the log (`log_records`), the snapshots, the players' accounts and the epoch (`universe`). A backup is a `pg_dump` of that one database. It can be taken **while the server runs**: pg_dump reads every table inside one transaction, and the server writes each turn's records in one transaction, so a backup always holds the whole log up to some record, never half a turn ([D-067](../docs/decision-log.md#d-067-the-backup-and-restore-drill)).
+A universe lives in its Postgres database: the log (`log_records`), the snapshots, the players' accounts and the epoch (`universe`). A backup is a `pg_dump` of that one database. It can be taken **while the server runs**: pg_dump reads every table inside one transaction, and the server writes each turn's records in one transaction, so a backup always holds the whole log up to some record, never half a turn ([D-067](../docs/decision-log.md#d-067-the-backup-and-restore-drill)).
+
+**This backup holds the universe only, not the logins.** Players' logins (registered email addresses and passwords, and dex's own state) live in dex's separate `dex` database ([D-071](../docs/decision-log.md#d-071-dex-as-the-user-store-postgres-storage-and-the-grpc-api)), which this procedure doesn't dump. A universe's account rows name a login by dex's issuer and subject; they hold no password. So:
+- A restore brings the universe back, but players can log in only if the **original dex data and issuer** are still there: the same `dex` database (or an untouched copy of it) and the same issuer URL.
+- If the `dex` database is lost (for example with the Postgres volume both databases share on the local stack), **this backup can't recover registered logins**: the universe comes back, and its registered players can't log in.
+- Backing up `dex` and a coordinated restore of both databases are an **open deployment carry** (the deployment plan's backups), not done in this iteration.
 
 The restored world is checked by its **state hash**: the replay tool hashes the restored log at its last record, B, and the source's log at the same record. Equal hashes mean the same world, record for record. Use the `voidforge-replay` built from the same commit as the server: it refuses a log written by another build (exit 3) unless you name that build with `--build`.
 
@@ -65,7 +70,7 @@ VOIDFORGE_DATABASE_URL="$TARGET_URL" voidforge-server serve --rules rules/<the u
 It must print `ready: listening on …, seq B`: the restored head, recovered from the latest snapshot at or below it. (`just images-up` won't do here: it takes only the scratch databases `voidforge_dev` and `voidforge_e2e_*`.)
 
 - It refuses a database without its epoch (exit 3). That means the restore missed the `universe` table, so it was partial. Its message suggests re-seeding: **don't**, since a seed would replace the universe you're restoring. Restore again from the backup, into an empty database.
-- Players log in as before: their accounts came back with the universe.
+- Players log in as before **only if the original dex data and issuer are intact** (the same `dex` database and `--issuer`): the universe's accounts came back, but their logins are dex's, which this backup doesn't hold. If the `dex` database was lost too, registered players can't log in; see the top of this section.
 
 ### Rehearsal: `just backup-drill`
 
@@ -75,7 +80,7 @@ It runs steps 1 to 5 against two scratch stacks of its own (projects `voidforge-
 - The restored server must recover to B, then the bots play a minute more on it.
 - A truncated backup, a tampered record and a restored copy that lost a snapshot must all fail, and serve must refuse a copy without its epoch.
 
-It needs a dex with the password grant (`E2E_ISSUER`; locally a second stack of your own with the CI config, [README](README.md#a-second-stack-of-your-own), since dex now needs a Postgres beside it, D-071). It takes about 8 minutes, and CI runs it on every pull request.
+It needs a dex with the password grant (`E2E_ISSUER`; locally a second stack of your own with the CI config, [README](README.md#a-second-stack-of-your-own), since dex now needs a Postgres beside it, D-071). That dex is the same, untouched, before and after the restore, so the drill tests the universe's restore, **not a recovery of dex's logins**. It takes about 8 minutes, and CI runs it on every pull request.
 
 ## Registration's invite
 

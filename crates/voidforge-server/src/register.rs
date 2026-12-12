@@ -451,18 +451,21 @@ fn unavailable() -> ApiError {
     tracing::info!("registration refused: dex is unavailable");
     ApiError::new(
         ErrorCode::Unavailable,
-        "the login service can't be reached; nothing was created; retry shortly",
+        "the login service can't be reached to check this username's earlier registration, which may or may not have created an account; retry shortly",
     )
     .retry_after(UNAVAILABLE_RETRY_AFTER_SECS)
 }
 
-/// dex was down for this request's own `CreatePassword`: its pending row holds the name until
-/// the grace has passed and only then can be reclaimed, so the honest wait is the rest of it.
+/// dex answered UNAVAILABLE to this request's own `CreatePassword`. That doesn't prove nothing was
+/// committed (a keepalive timeout or a reply lost after dex's commit is UNAVAILABLE too; Phase 6
+/// gate, R2), so the message says the outcome is uncertain. Its pending row holds the name until
+/// the grace has passed and only then can be reclaimed, so the honest wait is the rest of it; a
+/// retry with the same details resolves the row (201 if dex has the login).
 fn unavailable_held(left: Duration) -> ApiError {
     tracing::info!("registration refused: dex is unavailable; the username stays held");
     ApiError::new(
         ErrorCode::Unavailable,
-        "the login service can't be reached; nothing was created, but the username stays held until Retry-After has passed",
+        "the login service didn't confirm the login, so it may or may not have been created; the username stays held until Retry-After has passed, and a retry with the same details answers 201 if it was created",
     )
     .retry_after(whole_secs(left))
 }
