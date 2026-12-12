@@ -40,6 +40,19 @@ use voidforge_store::snapshot::{self, EngineBuild};
 use voidforge_testkit::{WorldBuilder, v0_rules};
 
 const EPOCH: i64 = 1_760_000_000_000;
+
+/// The harness's identity: sentinels, distinct from the compiled build, with a release.
+fn version_for_tests() -> voidforge_telemetry::Version {
+    voidforge_telemetry::Version::with_release(
+        "voidforge-server",
+        voidforge_telemetry::BuildInfo {
+            build: "sentinel-s.9",
+            commit: "5555555555555555555555555555555555555555",
+        },
+        Some("rel-test"),
+    )
+    .unwrap()
+}
 const PATIENCE: Duration = Duration::from_secs(30);
 /// Fixed UUIDv7s, so snapshots name the same players every run.
 const ALICE: PlayerId = PlayerId(0x0192_8c5e_7a3b_7c2d_9e4f_5a6b_7c8d_9e0f);
@@ -377,6 +390,7 @@ async fn api_with(
             voidforge_store::usernames::PgUsernames::new(PgPool::connect(&url).await.unwrap()),
             voidforge_server::dex::DexClient::new(voidforge_server::dex::DEFAULT_DEX_GRPC).unwrap(),
         )),
+        version: voidforge_server::api::version_body(&version_for_tests()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1286,6 +1300,46 @@ async fn the_contract_is_public_and_joins_nobody(pool: PgPool) {
     assert_eq!(api.accounts().await, accounts, "no account was made");
 }
 
+/// `/version` is public, the server's identity exactly (`service`, `build`, `commit`, `release`,
+/// nothing else), never cached, and reading it joins nobody (P7.1, D-076).
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_version_is_public_exact_and_joins_nobody(pool: PgPool) {
+    let api = api(&pool, world(1, 0), |_| {}).await;
+    let accounts = api.accounts().await;
+    let want = json!({
+        "service": "voidforge-server",
+        "build": "sentinel-s.9",
+        "commit": "5555555555555555555555555555555555555555",
+        "release": "rel-test",
+    });
+    let carol = api.token(CAROL_SUB);
+    for token in [None, Some("not-a-token"), Some(carol.as_str())] {
+        let r = api.send(Method::GET, "/version", token, &[], None).await;
+        assert_eq!((r.status, &r.body), (200, &want), "{r:?}");
+    }
+    assert_eq!(api.accounts().await, accounts, "no account was made");
+    assert_eq!(api.records().await, 0, "nobody joined");
+    let r = api
+        .http
+        .get(format!("{}/version", api.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.headers()["content-type"], "application/json");
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    // Unset release: `null`, present.
+    let unset = voidforge_telemetry::Version::with_release(
+        "voidforge-server",
+        voidforge_telemetry::BUILD,
+        Some(""),
+    )
+    .unwrap();
+    let body: Value = serde_json::from_slice(&voidforge_server::api::version_body(&unset)).unwrap();
+    assert_eq!(body["release"], Value::Null);
+    assert_eq!(body["commit"], voidforge_telemetry::BUILD.commit);
+}
+
 /// `/rules` is public, the loaded rules exactly, and reading it joins nobody (P4.1r, D-058).
 #[sqlx::test(migrator = "MIGRATOR")]
 #[ignore = "needs Postgres: just db-test"]
@@ -1886,7 +1940,7 @@ impl Api {
 }
 
 /// D-049's route table, every route: an authenticated one answers 429 once its class's budget is
-/// spent, and succeeds again a Retry-After later; the public `/openapi.json` and `/rules` (D-058)
+/// spent, and succeeds again a Retry-After later; the public `/openapi.json`, `/rules` (D-058) and `/version` (D-076)
 /// never do. A new route must be
 /// added to `concrete`, so none can bypass the limiter by not taking `Player` unnoticed (the
 /// lead's T3 addition).
@@ -1899,7 +1953,7 @@ async fn every_authenticated_route_is_limited_and_the_contract_never_is(pool: Pg
     let concrete = |path: &str| -> String {
         match path {
             "/commands" | "/players/me" | "/players/me/fleets" | "/leaderboard" | "/rules"
-            | "/openapi.json" | "/register" => path.to_owned(),
+            | "/openapi.json" | "/register" | "/version" => path.to_owned(),
             "/planets/{id}" => format!("/planets/{}", api.ids.alice_home.0),
             "/planets" => "/planets?near=0,0,0&radius=1".to_owned(),
             other => panic!("a new route, {other}: say here how to call it"),
@@ -1907,7 +1961,7 @@ async fn every_authenticated_route_is_limited_and_the_contract_never_is(pool: Pg
     };
     let mut n = 0;
     let all = routes();
-    assert_eq!(all.len(), 9, "the table this test was written against");
+    assert_eq!(all.len(), 10, "the table this test was written against");
     for route in all {
         let path = concrete(route.path);
         // A full budget for each route.
@@ -2132,6 +2186,7 @@ async fn head_is_not_found_and_runs_nothing(pool: PgPool) {
         "/players/me/fleets".to_owned(),
         "/leaderboard".to_owned(),
         "/rules".to_owned(),
+        "/version".to_owned(),
         "/openapi.json".to_owned(),
         "/nothing".to_owned(),
     ];

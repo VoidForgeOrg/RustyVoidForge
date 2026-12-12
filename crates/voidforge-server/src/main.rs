@@ -24,6 +24,17 @@ use voidforge_worldgen::WorldgenError;
 
 const SERVICE: &str = "voidforge-server";
 
+/// `--version`: the build (Decision 9, D-076) and, beside it, the engine build snapshots record.
+fn version_text() -> &'static str {
+    static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{} (engine {ENGINE_BUILD})",
+            voidforge_telemetry::BUILD_DISPLAY
+        )
+    });
+    &TEXT
+}
+
 const SEED_EXIT_CODES: &str = "Exit codes: 0 seeded, 2 usage error, 3 refused (the database is \
     not empty, before anything is migrated; the universe is too large; or the epoch is out of \
     range), 4 input or database error, 5 telemetry failed.";
@@ -43,7 +54,7 @@ const SERVE_EXIT_CODES: &str = "Exit codes: 0 stopped cleanly (the final snapsho
 
 /// The Voidforge server.
 #[derive(Debug, Parser)]
-#[command(name = SERVICE, version = ENGINE_BUILD, about, long_about = None)]
+#[command(name = SERVICE, version = version_text(), about, long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -134,6 +145,11 @@ fn main() -> ExitCode {
     }
     let telemetry = match voidforge_telemetry::init(SERVICE) {
         Ok(telemetry) => telemetry,
+        // A bad VOIDFORGE_RELEASE is a usage error, as clap's (D-076).
+        Err(error @ voidforge_telemetry::Error::Release(_)) => {
+            eprintln!("{SERVICE}: {error}");
+            return ExitCode::from(2);
+        }
         Err(error) => {
             eprintln!("{SERVICE}: {error}");
             return ExitCode::from(Exit::Telemetry as u8);
@@ -157,7 +173,7 @@ fn main() -> ExitCode {
         }
         Command::Serve(args) => {
             let span = tracing::info_span!("serve", binary = SERVICE);
-            let exit = span.in_scope(|| serve::run(&args));
+            let exit = span.in_scope(|| serve::run(&args, telemetry.version()));
             (span, exit as u8)
         }
         Command::Health { .. } => unreachable!("health returned before telemetry started"),

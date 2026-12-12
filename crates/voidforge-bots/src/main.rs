@@ -55,7 +55,7 @@ const TERMINAL_HELP: &str = concat!(
 
 /// Voidforge's scripted players, and a terminal client.
 #[derive(Debug, Parser)]
-#[command(name = SERVICE, about, long_about = None, after_help = EXIT_CODES)]
+#[command(name = SERVICE, version = voidforge_telemetry::BUILD_DISPLAY, about, long_about = None, after_help = EXIT_CODES)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -248,6 +248,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let telemetry = match voidforge_telemetry::init(SERVICE) {
         Ok(telemetry) => telemetry,
+        // A bad VOIDFORGE_RELEASE is a usage error, as clap's (D-076).
+        Err(error @ voidforge_telemetry::Error::Release(_)) => {
+            eprintln!("{SERVICE}: {error}");
+            return ExitCode::from(2);
+        }
         Err(error) => {
             eprintln!("{SERVICE}: {error}");
             return ExitCode::from(5);

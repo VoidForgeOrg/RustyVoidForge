@@ -244,7 +244,7 @@ enum Stop {
 
 /// Runs `serve` to the end.
 #[must_use]
-pub fn run(args: &ServeArgs) -> ServeExit {
+pub fn run(args: &ServeArgs, version: &voidforge_telemetry::Version) -> ServeExit {
     // The control runtime lives for the whole process: it owns the one signal stream, the
     // universe's lock, and every step of the shutdown, so no signal ever falls between phases.
     let control = match tokio::runtime::Builder::new_current_thread()
@@ -254,7 +254,7 @@ pub fn run(args: &ServeArgs) -> ServeExit {
         Ok(runtime) => runtime,
         Err(e) => return fail(ServeExit::Input, &format!("runtime: {e}")),
     };
-    let exit = control.block_on(serve(args));
+    let exit = control.block_on(serve(args, api::version_body(version)));
     control.shutdown_timeout(Duration::ZERO);
     exit
 }
@@ -407,7 +407,7 @@ fn lock_lost(reason: &str) -> ! {
 }
 
 /// The whole life of `serve`, on the control runtime.
-async fn serve(args: &ServeArgs) -> ServeExit {
+async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
     // Signals first: one that arrives while starting is handled once serving starts.
     let mut signals = match Signals::new() {
         Ok(signals) => signals,
@@ -510,6 +510,7 @@ async fn serve(args: &ServeArgs) -> ServeExit {
         args.limits(),
         args.dex_grpc.clone(),
         registration,
+        version,
     ));
     let Started {
         task,
@@ -668,6 +669,7 @@ async fn start(
     limits: Limits,
     dex_grpc: String,
     registration: Registration,
+    version: axum::body::Bytes,
 ) -> Result<Started, ServeExit> {
     let build =
         EngineBuild::new(ENGINE_BUILD).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
@@ -755,6 +757,7 @@ async fn start(
         limiter: Arc::new(Limiter::new(limits, Arc::new(Instant::now))),
         rules: rules_body,
         registrar,
+        version,
     };
     tracing::info!(
         read_rate = limits.read.per_sec,

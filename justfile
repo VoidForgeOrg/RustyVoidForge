@@ -165,7 +165,8 @@ e2e:
 images jobs="2":
     for target in server web; do \
         docker build -f dockerfiles/Dockerfile --target "$target" --build-arg CARGO_BUILD_JOBS={{jobs}} \
-            --build-arg VOIDFORGE_GIT_SHA="$(git rev-parse --short=12 HEAD)" -t "voidforge-$target:local" . ; \
+            --build-arg VOIDFORGE_GIT_SHA="$(git rev-parse HEAD)" --build-arg VOIDFORGE_BUILD=local \
+            -t "voidforge-$target:local" . ; \
     done
     python3 .github/scripts/check-images.py --built
 

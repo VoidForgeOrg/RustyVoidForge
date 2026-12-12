@@ -40,6 +40,10 @@ OWNER_SERVICES = {"postgres", "dex", "otel-lgtm"}
 IMAGES = {"voidforge-server:local": "/usr/local/bin/voidforge-server", "voidforge-web:local": "/usr/local/bin/voidforge-web"}
 USER = "65532:65532"
 MAX_MB = 64
+# The OCI labels both images carry (P7.1, D-076): the revision is the full commit /version reports.
+SOURCE = "https://github.com/VoidForgeOrg/RustyVoidForge"
+LABEL_KEYS = ["org.opencontainers.image.revision", "org.opencontainers.image.version",
+              "org.opencontainers.image.source"]
 # Paths a runtime layer must not hold: a shell, the toolchain, the sources.
 ABSENT = ["/bin/sh", "/usr/local/cargo", "/usr/local/rustup", "/src"]
 
@@ -71,6 +75,19 @@ def static(dockerfile=DOCKERFILE, compose=COMPOSE, toolchain="rust-toolchain.tom
     check(builder.startswith("rust:%s-" % channel),
           "the builder (%s) is the toolchain rust-toolchain.toml names (%s)" % (builder.split("@")[0], channel))
     check("RUSTUP_TOOLCHAIN=%s" % channel in text, "RUSTUP_TOOLCHAIN names the same toolchain (%s)" % channel)
+    # D-076: each final stage labels the image with all three keys, and the identity's args come
+    # after the dependency cook, so a new commit or run doesn't invalidate it.
+    for stage in ("server", "web"):
+        body = re.search(r"^FROM\s+\S+\s+AS\s+%s\s*$(.*?)(?=^FROM\s|\Z)" % stage, text, re.M | re.S | re.I)
+        check(body is not None and all(k in body.group(1) for k in LABEL_KEYS),
+              "the %s stage carries the OCI labels %s" % (stage, ", ".join(LABEL_KEYS)))
+    cook, arg = text.find("cargo chef cook"), text.find("ARG VOIDFORGE_BUILD")
+    check(0 <= cook < arg, "the identity's ARGs come after the dependency cook")
+    for path in ("justfile", ".github/workflows/ci.yml"):
+        lines = open(path).read().replace("\\\n", " ").splitlines()
+        for line in (l for l in lines if "docker build" in l and DOCKERFILE in l):
+            check('VOIDFORGE_GIT_SHA="$(git rev-parse HEAD)"' in line and "VOIDFORGE_BUILD=" in line,
+                  "%s's image build passes the checked-out full commit and the build: %s" % (path, line.strip()[:120]))
 
     env = dict(os.environ, VOIDFORGE_DATABASE_URL="postgres://x@localhost/voidforge_e2e_0_0",
                VOIDFORGE_WEB_CLIENT_SECRET="x")
@@ -170,6 +187,12 @@ def built():
         user = info["Config"].get("User", "")
         check(user == USER, "%s runs as %s (got %r)" % (image, USER, user))
         check(info["Config"].get("Entrypoint") == [binary], "%s's entrypoint is its binary, exec form" % image)
+        labels = info["Config"].get("Labels") or {}
+        revision = labels.get(LABEL_KEYS[0], "")
+        check(re.fullmatch(r"[0-9a-f]{40}", revision) is not None,
+              "%s's revision label is a full commit (got %r)" % (image, revision))
+        check(bool(labels.get(LABEL_KEYS[1])), "%s has a version label (got %r)" % (image, labels.get(LABEL_KEYS[1])))
+        check(labels.get(LABEL_KEYS[2]) == SOURCE, "%s's source label is %s" % (image, SOURCE))
         name = "voidforge-check-images-%d-%s-%d" % (os.getpid(), uuid.uuid4().hex[:12], n)
         container = None
         try:

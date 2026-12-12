@@ -3038,7 +3038,9 @@ version = "0.1.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
+ "prost",
  "thiserror",
  "tracing",
  "tracing-opentelemetry",

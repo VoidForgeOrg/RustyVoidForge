@@ -26,6 +26,20 @@ use serde_json::{Value, json};
 use voidforge_web::api::Api as Client;
 use voidforge_web::config::{Config, Secret};
 use voidforge_web::oidc::{Provider, challenge};
+
+/// The test web's identity (P7.1): sentinels distinct from the compiled build, and a release.
+pub static WEB_VERSION: std::sync::LazyLock<voidforge_telemetry::Version> =
+    std::sync::LazyLock::new(|| {
+        voidforge_telemetry::Version::with_release(
+            "voidforge-web",
+            voidforge_telemetry::BuildInfo {
+                build: "sentinel-w.3",
+                commit: "7777777777777777777777777777777777777777",
+            },
+            Some("rel-web"),
+        )
+        .unwrap()
+    });
 use voidforge_web::routes::{self, AppState, COOKIE_NAME};
 
 pub const CLIENT: &str = "voidforge-web";
@@ -595,6 +609,7 @@ impl World {
                 .store
                 .clone()
                 .unwrap_or_else(|| voidforge_web::store::BoundedStore::new(options.max_sessions)),
+            version: routes::version_body(&WEB_VERSION),
         };
         let app = routes::app(state, config.secure_cookie);
         tokio::spawn(async move { axum::serve(web_l, app).await.unwrap() });

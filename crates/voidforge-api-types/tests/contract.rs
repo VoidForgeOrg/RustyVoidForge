@@ -506,6 +506,7 @@ fn the_document_has_every_endpoint() {
         ("get", "/leaderboard"),
         ("get", "/rules"),
         ("post", "/register"),
+        ("get", "/version"),
         ("get", "/openapi.json"),
     ]
     .into_iter()
@@ -521,11 +522,11 @@ fn the_document_has_every_endpoint() {
         .unwrap();
     assert_eq!(radius["schema"]["minimum"], serde_json::json!(0));
     assert_eq!(radius["schema"]["maximum"], serde_json::json!(i64::MAX));
-    // The contract (D-049, T2), the rules (D-058) and registration (D-073) are public; every other path needs a dex
-    // token.
+    // The contract (D-049, T2), the rules (D-058), registration (D-073) and the version (D-076) are
+    // public; every other path needs a dex token.
     for (method, path) in &paths {
         let security = &doc["paths"][path][method]["security"];
-        if path == "/openapi.json" || path == "/rules" || path == "/register" {
+        if ["/openapi.json", "/rules", "/register", "/version"].contains(&path.as_str()) {
             assert!(security.is_null(), "{path} is public: {security}");
         } else {
             assert_eq!(

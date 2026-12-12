@@ -34,8 +34,11 @@ def expect(condition, message):
 class FakeDocker:
     """Answers the calls built() makes; records each one. create: 'ok' or 'conflict'."""
 
-    def __init__(self, create="ok"):
+    def __init__(self, create="ok", labels=None):
         self.create = create
+        self.labels = {"org.opencontainers.image.revision": "a" * 40,
+                       "org.opencontainers.image.version": "main.1",
+                       "org.opencontainers.image.source": ci.SOURCE} if labels is None else labels
         self.calls = []
         self.created = 0
 
@@ -45,7 +48,7 @@ class FakeDocker:
         if args[0] == "image":
             image = args[2]
             info = {"Id": "sha256:fake", "Size": 1, "Config": {
-                "User": ci.USER, "Entrypoint": [ci.IMAGES[image]]}}
+                "User": ci.USER, "Entrypoint": [ci.IMAGES[image]], "Labels": self.labels}}
             return ok(json.dumps([info]))
         if args[0] == "create":
             if self.create == "conflict":
@@ -87,6 +90,12 @@ expect(calls(fake, "rm") == [["rm", "--force", "cafe0001"], ["rm", "--force", "c
        "normal cleanup: rm --force of each created ID, once (%s)" % calls(fake, "rm"))
 expect(not any(n in c for c in calls(fake, "rm") for n in names), "normal cleanup: never by name")
 expect(ci.failures == [], "normal cleanup: every check passed (%s)" % ci.failures)
+
+# D-076: an image without the labels, or with a short or `unknown` revision, fails.
+for labels, what in [({}, "no labels"), ({"org.opencontainers.image.revision": "a" * 12}, "a short revision"),
+                     ({"org.opencontainers.image.revision": "unknown"}, "an unknown revision")]:
+    run(FakeDocker(labels=labels))
+    expect(any("revision label" in f for f in ci.failures), "%s fails the revision check" % what)
 
 # A failure after the create: still removed by its ID, and the failure isn't swallowed.
 fake = FakeDocker()

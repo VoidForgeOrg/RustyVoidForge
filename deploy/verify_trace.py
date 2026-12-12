@@ -8,6 +8,9 @@ For each of voidforge-server, voidforge-web, voidforge-bots and voidforge-replay
            print trace_id=<32 hex digits>
   find     fetch that trace through Grafana's Tempo datasource; it must hold a telemetry_check span
            from service.name voidforge-<binary> with attribute binary=voidforge-<binary>
+  build    that span's resource carries the binary's build (P7.1, D-076): voidforge.build and
+           voidforge.commit as the same binary's `--version` names them, service.version the build
+           (no VOIDFORGE_RELEASE is set for the check), and no voidforge.release
 Then the lifecycle cases, with voidforge-bots:
   offline      without the variable: exit 0, a local log line, no trace ID (nothing exported)
   unreachable  with an endpoint where nothing listens: exit 5 and a delivery error on stderr
@@ -46,14 +49,15 @@ def fail(message):
     print("FAIL: " + message)
 
 
-def run_binary(binary, endpoint):
+def run_binary(binary, endpoint, args=None):
     env = dict(os.environ)
     env.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+    env.pop("VOIDFORGE_RELEASE", None)
     if endpoint:
         env["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
     try:
         return subprocess.run(["cargo", "run", "--quiet", "--locked", "-p", binary, "--"]
-                              + CHECK.get(binary, ["telemetry-check"]), env=env,
+                              + (args or CHECK.get(binary, ["telemetry-check"])), env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     except OSError as exc:
         print("error: cannot run cargo (%s); could not check" % exc, file=sys.stderr)
@@ -96,7 +100,8 @@ def check_spans(trace, trace_id):
                 if base64.b64decode(span["traceId"]).hex() != trace_id:
                     continue
                 span_attributes = {a["key"]: list(a["value"].values())[0] for a in span.get("attributes", [])}
-                found.append((service, span["name"], span_attributes))
+                resource = {a["key"]: list(a["value"].values())[0] for a in attributes}
+                found.append((service, span["name"], span_attributes, resource))
     return found
 
 
@@ -112,9 +117,29 @@ def check_export(binary):
     if span:
         ok("%s: found through Grafana's Tempo datasource after %.1fs: span telemetry_check, service.name %s"
            % (binary, detail, binary))
+        check_build(binary, span[3])
     else:
         fail("%s: telemetry_check span of trace %s not found through Grafana within %ds (last: %s)"
              % (binary, trace_id, FIND_TIMEOUT_S, detail))
+
+
+def check_build(binary, resource):
+    """The trace's resource names the build the binary's own `--version` reports (D-076)."""
+    proc = run_binary(binary, None, ["--version"])
+    match = re.fullmatch(r"%s (\S+) at ([0-9a-f]{7}|unknown)(?: \(engine \S+\))?\n?" % binary, proc.stdout)
+    if not match:
+        fail("%s: --version said %r" % (binary, proc.stdout))
+        return
+    build, short = match.groups()
+    commit = resource.get("voidforge.commit", "")
+    good = (resource.get("voidforge.build") == build and resource.get("service.version") == build
+            and commit[:7] == short[:7] and len(commit) in (7, 40) and "voidforge.release" not in resource)
+    detail = ", ".join("%s=%s" % (k, resource.get(k)) for k in
+                       ("service.version", "voidforge.build", "voidforge.commit", "voidforge.release"))
+    if good:
+        ok("%s: the trace's resource carries its build: %s" % (binary, detail))
+    else:
+        fail("%s: the trace's resource doesn't match --version (%s at %s): %s" % (binary, build, short, detail))
 
 
 def check_offline():

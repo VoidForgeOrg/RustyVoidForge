@@ -23,7 +23,7 @@ pub const SECRET_ENV: &str = "VOIDFORGE_WEB_CLIENT_SECRET";
 #[command(
     name = "voidforge-web",
     about = "Voidforge's browser frontend",
-    version
+    version = voidforge_telemetry::BUILD_DISPLAY
 )]
 pub struct Args {
     /// For `just trace-check` (D-064): record one `telemetry_check` span, print `trace_id=<hex>`

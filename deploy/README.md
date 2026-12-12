@@ -80,7 +80,8 @@ Binaries export traces and metrics when `OTEL_EXPORTER_OTLP_ENDPOINT=http://loca
   | Leaderboard builds failing | `rate(voidforge_leaderboard_failures_total[5m])` (exported once a build fails; the name follows the collector's counter rule, not yet seen live) |
 
   Event lag and snapshot age are game time, which is wall time while the game clock never pauses.
-- `just trace-check` runs each binary's hidden `telemetry-check` and finds its span in Tempo.
+- **Which build sent it** (P7.1, [D-076](../docs/decision-log.md#d-076-version-info-the-build-identity-version-and-the-trace-resource)): every span and metric's resource carries `service.version` (the release when `VOIDFORGE_RELEASE` is set, else the build), `voidforge.build`, `voidforge.commit` and, with a release, `voidforge.release`. In Tempo they're under the span's **Resource** attributes; TraceQL `{ resource.voidforge.commit = "<full commit>" }` finds one build's traces.
+- `just trace-check` runs each binary's hidden `telemetry-check`, finds its span in Tempo, and checks the span's resource names the build that binary's `--version` reports.
 
 ```sh
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 cargo run -p voidforge-server -- telemetry-check   # prints trace_id=<hex>

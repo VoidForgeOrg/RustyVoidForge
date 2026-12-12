@@ -33,13 +33,24 @@ COPY --from=planner /src/recipe.json recipe.json
 RUN CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" \
     cargo chef cook --release --locked --recipe-path recipe.json -p voidforge-server -p voidforge-web
 COPY . .
-# The engine build's identity in snapshot headers (D-035): .git isn't in the build context. Declared
-# after the dependency layer, so a new commit doesn't invalidate it.
-ARG VOIDFORGE_GIT_SHA=unknown
+# The build's identity (.git isn't in the build context): the full commit that was checked out
+# (D-035's engine build keeps its first 12 characters) and `<branch>.<run>` (Decision 9, D-076).
+# Declared after the dependency layer, so a new commit or run doesn't invalidate it. Unset, the
+# binaries say `unknown` and `local`, never an earlier build's values.
+ARG VOIDFORGE_GIT_SHA=
+ARG VOIDFORGE_BUILD=
 RUN CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" VOIDFORGE_GIT_SHA="$VOIDFORGE_GIT_SHA" \
+    VOIDFORGE_BUILD="$VOIDFORGE_BUILD" \
     cargo build --release --locked -p voidforge-server -p voidforge-web
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:83b9b50586253821cf63ffcec87d3d94265a093ad30da232039af962dd8f4edf AS server
+# The same identity as OCI labels, equal to what /version reports (D-076). No build time: it would
+# make every build differ.
+ARG VOIDFORGE_GIT_SHA=
+ARG VOIDFORGE_BUILD=
+LABEL org.opencontainers.image.revision="${VOIDFORGE_GIT_SHA:-unknown}" \
+      org.opencontainers.image.version="${VOIDFORGE_BUILD:-local}" \
+      org.opencontainers.image.source="https://github.com/VoidForgeOrg/RustyVoidForge"
 COPY --from=builder /src/target/release/voidforge-server /usr/local/bin/voidforge-server
 COPY rules/ /etc/voidforge/rules/
 USER 65532:65532
@@ -47,6 +58,13 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/voidforge-server"]
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:83b9b50586253821cf63ffcec87d3d94265a093ad30da232039af962dd8f4edf AS web
+# The same identity as OCI labels, equal to what /version reports (D-076). No build time: it would
+# make every build differ.
+ARG VOIDFORGE_GIT_SHA=
+ARG VOIDFORGE_BUILD=
+LABEL org.opencontainers.image.revision="${VOIDFORGE_GIT_SHA:-unknown}" \
+      org.opencontainers.image.version="${VOIDFORGE_BUILD:-local}" \
+      org.opencontainers.image.source="https://github.com/VoidForgeOrg/RustyVoidForge"
 COPY --from=builder /src/target/release/voidforge-web /usr/local/bin/voidforge-web
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/voidforge-web"]

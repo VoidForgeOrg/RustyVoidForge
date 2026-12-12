@@ -85,3 +85,27 @@ It needs a dex with the password grant (`E2E_ISSUER`; locally a second stack of 
 ## Registration's invite
 
 `POST /register` is open only while serve has an invite secret (`--register-invite` or `VOIDFORGE_REGISTER_INVITE`; unset, registration is closed). Generate it, for example with `openssl rand -base64 32`. serve checks only its length (32 to 1,024 bytes) and charset (printable ASCII, no spaces), not its entropy, so `a` repeated 32 times would start. Wrong invites don't count toward the registration cap, so the secret's randomness is the only bound on guessing it ([D-073](../docs/decision-log.md#d-073-post-register-the-invite-the-cap-the-username-table-and-the-half-done-states)).
+
+## Which build is running
+
+Every binary knows the build it is ([D-076](../docs/decision-log.md#d-076-version-info-the-build-identity-version-and-the-trace-resource)):
+- **build**: `<branch>.<CI run number>`, for example `main.482`; `local` for anything built outside CI (`cargo build`, `just images`);
+- **commit**: the full commit that was checked out and built. On a pull request that is the merge commit CI built, not the branch's head. `unknown` when the build had no git and no commit passed in;
+- **release**: `VOIDFORGE_RELEASE` at startup, optional. Unset or empty means no release. Anything other than at most 64 letters, digits, `.`, `_`, `+` or `-` refuses to start (exit 2, naming the variable).
+
+Where to read it:
+- `GET /version` on the server and on the web, public and never cached. Each reports its own identity:
+
+  ```sh
+  curl -s http://localhost:8080/version
+  # {"service":"voidforge-server","build":"main.482","commit":"a1b2c3d…","release":null}
+  ```
+- `--version` on every binary: `voidforge-server main.482 at a1b2c3d (engine 0.1.0+a1b2c3d4e5f6)`. The server and the replay tool also name the engine build their snapshots record ([D-035](../docs/decision-log.md#d-035-snapshot-codec-header-hash-and-engine-build)), which keeps its 12-character commit.
+- An image's labels:
+
+  ```sh
+  docker inspect -f '{{json .Config.Labels}}' voidforge-server:local
+  ```
+
+  `org.opencontainers.image.revision` is the commit `/version` reports, and `org.opencontainers.image.version` is the build.
+- Every trace and metric: see [README, Telemetry](README.md#telemetry).
