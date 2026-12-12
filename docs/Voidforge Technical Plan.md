@@ -23,7 +23,7 @@ Fourteen choices shape the build, and all of them are agreed. A later change sta
 | 3 | Database | PostgreSQL through sqlx, with compile-time checked queries and offline query metadata in the repo | diesel or SeaORM | Agreed |
 | 4 | Snapshot format | postcard encoding with a BLAKE3 state hash | bincode, or JSON (larger and slower) | Agreed |
 | 5 | Rules data | Versioned TOML files in `rules/`, loaded at startup | Constants compiled into the core | Agreed |
-| 6 | Identity provider | dex with static users and clients for local runs and CI; real logins later through dex connectors | Keycloak or Zitadel, both heavier to run | Agreed |
+| 6 | Identity provider | dex with static users and clients for local runs and CI; real logins later through dex connectors | Keycloak or Zitadel, both heavier to run | Changed: players register into dex's own password database, in Postgres storage, through its gRPC API; the static users stay in the local and CI configs only ([iteration 2](Voidforge%20Technical%20Plan%20Iteration%202.md#decisions), Decisions 3 and 7; [D-070](decision-log.md#d-070-registrations-in-transit-password-and-decision-6-changed)) |
 | 7 | API credential | The dex ID token as a bearer token, checked against dex's published signing keys | dex access tokens, or opaque tokens with introspection | Agreed |
 | 8 | Login flows | Web frontend: authorization code with PKCE, as a confidential client. Bots and CLI: device code. CI tests: password grant for test users only | Client credentials for bots, which needs a dex feature flag and yields tokens with no user | Agreed |
 | 9 | Player accounts | A Postgres `accounts` table maps issuer and subject to a player UUIDv7; the first call creates it and issues Join game | Derive the player ID from the subject | Agreed |
@@ -111,9 +111,11 @@ dex runs locally as the OpenID Connect provider. The web frontend logs players i
 
 ![Web login and API call: 5 parties, 11 steps](Auth.png)
 
-The API never sees a password. It checks the token's signature against dex's published keys, plus its issuer, audience and expiry, then maps issuer and subject to the player; this is the pattern dex documents for backends that consume ID tokens.
+The diagram shows the login, which iteration 2 keeps. Its "static user" is any dex user once players register, and registration itself isn't drawn.
 
-- dex config lives in `deploy/dex/`: the built-in local connector with two static test users, static clients and in-memory storage.
+Neither the web nor the API stores or logs a password. Only `POST /register` ([iteration 2](Voidforge%20Technical%20Plan%20Iteration%202.md), Decision 4) receives one: it passes through `voidforge-web` and the API once, in transit, to be bcrypt-hashed and handed to dex's gRPC API ([D-070](decision-log.md#d-070-registrations-in-transit-password-and-decision-6-changed)). Every other route only checks tokens: the API checks the token's signature against dex's published keys, plus its issuer, audience and expiry, then maps issuer and subject to the player; this is the pattern dex documents for backends that consume ID tokens.
+
+- dex config lives in `deploy/dex/`: the built-in local connector with two static test users, static clients and in-memory storage. Iteration 2 changes this (P6.1; Decisions 3 and 7): Postgres storage in its own database, the gRPC API published on 127.0.0.1 only on the local stack, the static users kept in the local and CI configs only, and the password grant still off outside CI.
 - `voidforge-web` is a confidential client using the authorization code flow with PKCE, redirecting to `http://localhost:8081/callback`.
 - The ID token stays in the web app's server-side session; the browser only holds a session cookie.
 - `voidforge-cli` is a public client for bots and command-line use, logging in with the device code grant.

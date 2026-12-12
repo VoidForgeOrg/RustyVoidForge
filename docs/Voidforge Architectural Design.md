@@ -368,6 +368,7 @@ Example planet view, with illustrative values. It's abridged: the full view also
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /commands` | Submit any command; the `Idempotency-Key` header is required |
+| `POST /register` | Create a login in dex; public, needs no token, invite-gated. The invite is checked first, in constant time; 403 for a wrong invite, 409 for a taken email or username, 429 over the global cap; a password is at most 72 bytes ([iteration 2](Voidforge%20Technical%20Plan%20Iteration%202.md#decisions), Decisions 4 to 6; D-070) |
 | `GET /planets/{id}` | One planet, projected to now |
 | `GET /planets?near={x,y,z}&radius={r}` | Planets within a radius of a point, summarized |
 | `GET /players/me` | Profile, homeworld and score |
@@ -376,7 +377,7 @@ Example planet view, with illustrative values. It's abridged: the full view also
 | `GET /rules` | The rules the universe runs: costs, times, flows, speeds, capacities, slots, caps, the homeworld start and the score's weights; public, needs no token (D-058) |
 | `GET /openapi.json` | The contract itself; public, needs no token (D-049) |
 
-All writes go through the single `POST /commands` endpoint. Its body names one of the ten player actions from Commands, so every write maps one-to-one onto a log record; the player comes from the auth token, never from the body. Join game isn't in the public body: the server issues it on a player's first call (D-045).
+All game writes go through the single `POST /commands` endpoint. Its body names one of the ten player actions from Commands, so every write maps one-to-one onto a log record; the player comes from the auth token, never from the body. Join game isn't in the public body: the server issues it on a player's first call (D-045). `POST /register` writes no log record: it creates a login in dex, and the player joins on that login's first call, as before.
 
 ```json
 {
