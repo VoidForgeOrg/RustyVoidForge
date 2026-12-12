@@ -37,6 +37,8 @@ pub enum Notice {
     ActionExpired,
     /// A form was submitted without a login, so it wasn't sent (P4.4).
     NotLoggedIn,
+    /// A registration just created a login (phase6-ux §1.3; P6.4). Set in the session, once.
+    Registered,
 }
 
 /// The advisor's sentence for an expired login (P4.1 A4; kept for P4.2 by its A1).
@@ -46,6 +48,11 @@ pub const RENEWED: &str = "Your session had ended; you're logged in again.";
 /// An operational Shipyard that no build names (P4.3 QA's F1): the server calls it `halted`
 /// (D-025: no active builds), which isn't a shortage of ingots.
 pub const IDLE_SHIPYARD: &str = "idle: no ships building";
+/// phase6-ux §7: the one-shot line on `/` after a registration.
+pub const REGISTERED: &str = "Your account is ready. Log in with your email address and password.";
+/// phase6-ux §7: the one-shot banner when a logged-in visitor opens or posts `/register`.
+pub const ALREADY_LOGGED_IN: &str =
+    "You're already logged in. To register another account, log out first.";
 /// §4.1's line after a logout.
 pub const LOGGED_OUT: &str = "You're logged out.";
 /// §4.6 (E8): a planet path that isn't a number, shown with `invalid_query`.
@@ -146,11 +153,13 @@ fn layout(title: &str, frame: Frame<'_>, body: Markup) -> Markup {
     }
 }
 
+/// The frame's name for the viewer (phase6-ux §5): the `name` claim (the username, shown only to
+/// its owner), then the email, then `you`.
 fn who(login: &LoggedIn) -> &str {
     login
-        .email
+        .name
         .as_deref()
-        .or(login.name.as_deref())
+        .or(login.email.as_deref())
         .unwrap_or("you")
 }
 
@@ -233,10 +242,93 @@ pub fn home_logged_out(notice: Option<Notice>, login_href: &str, fast: bool) -> 
                 Some(Notice::LoggedOut) => p { strong { (LOGGED_OUT) } },
                 Some(Notice::ActionExpired) => p { strong { (forms::ACTION_EXPIRED) } },
                 Some(Notice::NotLoggedIn) => p { strong { (forms::NOT_LOGGED_IN) } },
+                Some(Notice::Registered) => p { strong { (REGISTERED) } },
                 None => {}
             }
             p { "A persistent space strategy game. Log in to play." }
             p { a href=(login_href) { "Log in" } }
+        },
+    )
+}
+
+/// What the registration form shows in its fields: what was typed, as §4.3 keeps it. There's
+/// no password: it's never kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegisterForm {
+    /// The invite code.
+    pub invite: String,
+    /// The username.
+    pub username: String,
+    /// The email address.
+    pub email: String,
+}
+
+/// The refusal line (phase6-ux §4.1): `<strong>{copy}</strong> ({code})`, the copy alone for the
+/// web's own states. `email_taken`'s "log in" links to `/login` (§4.2).
+fn register_refusal(m: &messages::RegisterMessage) -> Markup {
+    let link = (m.code == Some(ErrorCode::EmailTaken.as_str()))
+        .then(|| m.copy.split_once("log in"))
+        .flatten();
+    html! {
+        p {
+            strong {
+                @if let Some((before, after)) = link {
+                    (before) a href="/login" { "log in" } (after)
+                } @else {
+                    (m.copy)
+                }
+            }
+            @if let Some(c) = m.code { " (" code { (c) } ")" }
+        }
+    }
+}
+
+/// The registration page (phase6-ux §2.1): the logged-out frame, the form with §2.2's fields
+/// in §2.2's order, and after a refusal its line above the form. The password field never has a
+/// value.
+#[must_use]
+pub fn register(
+    fast: bool,
+    form: &RegisterForm,
+    refusal: Option<&messages::RegisterMessage>,
+) -> Markup {
+    layout(
+        "Register",
+        Frame {
+            fast,
+            ..Frame::default()
+        },
+        html! {
+            h1 { "Register" }
+            p { "Voidforge is in a closed pre-alpha, so you need an invite to register." }
+            @if let Some(m) = refusal {
+                (register_refusal(m))
+            }
+            form method="post" action="/register" {
+                p {
+                    label for="invite" { "Invite code" } br;
+                    input id="invite" name="invite" type="text" required autocomplete="off" spellcheck="false" value=(form.invite);
+                    br; "From your invite. An invite link fills it in."
+                }
+                p {
+                    label for="username" { "Username" } br;
+                    input id="username" name="username" type="text" required autocomplete="nickname" spellcheck="false" maxlength="20" value=(form.username);
+                    br; "Your name in Voidforge: 3 to 20 letters, digits, - or _, starting with a letter. It can't be changed later."
+                }
+                p {
+                    label for="email" { "Email address" } br;
+                    input id="email" name="email" type="email" required autocomplete="username" value=(form.email);
+                    br; "You'll log in with it. Voidforge doesn't send email, so nothing is checked: type it carefully."
+                }
+                p {
+                    label for="password" { "Password" } br;
+                    input id="password" name="password" type="password" required autocomplete="new-password";
+                    br; "At least 8 characters. There's no password reset yet, so keep it somewhere safe."
+                }
+                p { button type="submit" { "Register" } }
+            }
+            p { "Already registered? " a href="/login" { "Log in" } "." }
+            p { a href="/" { "Back to Voidforge" } }
         },
     )
 }
@@ -1630,6 +1722,18 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains(r#"href="/logout""#), "{page}");
+    }
+
+    /// phase6-ux §5: the username (`name`) first, then the email, then `you`.
+    #[test]
+    fn the_frame_prefers_the_username() {
+        let mut l = login(Some("Carol_9"));
+        l.email = Some("carol@example.com".to_owned());
+        assert_eq!(who(&l), "Carol_9");
+        l.name = None;
+        assert_eq!(who(&l), "carol@example.com");
+        l.email = None;
+        assert_eq!(who(&l), "you");
     }
 
     #[test]

@@ -477,3 +477,87 @@ async fn a_connect_that_hangs_ends_at_the_connect_bound() {
     assert!(took < Duration::from_secs(1), "{took:?}");
     drop((listener, held));
 }
+
+fn registration() -> voidforge_api_types::register::RegisterRequest {
+    voidforge_api_types::register::RegisterRequest {
+        invite: "inv".to_owned(),
+        username: "carol".to_owned(),
+        email: "carol@example.com".to_owned(),
+        password: "correct horse".to_owned(),
+    }
+}
+
+/// P6.4 (D-074; P6.3 QA's F2): `/register` keeps Retry-After up to the server's GRACE, 60 s, on
+/// 429 and 503; every other route keeps D-059's 30.
+#[tokio::test]
+async fn register_keeps_retry_after_up_to_60_and_the_rest_keep_30() {
+    use voidforge_web::api::REGISTER_MAX_RETRY_AFTER_SECS;
+    let (stand_in, base) = api_stand_in().await;
+    let api = client(&base);
+    for (code, status) in [(ErrorCode::Unavailable, 503), (ErrorCode::RateLimited, 429)] {
+        for (sent, kept) in [("60", 60), ("61", 60), ("31", 31), ("2", 2)] {
+            stand_in.reply(
+                "/register",
+                Reply::error(status, code.as_str()).header("retry-after", sent),
+            );
+            let e = api.register(&registration()).await.unwrap_err();
+            assert_eq!(
+                e,
+                ApiError::Refused {
+                    code,
+                    status,
+                    retry_after: Some(kept),
+                },
+                "{code:?} {sent}"
+            );
+        }
+    }
+    assert_eq!(REGISTER_MAX_RETRY_AFTER_SECS, 60);
+    stand_in.reply(
+        "/commands",
+        Reply::error(503, "busy").header("retry-after", "60"),
+    );
+    let e = api.command(&token(), &key(), &build()).await.unwrap_err();
+    assert_eq!(
+        e,
+        ApiError::Refused {
+            code: ErrorCode::Busy,
+            status: 503,
+            retry_after: Some(MAX_RETRY_AFTER_SECS),
+        }
+    );
+}
+
+/// `/register` succeeds with 201 and its body, sends no token, and answers a code it doesn't
+/// send, or 200, as unexpected.
+#[tokio::test]
+async fn register_succeeds_with_201_and_only_its_own_codes_are_refusals() {
+    let (stand_in, base) = api_stand_in().await;
+    let api = client(&base);
+    stand_in.reply(
+        "/register",
+        Reply::json(StatusCode::CREATED, &json!({ "username": "carol" })),
+    );
+    let ok = api.register(&registration()).await.unwrap();
+    assert_eq!(ok.username, "carol");
+    let sent = stand_in.requests_to("/register");
+    assert_eq!((sent.len(), sent[0].authorization.as_deref()), (1, None));
+    for (reply, want) in [
+        (
+            Reply::json(StatusCode::OK, &json!({ "username": "carol" })),
+            ApiError::UnexpectedStatus(200),
+        ),
+        (Reply::error(503, "busy"), ApiError::UnexpectedStatus(503)),
+        (
+            Reply::error(422, "no_free_slot"),
+            ApiError::UnexpectedStatus(422),
+        ),
+        (
+            Reply::error(401, "invalid_token"),
+            ApiError::UnexpectedStatus(401),
+        ),
+    ] {
+        stand_in.reply("/register", reply);
+        assert_eq!(api.register(&registration()).await.unwrap_err(), want);
+    }
+}

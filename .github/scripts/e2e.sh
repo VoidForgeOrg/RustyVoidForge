@@ -35,8 +35,8 @@
 set -euo pipefail
 
 seed=20261020
-# Alice, bob and the player register-check.py registers (P6.3).
-players=3
+# Alice, bob, the player the web walk registers (P6.4) and the one register-check.py registers (P6.3).
+players=4
 rules=rules/v0-fast.toml
 # E2E_ISSUER points at another dex with the CI config, for example a throwaway one on another
 # port, so a run needn't touch the stack's own dex. Since P6.1 a dex needs its Postgres beside it,
@@ -275,7 +275,7 @@ else
 fi
 if [ "$bots_code" = 0 ]; then
     python3 .github/scripts/web-login.py "${web_args[@]}" --api "http://$addr" --issuer "$issuer" \
-        --log "$log_dir/web.log" 2>&1 | tee "$log_dir/web-login.log"
+        --invite "$VOIDFORGE_REGISTER_INVITE" --log "$log_dir/web.log" 2>&1 | tee "$log_dir/web-login.log"
     web_code=${PIPESTATUS[0]}
 fi
 register_code=0

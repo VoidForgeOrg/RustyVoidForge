@@ -112,3 +112,88 @@ fn a_message_shows_the_copy_with_the_code_and_the_web_s_own_states_without_one()
         );
     }
 }
+
+#[derive(Deserialize)]
+struct RegisterCode {
+    status: u16,
+    copy: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterDoc {
+    codes: BTreeMap<String, RegisterCode>,
+    web: BTreeMap<String, String>,
+    web_status: Vec<u16>,
+}
+
+/// P6.4: the register page's copy is phase6-ux §4.2's for each code `/register` sends, at its
+/// status, and §4.4's for the web's own states; `fixtures/register_copy.json` is extracted from
+/// the document (`extract_register_copy.py`).
+#[test]
+fn the_register_page_s_copy_is_phase6_ux_section_4() {
+    use voidforge_web::api::REGISTER_CODES;
+    use voidforge_web::messages::{
+        REGISTER_NO_ANSWER, REGISTER_UNEXPECTED, REGISTER_UNREACHABLE, for_register, register_copy,
+    };
+    let path = format!(
+        "{}/tests/fixtures/register_copy.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let doc: RegisterDoc = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let named: Vec<&str> = REGISTER_CODES.iter().map(|c| c.as_str()).collect();
+    assert_eq!(
+        doc.codes.keys().map(String::as_str).collect::<Vec<_>>(),
+        {
+            let mut n = named.clone();
+            n.sort_unstable();
+            n
+        },
+        "the document's table is the client's"
+    );
+    for code in ErrorCode::ALL {
+        match doc.codes.get(code.as_str()) {
+            Some(want) => {
+                assert_eq!(register_copy(code), Some(want.copy.as_str()), "{code:?}");
+                assert_eq!(code.status(), want.status, "{code:?}");
+                let m = for_register(&ApiError::Refused {
+                    code,
+                    status: want.status,
+                    retry_after: None,
+                });
+                assert_eq!(
+                    (m.copy.as_str(), m.code, m.status),
+                    (want.copy.as_str(), Some(code.as_str()), want.status)
+                );
+                assert_eq!(m.keep_invite, code != ErrorCode::InvalidInvite);
+            }
+            None => assert_eq!(register_copy(code), None, "{code:?}"),
+        }
+    }
+    assert_eq!(doc.web["unreachable"], REGISTER_UNREACHABLE);
+    assert_eq!(doc.web["no_answer"], REGISTER_NO_ANSWER);
+    assert_eq!(doc.web["unexpected"], REGISTER_UNEXPECTED);
+    assert_eq!(doc.web_status, [502, 502]);
+    for (e, want) in [
+        (
+            ApiError::Unreachable(Unreachable::Connect),
+            REGISTER_UNREACHABLE,
+        ),
+        (
+            ApiError::Unreachable(Unreachable::Timeout),
+            REGISTER_NO_ANSWER,
+        ),
+        (
+            ApiError::Unreachable(Unreachable::Other),
+            REGISTER_NO_ANSWER,
+        ),
+        (ApiError::UnexpectedStatus(418), REGISTER_UNEXPECTED),
+        (ApiError::Undecodable { status: 201 }, REGISTER_UNEXPECTED),
+    ] {
+        let m = for_register(&e);
+        assert_eq!(
+            (m.copy.as_str(), m.code, m.status, m.keep_invite),
+            (want, None, 502, true),
+            "{e:?}"
+        );
+    }
+}

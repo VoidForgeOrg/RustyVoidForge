@@ -209,8 +209,11 @@ pub fn username_ok(u: &str) -> bool {
 }
 
 /// A plausible address: at most 254 bytes of printable ASCII without spaces; exactly one `@`; a
-/// local part of 1 to 64 bytes; a domain of 1 to 253 bytes with at least two labels, none empty
-/// and none starting or ending with `-`.
+/// local part of 1 to 64 bytes; a domain of 1 to 253 bytes with at least two labels, none empty,
+/// none starting or ending with `-`, and none starting with `xn--` in any case. That last one is
+/// an internationalized label in punycode: a browser submits `a@exämple.com` as
+/// `a@xn--exmple-cua.com`, and dex then refuses the address as the person types it at login, so
+/// it is refused here like any non-ASCII address (P6.4 QA's F1; D-073).
 #[must_use]
 pub fn email_ok(e: &str) -> bool {
     if e.len() > 254 || !e.bytes().all(|b| b.is_ascii_graphic()) {
@@ -224,9 +227,12 @@ pub fn email_ok(e: &str) -> bool {
     (1..=64).contains(&local.len())
         && (1..=253).contains(&domain.len())
         && labels.len() >= 2
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-'))
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && !l.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+        })
 }
 
 /// At least 8 characters (Unicode scalar values), at most 72 bytes, no control characters.
@@ -734,4 +740,34 @@ fn parse(
     }
     let body = body.map_err(|_| malformed())?;
     serde_json::from_slice(&body).map_err(|_| malformed())
+}
+
+#[cfg(test)]
+mod email_tests {
+    use super::email_ok;
+
+    /// P6.4 QA's F1: a punycode label anywhere in the domain, in any case, is refused; `xn--`
+    /// elsewhere, or a label merely containing it, is not.
+    #[test]
+    fn a_punycode_label_anywhere_in_the_domain_is_refused() {
+        for refused in [
+            "qa@xn--exmple-cua.com",
+            "qa@XN--exmple-cua.com",
+            "qa@Xn--exmple-cua.com",
+            "qa@mail.xn--exmple-cua.com",
+            "qa@example.xn--p1ai",
+            "qa@a.b.xn--c.d",
+        ] {
+            assert!(!email_ok(refused), "{refused}");
+        }
+        for accepted in [
+            "xn--qa@example.com",
+            "qa@axn--b.com",
+            "qa@xn-a.com",
+            "qa@xn.com",
+            "qa@example.com",
+        ] {
+            assert!(email_ok(accepted), "{accepted}");
+        }
+    }
 }

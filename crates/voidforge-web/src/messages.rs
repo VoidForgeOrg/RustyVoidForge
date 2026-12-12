@@ -7,7 +7,7 @@
 
 use voidforge_api_types::error::ErrorCode;
 
-use crate::api::ApiError;
+use crate::api::{ApiError, Unreachable};
 
 /// Where the failure happened: a page's read, or a submitted order. The retry-class copy
 /// differs: an order's says whether it was sent.
@@ -134,6 +134,102 @@ pub fn for_error(e: &ApiError, ctx: Context, fill: Fill) -> Message {
                 retry_after: None,
             },
         },
+    }
+}
+
+/// A registration's refusal, in words (phase6-ux §4): what `POST /register` shows above the
+/// form, at which status, and whether the invite field keeps what was typed (§4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisterMessage {
+    /// The sentence: §4.2's for an API code, §4.4's for the web's own states.
+    pub copy: String,
+    /// The API's code, shown beside it; None for the web's own states.
+    pub code: Option<&'static str>,
+    /// The page's status: the API's, or 502 when it gave no usable answer (§4.1).
+    pub status: u16,
+    /// Retry-After's whole seconds, passed on.
+    pub retry_after: Option<u64>,
+    /// Whether the invite field keeps its value: every time except after `invalid_invite`.
+    pub keep_invite: bool,
+}
+
+/// §4.4: the API can't be reached on `/register`. A connect error never reached it.
+pub const REGISTER_UNREACHABLE: &str =
+    "Can't reach the game server, so your account wasn't created. Try again in a moment.";
+/// §4.4: a timeout, or a failure after connecting: the request may have reached the API.
+pub const REGISTER_NO_ANSWER: &str = "The game server didn't answer in time, so your account may or may not have been created. Try logging in first; if that doesn't work, register again.";
+/// §4.4: an unexpected status or an unreadable answer from `/register`.
+pub const REGISTER_UNEXPECTED: &str = "The game server answered something unexpected, so your account may or may not have been created. Try logging in first; if that doesn't work, register again. This is a bug; please report it.";
+
+/// phase6-ux §4.2's sentence for a code `POST /register` sends, or None for one it doesn't
+/// (the client already answers those as unexpected). `rate_limited` and `unavailable` say "in
+/// a moment", which [`with_wait`] names.
+#[must_use]
+pub fn register_copy(code: ErrorCode) -> Option<&'static str> {
+    Some(match code {
+        ErrorCode::InvalidInvite => {
+            "That invite code isn't right. Check it against your invite, or open the invite link again."
+        }
+        ErrorCode::UsernameTaken => "That username is taken. Choose another.",
+        ErrorCode::EmailTaken => {
+            "That email address already has an account. If it's yours, log in instead."
+        }
+        ErrorCode::InvalidUsername => {
+            "Choose a username of 3 to 20 letters, digits, - or _, starting with a letter."
+        }
+        ErrorCode::InvalidEmail => {
+            "Enter an email address, like name@example.com. Addresses with accented letters or other non-ASCII characters aren't accepted yet."
+        }
+        ErrorCode::InvalidPassword => {
+            "Choose a password of at least 8 characters and at most 72 bytes. Most letters and digits are 1 byte each; accented letters, symbols and emoji are 2 to 4."
+        }
+        ErrorCode::RateLimited => {
+            "Too many people are registering right now. Try again in a moment; your account wasn't created."
+        }
+        ErrorCode::MalformedBody => {
+            "The game didn't understand that registration. This is a bug in the web client, not something you did; please report it."
+        }
+        ErrorCode::RegistrationClosed => {
+            "Registration is closed, so your account wasn't created. Trying again won't change that."
+        }
+        ErrorCode::Unavailable => {
+            "Registration couldn't finish this time, and this attempt didn't create an account. Try again in a moment with the same details. If you pressed Register twice, the first press may have worked: try logging in first."
+        }
+        ErrorCode::Internal => {
+            "Something went wrong, so your account may or may not have been created. Try logging in first; if that doesn't work, register again."
+        }
+        _ => return None,
+    })
+}
+
+/// The message for a failed registration (phase6-ux §4).
+#[must_use]
+pub fn for_register(e: &ApiError) -> RegisterMessage {
+    let web = |copy: &str| RegisterMessage {
+        copy: copy.to_owned(),
+        code: None,
+        status: 502,
+        retry_after: None,
+        keep_invite: true,
+    };
+    match *e {
+        ApiError::Refused {
+            code,
+            status,
+            retry_after,
+        } => match register_copy(code) {
+            Some(copy) => RegisterMessage {
+                copy: with_wait(copy.to_owned(), retry_after),
+                code: Some(code.as_str()),
+                status,
+                retry_after,
+                keep_invite: code != ErrorCode::InvalidInvite,
+            },
+            None => web(REGISTER_UNEXPECTED),
+        },
+        ApiError::Unreachable(Unreachable::Connect) => web(REGISTER_UNREACHABLE),
+        ApiError::Unreachable(Unreachable::Timeout | Unreachable::Other) => web(REGISTER_NO_ANSWER),
+        ApiError::UnexpectedStatus(_) | ApiError::Undecodable { .. } => web(REGISTER_UNEXPECTED),
     }
 }
 
@@ -337,7 +433,6 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::Unreachable;
 
     fn refused(code: ErrorCode, retry_after: Option<u64>) -> ApiError {
         ApiError::Refused {

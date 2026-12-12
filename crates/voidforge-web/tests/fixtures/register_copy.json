@@ -1,0 +1,58 @@
+{
+  "codes": {
+    "email_taken": {
+      "copy": "That email address already has an account. If it's yours, log in instead.",
+      "status": 409
+    },
+    "internal": {
+      "copy": "Something went wrong, so your account may or may not have been created. Try logging in first; if that doesn't work, register again.",
+      "status": 500
+    },
+    "invalid_email": {
+      "copy": "Enter an email address, like name@example.com. Addresses with accented letters or other non-ASCII characters aren't accepted yet.",
+      "status": 400
+    },
+    "invalid_invite": {
+      "copy": "That invite code isn't right. Check it against your invite, or open the invite link again.",
+      "status": 403
+    },
+    "invalid_password": {
+      "copy": "Choose a password of at least 8 characters and at most 72 bytes. Most letters and digits are 1 byte each; accented letters, symbols and emoji are 2 to 4.",
+      "status": 400
+    },
+    "invalid_username": {
+      "copy": "Choose a username of 3 to 20 letters, digits, - or _, starting with a letter.",
+      "status": 400
+    },
+    "malformed_body": {
+      "copy": "The game didn't understand that registration. This is a bug in the web client, not something you did; please report it.",
+      "status": 400
+    },
+    "rate_limited": {
+      "copy": "Too many people are registering right now. Try again in a moment; your account wasn't created.",
+      "status": 429
+    },
+    "registration_closed": {
+      "copy": "Registration is closed, so your account wasn't created. Trying again won't change that.",
+      "status": 503
+    },
+    "unavailable": {
+      "copy": "Registration couldn't finish this time, and this attempt didn't create an account. Try again in a moment with the same details. If you pressed Register twice, the first press may have worked: try logging in first.",
+      "status": 503
+    },
+    "username_taken": {
+      "copy": "That username is taken. Choose another.",
+      "status": 409
+    }
+  },
+  "source": "phase6-ux.md §4.2 and §4.4 (dev-design), extracted mechanically for P6.4's copy test",
+  "web": {
+    "no_answer": "The game server didn't answer in time, so your account may or may not have been created. Try logging in first; if that doesn't work, register again.",
+    "unexpected": "The game server answered something unexpected, so your account may or may not have been created. Try logging in first; if that doesn't work, register again. This is a bug; please report it.",
+    "unreachable": "Can't reach the game server, so your account wasn't created. Try again in a moment."
+  },
+  "web_status": [
+    502,
+    502
+  ]
+}
