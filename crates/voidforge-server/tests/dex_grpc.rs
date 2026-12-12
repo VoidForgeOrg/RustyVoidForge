@@ -378,8 +378,13 @@ async fn no_secret_reaches_a_log_or_an_error() {
     }
 
     let text = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
-    // The capture saw the module's own line and the layers below it.
-    assert!(text.contains(&created.user_id.to_string()), "{text}");
+    // The capture saw the module's own line and the layers below it. The line carries no user ID
+    // or subject (D-047, R1-1 on P6.3): the user ID is the subject's content. Until c484ce3 this
+    // control asserted the ID *was* there, and it passed, so the capture sees that line's fields.
+    assert!(text.contains("dex created a login"), "{text}");
+    for id in [created.user_id.to_string(), created.subject.clone()] {
+        assert!(!text.contains(&id), "{id:?} logged:\n{text}");
+    }
     for layer in ["h2::", "tonic", "hyper"] {
         assert!(text.contains(layer), "the capture saw {layer}: {text}");
     }
