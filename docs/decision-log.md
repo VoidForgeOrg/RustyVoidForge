@@ -2128,3 +2128,16 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **Out of this plan:** deployment and everything it needs (environments, CI/CD, image publishing, releases, Cloudflare, OpenTofu, Grafana Cloud, backups to R2). It gets its own later plan.
   - Its nine Decisions rows are all agreed with Tom. Iteration 1's Decisions table is unchanged until P6.0 marks its Decision 6 (dex) Changed.
 - Where it's recorded: `docs/Voidforge Technical Plan Iteration 2.md`, linked from `README.md` and `AGENTS.md`.
+
+### D-070: Registration's in-transit password, and Decision 6 Changed
+
+- Date and package: 2026-12-12, P6.0 (iteration 2, Phase 6; docs only). Built by dev-build; the lead added the login routes' per-IP limit.
+- Decision:
+  - **A password passes through once, in transit.** Iteration 1's Auth section said "The API never sees a password". With `POST /register` ([iteration 2](Voidforge%20Technical%20Plan%20Iteration%202.md#decisions), Decision 4), the password passes through `voidforge-web` and the API once, to be bcrypt-hashed and handed to dex's gRPC API. Neither stores or logs it, nor the invite. P6.3's and P6.4's done-when tests enforce that for the API's and the web's logs and spans. No other route receives a password; the authenticated API routes check tokens as before (D-046).
+  - **Iteration 1's Decision 6 (Identity provider) is Changed**: dex's own password database in Postgres storage, created through its gRPC API, with the static users kept in the local and CI configs only (iteration 2, Decisions 3 and 7). The row keeps its original Baseline beside the change, as the Decisions table's rule asks. P6.1 makes the change to `deploy/`; until then the Auth section's dex bullet describes today's config and says what P6.1 changes.
+  - **`POST /register` is not a game write.** All game writes still go through `POST /commands`; `/register` creates a login in dex and writes no log record. The endpoint table lists it as public and invite-gated, with its 403, 409 and 429 and the 72-byte password limit (Decisions 4 to 6).
+  - **Per-IP limits wait for the deployment plan**, all of them:
+    - on `/register` (iteration 2, Decision 6): behind the web, the API sees one address for everyone, so only the deployment's edge knows the client's address. Until then the invite and the global cap bound it;
+    - on the web's `GET /login` and `/callback`: review-r1's condition for accepting the web's 50,000-session cap (D-057), homed "with deployment, after Phase 5" at the Phase 4 gate (R1-G5), together with the API's per-IP limit (D-054) and the session cap's anonymous fill. Iteration 2 has no deployment, so these carries stay open and move to the deployment plan.
+- Why: the docs are what the later packages and their reviewers check against, so they stop contradicting registration before any of its code lands (iteration 2, P6.0).
+- Where it's recorded: the [Technical Plan](Voidforge%20Technical%20Plan.md)'s Decisions row 6 and Auth section (with a note on Auth.png: the login it shows is unchanged; registration isn't drawn), and the [Architectural Design](Voidforge%20Architectural%20Design.md)'s endpoint table and the paragraph under it.
