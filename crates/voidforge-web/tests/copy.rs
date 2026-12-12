@@ -122,6 +122,7 @@ struct RegisterCode {
 #[derive(Deserialize)]
 struct RegisterDoc {
     codes: BTreeMap<String, RegisterCode>,
+    landing: BTreeMap<String, String>,
     web: BTreeMap<String, String>,
     web_status: Vec<u16>,
 }
@@ -196,4 +197,33 @@ fn the_register_page_s_copy_is_phase6_ux_section_4() {
             "{e:?}"
         );
     }
+}
+
+/// P6.5: the landing page's paragraphs and `<h2>` are phase6-ux §7's landing rows, extracted into
+/// `fixtures/register_copy.json` with the register copy.
+#[test]
+fn the_landing_page_s_copy_is_phase6_ux_section_7() {
+    use voidforge_web::pages::{
+        LANDING_AWAY, LANDING_HOW, LANDING_REGISTER, LANDING_START, LANDING_WHAT,
+    };
+    let path = format!(
+        "{}/tests/fixtures/register_copy.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let doc: RegisterDoc = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let want: BTreeMap<&str, &str> = doc
+        .landing
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(
+        want,
+        BTreeMap::from([
+            ("paragraph 1", LANDING_WHAT),
+            ("paragraph 2", LANDING_START),
+            ("paragraph 3", LANDING_AWAY),
+            ("h2", LANDING_HOW),
+            ("paragraph 4", LANDING_REGISTER),
+        ])
+    );
 }
