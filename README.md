@@ -45,3 +45,4 @@ python3 tests/guardrails/run_fixtures.py   # guardrail fixtures; needs network o
 cargo deny check                    # needs cargo-deny
 cargo nextest run --workspace --locked
 ```
+<!-- probe a -->
