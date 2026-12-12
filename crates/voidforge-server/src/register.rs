@@ -22,7 +22,8 @@
 //! well inside [`GRACE`], so a row whose registration is still in flight is never reclaimed.
 //!
 //! **No secrets.** Neither the password nor the invite reaches a log, a span, an error or a
-//! response; nor do the email, username or subject reach a log (personal data, D-047).
+//! response; nor do the email, username, subject or dex user ID reach a log (personal data,
+//! D-047): the user ID is the subject's content, so log lines carry outcome labels only (R1-1).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -582,7 +583,7 @@ impl Registrar {
         match created {
             Ok(Ok(())) => match self.usernames.confirm(login).await {
                 Ok(true) => {
-                    tracing::info!(dex_user_id = %user_id, "registration created a login");
+                    tracing::info!("registration created a login");
                     Ok(RegisterAccepted {
                         username: valid.username.clone(),
                     })
@@ -649,7 +650,7 @@ impl Registrar {
                     return Resolved::Answer(Err(store_failed(&e)));
                 }
                 Resolved::Answer(if mine {
-                    tracing::info!(%user_id, "registration resumed a half-done login");
+                    tracing::info!("registration resumed a half-done login");
                     Ok(RegisterAccepted {
                         username: holder.username,
                     })
@@ -662,7 +663,7 @@ impl Registrar {
                 match self.usernames.release(&holder.login, grace_ms).await {
                     Ok(released) => {
                         if released {
-                            tracing::info!(%user_id, "reclaimed an abandoned username");
+                            tracing::info!("reclaimed an abandoned username");
                         }
                         Resolved::Retry
                     }

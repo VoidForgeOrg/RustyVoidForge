@@ -947,9 +947,27 @@ impl std::io::Write for Writer {
     }
 }
 
+/// The first hyphenated UUID (8-4-4-4-12 hex digits) in `s`, if any.
+fn first_uuid(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    (0..b.len().saturating_sub(35)).find_map(|i| {
+        let w = &b[i..i + 36];
+        let shaped = w.iter().enumerate().all(|(j, c)| match j {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        });
+        shaped.then(|| &s[i..i + 36])
+    })
+}
+
 /// Neither the password nor the invite (nor the email or username) reaches a log, a span field or
-/// a response, at TRACE, across every answer and R1's C4 bodies. The positive control proves the
-/// capture sees what is logged.
+/// a response, at TRACE, across every answer and R1's C4 bodies. No dex user ID or subject reaches
+/// a log either (D-047, R1-1): the created, resumed and reclaimed lines are all driven, and the log
+/// holds no hyphenated UUID at all. The positive control proves the capture sees what is logged.
+///
+/// Needs a process per test (nextest, as CI and `just` run it): under plain `cargo test`, other
+/// tests' threads share tracing's callsite cache, the request spans go uncaptured, and this test
+/// fails on its "spans were captured" check. It never passes blind.
 #[test]
 fn no_secret_reaches_a_log_a_span_or_a_response() {
     let capture = Arc::new(Mutex::new(Vec::new()));
@@ -973,7 +991,7 @@ fn no_secret_reaches_a_log_a_span_or_a_response() {
             let mut bodies = String::new();
             let h = harness(Setup {
                 per_minute: 1,
-                burst: 4,
+                burst: 7,
                 create_bound: Duration::from_millis(100),
                 ..Setup::default()
             })
@@ -989,8 +1007,18 @@ fn no_secret_reaches_a_log_a_span_or_a_response() {
             push(h.post(INVITE, user, email, pw).await); // 201
             push(h.post(INVITE, user, email, pw).await); // username_taken
             push(h.post(INVITE, "Other1", email, pw).await); // email_taken
+            // dex creates the login but doesn't answer: 500, row pending; the same person's retry
+            // resumes it ("resumed").
+            h.dex.set(Mode::NoAnswer);
+            push(h.post(INVITE, "Resumer", "r@example.com", pw).await);
+            h.dex.set(Mode::Normal);
+            push(h.post(INVITE, "Resumer", "r@example.com", pw).await); // 201
             h.dex.set(Mode::Unavailable);
             push(h.post(INVITE, "Other2", "o2@example.com", pw).await);
+            // After the grace, dex has no such user: reclaimed, then created.
+            h.dex.set(Mode::Normal);
+            h.store.advance(Duration::from_secs(60));
+            push(h.post(INVITE, "Other2", "o2@example.com", pw).await); // 201
             push(h.post(INVITE, "Other3", "o3@example.com", pw).await); // 429
             // R1's C4: wrong-typed and misplaced secrets.
             for body in [
@@ -1021,9 +1049,16 @@ fn no_secret_reaches_a_log_a_span_or_a_response() {
             });
             // The positive control: the capture sees what is logged.
             tracing::info!(control = "CONTROLmarker", "control");
-            bodies
+            let ids: Vec<Uuid> = h.dex.users.lock().unwrap().keys().copied().collect();
+            (bodies, ids)
         })
     });
+    let (bodies, ids) = bodies;
+    assert_eq!(
+        ids.len(),
+        3,
+        "the logins of Usermarker, Resumer and Other2: {ids:?}"
+    );
     let logged = String::from_utf8(capture.lock().unwrap().clone()).unwrap();
     assert!(logged.contains("CONTROLmarker"), "the capture works");
     assert!(
@@ -1031,6 +1066,22 @@ fn no_secret_reaches_a_log_a_span_or_a_response() {
         "the request spans were captured:\n{logged}"
     );
     assert!(logged.contains("registration created a login"), "{logged}");
+    assert!(
+        logged.contains("registration resumed a half-done login"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("reclaimed an abandoned username"),
+        "{logged}"
+    );
+    // No dex user ID or subject (D-047, R1-1): none of the created logins', and no UUID at all.
+    for id in &ids {
+        let subject = subject_for(&id.to_string(), LOCAL_CONNECTOR);
+        for needle in [id.to_string(), id.simple().to_string(), subject] {
+            assert!(!logged.contains(&needle), "{needle:?} logged:\n{logged}");
+        }
+    }
+    assert_eq!(first_uuid(&logged), None, "a UUID logged:\n{logged}");
     for needle in [
         pw,
         "PWmarker",

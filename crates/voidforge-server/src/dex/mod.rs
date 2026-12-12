@@ -222,7 +222,8 @@ impl DexClient {
         match reply {
             Ok(reply) if reply.get_ref().already_exists => Err(CreateLoginError::Taken),
             Ok(_) => {
-                tracing::info!(%user_id, "dex created a login");
+                // No user ID: it is the subject's content (D-047, R1-1 on P6.3).
+                tracing::info!("dex created a login");
                 Ok(Created {
                     user_id,
                     subject: subject_for(&user_id.to_string(), LOCAL_CONNECTOR),
