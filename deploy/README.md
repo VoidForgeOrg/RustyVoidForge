@@ -13,7 +13,7 @@ just down                             # stop; Postgres data stays in the voidfor
 docker compose -f deploy/compose.yaml down --volumes   # stop and delete this stack's Postgres data
 ```
 
-`just up` is safe to repeat: it leaves healthy containers alone and recreates dex only when its config changes. It exits non-zero and names the failing check if anything is unhealthy or wrong.
+`just up` is safe to repeat: it leaves healthy containers alone and recreates dex only when its config changes. Each run also runs `dex-db` once (below), which changes nothing when dex's database exists. It exits non-zero and names the failing check if anything is unhealthy or wrong.
 
 ## Addresses
 
@@ -23,6 +23,8 @@ Every port is published on 127.0.0.1 only.
 | --- | --- | --- |
 | Postgres | `postgres://voidforge:voidforge-local-test-password@localhost:5432/voidforge_dev` (the development universe; `voidforge` is the owner's, and nothing defaults to it, D-055) | `pg_isready` |
 | dex | issuer `http://localhost:5556/dex`; discovery at `/dex/.well-known/openid-configuration`, keys at `/dex/keys` | discovery answers |
+| dex gRPC API | `127.0.0.1:5557`, plaintext, no authentication (below) | `just up` connects to it |
+| dex-db | a one-shot container: it creates dex's role and database if absent, then exits 0 | dex starts only after it |
 | Grafana | `http://localhost:3000` | every otel-lgtm component ready |
 | OTLP | gRPC `localhost:4317`, HTTP `localhost:4318` | |
 
@@ -33,12 +35,30 @@ These values exist only for local runs and CI. They are not secrets, and they mu
 | What | Value |
 | --- | --- |
 | Postgres user / password / database | `voidforge` / `voidforge-local-test-password` / `voidforge` |
+| dex's Postgres role / password / database | `dex` / `dex-local-test-password` / `dex` |
 | dex user | `alice@voidforge.test` / `alice-local-test-password` |
 | dex user | `bob@voidforge.test` / `bob-local-test-password` |
+| dex users for the nightly bots (password grant only) | `bot1@voidforge.test` to `bot6@voidforge.test` / `bot<n>-local-test-password` (D-066) |
 | Web client (confidential, authorization code with PKCE) | `voidforge-web` / `voidforge-web-local-test-secret`, redirect `http://localhost:8081/callback` |
 | CLI client (public, device code) | `voidforge-cli`, device callback `/dex/device/callback` (the issuer's path plus `/device/callback`: dex builds it that way, so a bare `/device/callback` refuses every approval, D-053) |
 
 The password grant for the static users is enabled only in `dex/config.ci.yaml`. Client credentials are never enabled.
+
+## dex's user store and gRPC API (P6.1)
+
+dex keeps its users, keys and sessions in Postgres, in its own `dex` database on this stack's Postgres, so users created through its gRPC API survive a restart (decision log [D-071](../docs/decision-log.md#d-071-dex-as-the-user-store-postgres-storage-and-the-grpc-api)). The static users above stay in both configs.
+
+- **`dex-db` creates the database.** Postgres's init scripts run only on an empty volume, so a one-shot `dex-db` container runs on every `up` instead, on a fresh volume or an old one, locally and in CI. It creates the `dex` role and the `dex` database (owned by that role) if they are absent, and nothing else: no DROP, no ALTER, nothing in any other database. An existing `dex` role is left as it is.
+- **The gRPC API has no authentication.** It is published on `127.0.0.1:5557` only, for a cargo-run server. Inside the compose network dex listens on `0.0.0.0:5557`, so any container on that network, and this host through the container's own address, reaches it too. That is accepted on the local stack; isolating it when hosted belongs to the deployment plan (iteration 2, Decision 7).
+- `just up` checks that `dex-db` exited 0, that the `dex` database holds dex's tables, that the signing key dex serves is the one stored there (so the running dex really uses Postgres), and that `127.0.0.1:5557` accepts connections.
+
+```sh
+docker compose -f deploy/compose.yaml exec postgres psql -U voidforge -d dex -c 'select email, username from password'   # users created through gRPC
+```
+
+## A second stack of your own
+
+dex needs this stack's Postgres, so a dex no longer runs alone (D-071). For a dex with the password grant that isn't the owner's stack, copy `deploy/` to a scratch directory, change the copy's `name:` (the compose project) and its dex `image:` tag (`voidforge-dex:local` is the stack's; building any project with it retags the owner's image), and run it with `DEX_CONFIG=config.ci.yaml`. It reuses the standard ports, so start it only while the owner's stack is stopped; or change its ports and the issuer in its dex configs, and pass that issuer as `E2E_ISSUER`. Scripts that run `docker compose -f deploy/compose.yaml exec` (e2e.sh, seed.sh) reach the copy with `COMPOSE_PROJECT_NAME=<its name>`. Take it down with `docker compose -f <copy>/compose.yaml down --volumes` and remove its image tag.
 
 ## Telemetry
 
@@ -69,7 +89,7 @@ just trace-check   # every binary: export, then find its span through Grafana's 
 
 ## Containers and the issuer
 
-The issuer is `http://localhost:5556/dex` everywhere. A container that needs it runs with host networking, so `localhost:5556` reaches dex as it does from the host. It then reaches Postgres and the other services through their `localhost` ports, not compose service names. `just up` proves this with a host-network probe container.
+The issuer is `http://localhost:5556/dex` everywhere. A container that needs it runs with host networking, so `localhost:5556` reaches dex as it does from the host. It then reaches Postgres and the other services through their `localhost` ports, not compose service names. dex itself isn't such a container: it reaches Postgres as `postgres` on the compose network. `just up` proves this with a host-network probe container.
 
 ## The images (P5.2)
 
@@ -91,6 +111,7 @@ VOIDFORGE_DATABASE_URL=postgres://…/<scratch> just images-up   # leave both ru
 
 - **"A host-network container could not reach dex"**: Docker Desktop needs Settings > Resources > Network > "Enable host networking". This stack is verified with colima; Docker on a Linux host supports host networking by design; the CI images job (P5.2) runs both images that way.
 - **"docker: unknown command: docker compose"**: install the Compose plugin (Compose 2.17 or later for `up --wait`).
-- **A port is already in use**: something else listens on 5432, 5556, 3000, 4317 or 4318. Stop it, or stop the other stack; this stack never stops containers that are not its own.
+- **A port is already in use**: something else listens on 5432, 5556, 5557, 3000, 4317 or 4318. Stop it, or stop the other stack; this stack never stops containers that are not its own.
 - **"Unregistered redirect_uri" after entering a device code**: dex's device callback is the issuer's path plus `/device/callback`, so `voidforge-cli` must register `/dex/device/callback`. A running dex keeps the config it was built with: run `just up` to rebuild it after the config changes (D-053).
+- **dex doesn't start, and `dex-db` failed**: `just logs dex-db` shows psql's error. A `dex` role made by hand with another password makes dex's own login fail instead; `dex-db` never changes an existing role.
 - **Why dex is built, not mounted**: the dex config is copied into a small local image, because some Docker VMs cannot read the checkout (for example colima with the repository under `~/Documents`) (D-014).

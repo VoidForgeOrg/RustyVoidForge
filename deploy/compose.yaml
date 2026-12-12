@@ -21,14 +21,48 @@ services:
       retries: 30
       start_period: 5s
 
+  # Creates dex's role and database if absent, then exits; it runs on every `up`, on a fresh or an
+  # existing volume (iteration 2, P6.1; decision log D-071). It creates only those two: no DROP, no
+  # ALTER, nothing in any other database. An existing `dex` role is left as it is.
+  dex-db:
+    image: postgres:18.6-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: voidforge
+      PGPASSWORD: voidforge-local-test-password
+      PGDATABASE: voidforge
+    # psql's --command can't combine SQL with \gexec, and CREATE DATABASE can't run inside a DO
+    # block, so the script goes in on stdin.
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        psql --set=ON_ERROR_STOP=1 --no-psqlrc <<'SQL'
+        SELECT 'CREATE ROLE dex LOGIN PASSWORD ''dex-local-test-password'''
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'dex') \gexec
+        SELECT 'CREATE DATABASE dex OWNER dex'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'dex') \gexec
+        SQL
+    restart: "no"
+
   dex:
     build:
       context: ./dex
       args:
         DEX_CONFIG: ${DEX_CONFIG:-config.yaml}
     image: voidforge-dex:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dex-db:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:5556:5556"
+      # The gRPC API, unauthenticated: the host publish is loopback only. Inside the compose
+      # network dex listens on 0.0.0.0:5557, so other containers here reach it (D-071).
+      - "127.0.0.1:5557:5557"
     healthcheck:
       # Healthy means dex serves its discovery document.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5556/dex/.well-known/openid-configuration"]

@@ -4,14 +4,19 @@ container, with one dex issuer for both (decision log D-014, D-015). `just up` r
 `docker compose up --wait`; `just status` runs it on its own.
 
 Checks:
-  compose    postgres, dex and otel-lgtm are running and healthy
+  compose    postgres, dex and otel-lgtm are running and healthy; dex-db ran and exited 0
   postgres   a TCP connection from the host, and `select 1` through psql in the container
+  dex store  the `dex` database exists, is owned by the `dex` role and holds dex's tables, and
+             the signing key dex serves in its JWKS is the one stored there: the running dex uses
+             Postgres, by effect (a dex on memory storage serves a key that table doesn't hold)
   dex        from the host: discovery has the expected issuer, PKCE S256 and grant types, and
              the JWKS has keys; the CLI client's device code flow completes (a code approved
              through dex's own pages as a static user yields an ID token); the web client's PKCE
              authorization request is accepted and a foreign redirect is refused; client
              credentials are refused; the password grant is refused, or with
-             DEX_CONFIG=config.ci.yaml it issues an ID token for a static test user
+             DEX_CONFIG=config.ci.yaml it issues an ID token for a static test user; its gRPC
+             API accepts TCP connections on 127.0.0.1:5557 (the proof of real gRPC calls and of
+             the loopback-only publish is P6.1's, D-071)
   container  a host-network container sees the same discovery issuer and JWKS key IDs
   otel-lgtm  Grafana's health API, an OTLP/HTTP trace export accepted, and OTLP/gRPC listening
 
@@ -122,6 +127,13 @@ def check_compose():
             fail("compose: %s is %s/%s" % (service, row.get("State"), row.get("Health") or "no health"))
         else:
             ok("compose: %s running and healthy (%s)" % (service, row.get("Image")))
+    row = by_service.get("dex-db")
+    if row is None:
+        fail("compose: dex-db has no container (it creates dex's database, D-071)")
+    elif row.get("State") != "exited" or row.get("ExitCode") != 0:
+        fail("compose: dex-db is %s, exit code %s; see `just logs dex-db`" % (row.get("State"), row.get("ExitCode")))
+    else:
+        ok("compose: dex-db created or found dex's role and database, and exited 0")
 
 
 def check_postgres():
@@ -136,6 +148,51 @@ def check_postgres():
         ok("postgres: select 1 returns 1 in database voidforge")
     else:
         fail("postgres: select 1 failed (exit %d): %s" % (proc.returncode, (proc.stderr or proc.stdout).strip()))
+
+
+def psql(database, sql):
+    return run(COMPOSE + ["exec", "-T", "postgres", "psql", "--username=voidforge", "--dbname=" + database,
+                          "--tuples-only", "--no-align", "--command=" + sql])
+
+
+def check_dex_store(kids):
+    kids = kids or []
+    proc = psql("voidforge", "select pg_get_userbyid(datdba) from pg_database where datname = 'dex'")
+    owner = proc.stdout.strip()
+    if proc.returncode != 0 or owner != "dex":
+        fail("dex store: no database dex owned by the dex role (owner %r, exit %d): %s"
+             % (owner, proc.returncode, proc.stderr.strip()))
+        return
+    ok("dex store: database dex exists, owned by the dex role")
+    # dex's SQL storage creates these on its first start (its migrations).
+    want = ["migrations", "password"]
+    proc = psql("dex", "select table_name from information_schema.tables where table_schema = 'public' "
+                       "and table_name in ('migrations', 'password') order by table_name")
+    found = proc.stdout.split()
+    if proc.returncode == 0 and found == want:
+        ok("dex store: dex migrated its database (tables %s present)" % ", ".join(want))
+    else:
+        fail("dex store: dex's tables %s missing from database dex (found %s): is dex's storage Postgres?"
+             % (want, found))
+        return
+    proc = psql("dex", "select convert_from(signing_key_pub, 'UTF8') from keys")
+    try:
+        stored = json.loads(proc.stdout).get("kid")
+    except ValueError:
+        stored = None
+    if proc.returncode == 0 and stored and stored in kids:
+        ok("dex store: the JWKS signing key %s is the one in database dex (dex runs on it)" % stored)
+    else:
+        fail("dex store: the JWKS keys %s don't include the signing key stored in database dex (%r): "
+             "dex isn't running on its Postgres storage" % (sorted(kids), stored))
+
+
+def check_dex_grpc():
+    try:
+        socket.create_connection(("127.0.0.1", 5557), timeout=5).close()
+        ok("dex: gRPC API accepts TCP connections on 127.0.0.1:5557")
+    except OSError as exc:
+        fail("dex: gRPC API not listening on 127.0.0.1:5557 (%s)" % exc)
 
 
 def check_dex():
@@ -314,12 +371,14 @@ def main():
     check_compose()
     check_postgres()
     kids = check_dex()
+    check_dex_store(kids)
+    check_dex_grpc()
     check_container_view(kids)
     check_otel()
     if failures:
         print("error: %d stack check(s) failed" % len(failures), file=sys.stderr)
         return 1
-    print("ok: the local stack is healthy: postgres, dex (issuer %s, host and container) and otel-lgtm" % ISSUER)
+    print("ok: the local stack is healthy: postgres, dex (issuer %s, host and container; its Postgres store; gRPC on 127.0.0.1:5557) and otel-lgtm" % ISSUER)
     return 0
 
 

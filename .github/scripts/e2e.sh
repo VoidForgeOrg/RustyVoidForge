@@ -38,7 +38,8 @@ seed=20261020
 players=2
 rules=rules/v0-fast.toml
 # E2E_ISSUER points at another dex with the CI config, for example a throwaway one on another
-# port, so a run needn't touch the stack's own dex.
+# port, so a run needn't touch the stack's own dex. Since P6.1 a dex needs its Postgres beside it,
+# so that is a second stack of your own (deploy/README.md; D-071).
 issuer="${E2E_ISSUER:-http://localhost:5556/dex}"
 prefix=voidforge_e2e_
 run="$(date -u +%Y%m%d%H%M%S)_$$"
@@ -78,7 +79,8 @@ grant=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$issuer/token" \
 if [ "$grant" != 200 ]; then
     say "dex at $issuer doesn't grant alice a token through the password grant (HTTP $grant)."
     say "Point E2E_ISSUER at a throwaway dex running deploy/dex/config.ci.yaml (its issuer on its own"
-    say "port), for example E2E_ISSUER=http://localhost:5563/dex just smoke. Or, if the stack's dex is"
+    say "port, and its own Postgres since P6.1: deploy/README.md, \"A second stack of your own\"), for"
+    say "example E2E_ISSUER=http://localhost:5563/dex just smoke. Or, if the stack's dex is"
     say "yours to reconfigure, start the stack with the CI dex config: DEX_CONFIG=config.ci.yaml just up"
     exit 3
 fi

@@ -80,6 +80,7 @@ Run from the repository root. `rust-toolchain.toml` selects the pinned toolchain
 | --- | --- |
 | Postgres | `postgres://voidforge:voidforge-local-test-password@localhost:5432/voidforge_dev` (`just seed` and `just serve`'s database; the server's `voidforge` database is the owner's, and nothing defaults to it, D-055) |
 | dex | issuer `http://localhost:5556/dex` |
+| dex gRPC API | `127.0.0.1:5557`, plaintext and unauthenticated; users persist in Postgres, database `dex` ([D-071](docs/decision-log.md#d-071-dex-as-the-user-store-postgres-storage-and-the-grpc-api)) |
 | Grafana | `http://localhost:3000` |
 | OTLP | gRPC `localhost:4317`, HTTP `localhost:4318` |
 
