@@ -38,6 +38,7 @@ logs *services:
 lint:
     .github/scripts/check-no-managed-blocks.sh
     .github/scripts/test-check-no-managed-blocks.sh
+    .github/scripts/test-docs-only.sh
     .github/scripts/check-dex-parity.sh
     .github/scripts/test-check-dex-parity.sh
     python3 .github/scripts/test-web-login-ready.py
