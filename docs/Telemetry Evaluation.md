@@ -263,7 +263,7 @@ Every fatal line in i, ii and iv is printed **twice**: the tracing ERROR, then a
   - But the gauge is a point read, observed once per metrics export (every 10 s, `voidforge-telemetry/src/lib.rs:356`), and the query takes the last sample, not the peak.
   - The run had one stale read before the bots quit (22:09:18), and the host catches up within seconds even at 1%. So the excursion was likely a few seconds long and fell between samples.
   - So "a stuck host shows a growing lag" (`instruments.rs:16-17`) holds for a host stuck longer than ~10–20 s, not for one that's slow per event.
-  - To confirm: restage with the bots retrying instead of exiting, and query `max_over_time(…[1m])`.
+  - To confirm: restage with the bots retrying instead of exiting, so the pressure (and the lag) lasts across several 10 s samples; or after G3.4, whose max-since-export keeps the spike. (`max_over_time` over today's point gauge only sees the samples, so it can't confirm a spike between them.)
   - The finding stands either way: lag reads 0 while players get 503s.
 
 | | Operator today | Grafana alone |
