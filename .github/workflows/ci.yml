@@ -14,7 +14,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [r2-docs-timeout-base-20261212]
   push:
     branches: [main]
 
@@ -36,13 +36,15 @@ jobs:
   changes:
     name: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 1
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Hold for R2 cancellation probe
+        run: sleep 90
       - name: No managed blocks in tracked files
         run: .github/scripts/check-no-managed-blocks.sh
       - name: The docs-only classifier's regression cases
