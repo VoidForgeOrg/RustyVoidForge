@@ -9,7 +9,7 @@ Dec 12, 2026 · dev-qa (author), at main `c618ca0`
 - **Every staged failure but two was noticed by somebody, rarely by Grafana alone, and nothing fires on its own.** The two that nobody notices: a damaged record before the newest snapshot (s7 `old`, found only when someone runs replay), and a full connection table under a running serve (s6 ii-a, only in Postgres's own log). The operator today (Grafana plus stderr, exit codes and the containers' logs) fully diagnoses most failures that end in one of serve's own ERROR lines. The exception is a whole-process stall (s2 b): its exit-6 line reads the same as a silent Postgres. Grafana alone fully diagnoses only four, and only when someone already knows what to query: a failed start (s1 i, ii), a full disk (s6 iii), and a player's refused commands when the player's ID is known (s4). The table at the end of section 3 has every variant.
 - **Grafana misleads in three places:**
   - **a dead pipeline or a dead serve looks like a stalled engine:** Prometheus's 5-minute lookback draws flat lines, not gaps (s0, s2);
-  - **event lag reads 0 while players get 503s** for "catching up", because the gauge counts only due events (s3);
+  - **event lag reads 0 while players get 503s** for "catching up" (s3). The gauge is a point read sampled every 10 s, so a lag spike a few seconds long falls between samples (dev-build's reading of the code; consistent with it, not observed);
   - **the append p99 reads 2.4 s for a real 1.0 s**, and pins at 10 s beyond that (bucket edges, s6).
 - **Failures that skip the telemetry flush leave nothing in Grafana:**
   - a SIGKILL;
@@ -24,7 +24,7 @@ Dec 12, 2026 · dev-qa (author), at main `c618ca0`
 - **Logs are quiet:** serve writes about 1.5 lines a minute under 8 bots. **The missing lines matter more than the noise.** The noise that exists is mostly from dependencies (sqlx), plus each fatal error printed twice.
 - **Privacy holds.** A scan by effect of 68 captured stderr files found no invite, password, token or email (positive controls hit). The one leak risk is **dex's own logs**: its login lines carry the email and username (carry N1).
 
-**The gap list has 30 gaps (G0.1 to G7.3), two of which fold into others, plus the 5 carries.** They fold into P7.3 (logs over OTLP, and failures that reach Grafana), P7.4 (log hygiene), P7.5 (dashboards), and five named P7.6 packages. Two gaps are recorded for the deployment plan, outside iteration 2.
+**The gap list has 31 gaps (G0.1 to G7.3), two of which fold into others, plus the 5 carries.** They fold into P7.3 (logs over OTLP, and failures that reach Grafana), P7.4 (log hygiene), P7.5 (dashboards), and five named P7.6 packages. Two gaps are recorded for the deployment plan, outside iteration 2.
 
 **One decision for the owner** beyond agreeing both lists (G2.3's flush is the lead's engineering decision, recorded in D-077): whether P7.5 also provisions a few **alert rules** (pipeline absence, event lag, 5xx rate). The Phase 7 gate needs only dashboards, traces and logs. But in every scenario, nothing tells anyone that something is wrong until a person looks.
 
@@ -258,9 +258,12 @@ Every fatal line in i, ii and iv is printed **twice**: the tracing ERROR, then a
 - **5%:** append p99 rises 0.005 → 0.195 s, and the bots pass.
 - **1%:** the bots get `503 unavailable: the game state is catching up` 5 s in and stop. Append p99 reaches 2.2 s.
 - **In both, event lag and inbox depth stay 0 and stderr is silent.**
-- **Why lag stays 0 is an inference, not verified:** the gauge is "now minus the oldest queue entry once it's due, else 0" (`voidforge-host/src/instruments.rs:7`), and its doc says "a stuck host shows a growing lag" (`:16-17`). So starvation should have raised it.
-  - **Leading hypothesis:** the host's atomics, or the gauge's own callback, are starved with it.
-  - dev-build is asked to confirm the mechanism.
+- **Why lag reads 0: consistent with the code, not observed** (dev-build, from `c618ca0`; it corrects my first hypothesis, that nothing was due, which the code contradicts).
+  - A 503 "catching up" means the view's `valid_until` had passed (`api/mod.rs:276-289`, core `view.rs:279-281`). `valid_until` is a queue entry, so at that instant an entry was due, and lag was above 0 (`instruments.rs:62-67`, set after each turn).
+  - But the gauge is a point read, observed once per metrics export (every 10 s, `voidforge-telemetry/src/lib.rs:356`), and the query takes the last sample, not the peak.
+  - The run had one stale read before the bots quit (22:09:18), and the host catches up within seconds even at 1%. So the excursion was likely a few seconds long and fell between samples.
+  - So "a stuck host shows a growing lag" (`instruments.rs:16-17`) holds for a host stuck longer than ~10–20 s, not for one that's slow per event.
+  - To confirm: restage with the bots retrying instead of exiting, and query `max_over_time(…[1m])`.
   - The finding stands either way: lag reads 0 while players get 503s.
 
 | | Operator today | Grafana alone |
@@ -268,7 +271,7 @@ Every fatal line in i, ii and iv is printed **twice**: the tracing ERROR, then a
 | 5% CPU (slow) | **Partly:** a (append ×40, if someone looks), b, e. Not c (no CPU metric), and d is unstated. | **Partly**, the same. |
 | 1% CPU (players refused) | **Partly:** a only from the players' 503s (`{name="api.request" && span.http.response.status_code="503"}`); b the read path; not c. | **Partly**, and **the obvious metric (lag = 0) misleads**. |
 
-**Prediction check:** wrong. I predicted that lag would rise. It didn't, and that's the finding.
+**Prediction check:** wrong. I predicted that lag would rise. In the samples it didn't, and that's the finding: brief lag excursions are invisible to a 10 s point gauge (G3.4).
 
 **Gaps:** G3.1, G3.2, G3.3.
 
@@ -483,9 +486,10 @@ Every fatal line in i, ii and iv is printed **twice**: the tracing ERROR, then a
 | G2.3 | 2, 1, 7 | Exit 6 (the lock fence) skips the flush by design, and recovery's exit 4 leaves no trace, so neither reaches Grafana. **Decided by the lead (D-077):** a bounded flush of traces, metrics and logs before every fatal exit (4 and 6 at least), with a time bound so a dead collector can't hold the exit. The fence still holds: the host has stopped before the flush, and the flush only delays the exit. Without it, the Phase 7 gate couldn't pass s1 iv, s2 (b) or s7. The other exit-6 paths do flush today, but they lose `serve` to G7.1's span lifetime, so both fixes are needed | S | P7.3 |
 | G2.5 | 2, 1 | The lock watch tells its two causes apart, from the monotonic time since its own last tick: "this process wasn't running for N s" when the gap far exceeds the bound, else "Postgres didn't answer within 5 s". Each is a fixed message with `elapsed_ms`, logged before the exit, so it reaches Loki through G2.3's flush. It stays inside D-065's fence | S | P7.4 |
 | G2.4 | 2 | Panels for event lag and inbox depth, documented as "queued work", beside `world.behind` (G3.1) | S | P7.5 |
-| G3.1 | 3, 2, 6 | `voidforge.host.world.behind`: wall-clock game time minus the read model's time (ms). It fires on CPU starvation, a stuck step and a slow database, where event lag reads 0 | S | P7.6b |
+| G3.1 | 3, 2, 6 | `voidforge.host.world.behind`: wall-clock game time minus the read model's time (ms). It fires on CPU starvation, a stuck step and a slow database, where the sampled event lag read 0 | S | P7.6b |
 | G3.2 | 3 | Process CPU and cgroup throttling metrics, so "CPU starved" is nameable | S–M | P7.6b |
 | G3.3 | 3, 4, 5 | `http.server.request.duration` (OTel semconv) by route template and status: latency and the 503/5xx rate as metrics | S | P7.6a |
+| G3.4 | 3 | Event lag keeps brief excursions: report the max since the last export (reset on read), or a histogram of each event's delay when it's processed, so a few-second spike between 10 s samples still shows | S | P7.6b |
 | G4.1 | 4, 5 | `api.request` carries `error.code` (the API's code) and, once authenticated, `player` (the UUIDv7); the status is recorded as an int | S | P7.6a |
 | G4.2 | 4, 5 | A `voidforge.api.refusals` counter by route and code (no player label: cardinality) | S | P7.6a |
 | G4.3 | 4 | A rate-limited WARN when a join is refused for no free homeworld (an operator's action) | S | P7.4 |
@@ -653,7 +657,7 @@ The web's other ERRORs in `routes.rs` (23 sites, from `:297` to `:1513`: session
 | **P7.4** Log hygiene | the log-cut list D1–D10, N1′–N4′ (incl. G1.2, G4.3, G6.4); the L-4 convention | Every listed line is gone or reworded (a test per reworded line). The privacy scan of a bot run's logs in Loki finds 0, with a positive control. Restaged s6 `conn2` says `too many clients already`. Restaged s1 iii says the last stop was unclean. |
 | **P7.5** Dashboards as code | G0.2, G2.4, and the panels for what exists | `just up` shows the engine and host, the API (Tempo metrics), registration and login, and the pipeline's own health, with live data from a bot run. Restaged s0's stop shows as absence, not as a flat line. *(Owner's decision: also a few alert rules.)* |
 | **P7.6a** API and registration signals | G3.3, G4.1, G4.2, G5.1, G5.2, G5.3 (N2, I1) | Restaged s4: eve's 400s are found in Grafana by player and code. s5's invite flood is a rate of `invalid_invite`. s5's dex pause shows as `dex_timeout`. s3 at 1% shows the 503 rate on a panel. |
-| **P7.6b** Host progress and timing | G2.1, G3.1 (with G2.2), G3.2, G6.2 | Restaged s3 at 1%: `world.behind` rises and CPU throttling shows. s2 (a): `world.behind` rises while the lock is held, and the turn's duration shows while it's stuck. s6 `slow`: the append p99 reads within one bucket of the span's real duration. |
+| **P7.6b** Host progress and timing | G2.1, G3.1 (with G2.2), G3.2, G3.4, G6.2 | Restaged s3 at 1%: `world.behind` rises, CPU throttling shows, and event lag shows its excursion. s2 (a): `world.behind` rises while the lock is held, and the turn's duration shows while it's stuck. s6 `slow`: the append p99 reads within one bucket of the span's real duration. |
 | **P7.6c** Database calls and pools | G6.1, G6.3 | Restaged s6 `slow`: the account lookup and the append's acquire vs statement show as their own spans. The pool's waiting count rises in Prometheus. |
 | **P7.6d** Postgres and dex in the stack | G6.5, G6.6 (local stack); I1 and N1 (dex's ERROR lines shipped, redacted) | Restaged s6 `conn`: connections at the maximum show on a panel while serve still runs. s6 `disk`: free space falls on a panel before writes fail; the healthcheck goes unhealthy. s5-i1: dex's cause is in Loki next to serve's 500, and a scan of the shipped dex lines finds no email or username (positive control). |
 | **P7.6e** Replay verification | G7.2, G7.3 | Restaged s7 `old`: a scheduled replay run marks the divergence in Grafana (an error `replay` span with the seq, and the verified/diverged metric), with no person running it. |
