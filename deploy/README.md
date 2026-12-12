@@ -23,7 +23,7 @@ Every port is published on 127.0.0.1 only.
 | --- | --- | --- |
 | Postgres | `postgres://voidforge:voidforge-local-test-password@localhost:5432/voidforge_dev` (the development universe; `voidforge` is the owner's, and nothing defaults to it, D-055) | `pg_isready` |
 | dex | issuer `http://localhost:5556/dex`; discovery at `/dex/.well-known/openid-configuration`, keys at `/dex/keys` | discovery answers |
-| dex gRPC API | `127.0.0.1:5557`, plaintext, no authentication (below) | `just up` connects to it |
+| dex gRPC API | `127.0.0.1:5557`, plaintext, no authentication (below) | answers HTTP/2 |
 | dex-db | a one-shot container: it creates dex's role and database if absent, then exits 0 | dex starts only after it |
 | Grafana | `http://localhost:3000` | every otel-lgtm component ready |
 | OTLP | gRPC `localhost:4317`, HTTP `localhost:4318` | |
@@ -50,7 +50,7 @@ dex keeps its users, keys and sessions in Postgres, in its own `dex` database on
 
 - **`dex-db` creates the database.** Postgres's init scripts run only on an empty volume, so a one-shot `dex-db` container runs on every `up` instead, on a fresh volume or an old one, locally and in CI. It creates the `dex` role and the `dex` database (owned by that role) if they are absent, and nothing else: no DROP, no ALTER, nothing in any other database. An existing `dex` role is left as it is.
 - **The gRPC API has no authentication.** It is published on `127.0.0.1:5557` only, for a cargo-run server. Inside the compose network dex listens on `0.0.0.0:5557`, so any container on that network, and this host through the container's own address, reaches it too. That is accepted on the local stack; isolating it when hosted belongs to the deployment plan (iteration 2, Decision 7).
-- `just up` checks that `dex-db` exited 0, that the `dex` database holds dex's tables, that the signing key dex serves is the one stored there (so the running dex really uses Postgres), and that `127.0.0.1:5557` accepts connections.
+- `just up` checks that `dex-db` exited 0, that the `dex` database holds dex's tables, that the signing key dex serves is the one stored there (so the running dex really uses Postgres), and that `127.0.0.1:5557` answers HTTP/2 (a SETTINGS frame for the client preface; a bare TCP connect isn't enough, since Docker's proxy accepts on a published port with nothing behind it).
 
 ```sh
 docker compose -f deploy/compose.yaml exec postgres psql -U voidforge -d dex -c 'select email, username from password'   # users created through gRPC
@@ -114,4 +114,5 @@ VOIDFORGE_DATABASE_URL=postgres://…/<scratch> just images-up   # leave both ru
 - **A port is already in use**: something else listens on 5432, 5556, 5557, 3000, 4317 or 4318. Stop it, or stop the other stack; this stack never stops containers that are not its own.
 - **"Unregistered redirect_uri" after entering a device code**: dex's device callback is the issuer's path plus `/device/callback`, so `voidforge-cli` must register `/dex/device/callback`. A running dex keeps the config it was built with: run `just up` to rebuild it after the config changes (D-053).
 - **dex doesn't start, and `dex-db` failed**: `just logs dex-db` shows psql's error. A `dex` role made by hand with another password makes dex's own login fail instead; `dex-db` never changes an existing role.
+- **dex exits with "permission denied for schema public"**: a `dex` database left over from before, owned by another role. `dex-db` skips an existing database and never changes its owner. Drop that database yourself if it holds nothing you need, or make `dex` its owner, then `just up` again.
 - **Why dex is built, not mounted**: the dex config is copied into a small local image, because some Docker VMs cannot read the checkout (for example colima with the repository under `~/Documents`) (D-014).

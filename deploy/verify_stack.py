@@ -15,8 +15,10 @@ Checks:
              authorization request is accepted and a foreign redirect is refused; client
              credentials are refused; the password grant is refused, or with
              DEX_CONFIG=config.ci.yaml it issues an ID token for a static test user; its gRPC
-             API accepts TCP connections on 127.0.0.1:5557 (the proof of real gRPC calls and of
-             the loopback-only publish is P6.1's, D-071)
+             API answers HTTP/2 on 127.0.0.1:5557 (a SETTINGS frame for the client preface: a
+             bare TCP connect isn't enough, since Docker's proxy accepts on a published port with
+             nothing behind it; the proof of real gRPC calls and of the loopback-only publish is
+             P6.1's, D-071)
   container  a host-network container sees the same discovery issuer and JWKS key IDs
   otel-lgtm  Grafana's health API, an OTLP/HTTP trace export accepted, and OTLP/gRPC listening
 
@@ -188,11 +190,20 @@ def check_dex_store(kids):
 
 
 def check_dex_grpc():
+    # A bare TCP connect isn't enough: Docker's userland proxy accepts on 127.0.0.1:5557 even when
+    # nothing listens behind it. A gRPC server answers HTTP/2's client preface with a SETTINGS frame.
     try:
-        socket.create_connection(("127.0.0.1", 5557), timeout=5).close()
-        ok("dex: gRPC API accepts TCP connections on 127.0.0.1:5557")
+        with socket.create_connection(("127.0.0.1", 5557), timeout=5) as sock:
+            sock.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+            sock.settimeout(5)
+            header = sock.recv(9)
     except OSError as exc:
-        fail("dex: gRPC API not listening on 127.0.0.1:5557 (%s)" % exc)
+        fail("dex: gRPC API not answering on 127.0.0.1:5557 (%s)" % exc)
+        return
+    if len(header) == 9 and header[3] == 0x4:
+        ok("dex: gRPC API answers HTTP/2 on 127.0.0.1:5557")
+    else:
+        fail("dex: 127.0.0.1:5557 accepts connections but no HTTP/2 server answers (got %r)" % header)
 
 
 def check_dex():
