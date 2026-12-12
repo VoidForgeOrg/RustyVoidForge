@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use common::{Browser, CLIENT, EMAIL, Options, PLAYER, World, now, player_view};
+use common::{Browser, CLIENT, Options, PLAYER, World, now, player_view};
 use serde_json::json;
 use voidforge_web::oidc::{DiscoveryError, Provider};
 use voidforge_web::pages::EXPIRED;
@@ -57,8 +57,7 @@ async fn a_user_logs_in_sees_home_and_logs_out() {
 
     let home = b.get("/").await;
     assert!(
-        home.body
-            .contains(&format!("Logged in as <strong>{EMAIL}</strong>")),
+        home.body.contains("Logged in as <strong>alice</strong>"),
         "{}",
         home.body
     );

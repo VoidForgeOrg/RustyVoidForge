@@ -33,6 +33,14 @@
 //!   `/planets/{p}/cancel-build/{n}` and `/fleets/{f}/turn-back` are §5.4's confirm pages: they
 //!   only read and render the real form with their own key; the link to them carries none.
 //!
+//! - `GET /register` and `POST /register` are the registration page (P6.4, D-074;
+//!   phase6-ux §1, §2, §4): the form, prefilled from `?invite=`, and one `POST /register` to the
+//!   API per submit. A good one is a 303 to `/` with a one-shot line in the session; a refusal is
+//!   the form again at the API's status, with §4.3's fields kept. A logged-in visitor gets a 303
+//!   to `/` with a banner and sends nothing. Neither the invite nor the password reaches a log,
+//!   a span, a URL or the session: they live only in the request and, for the invite, the
+//!   field's value.
+//!
 //! Every response says `Cache-Control: no-store` and `Referrer-Policy: no-referrer`: pages
 //! show the viewer's email, and the callback's URL holds a code.
 
@@ -40,7 +48,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, LOCATION, REFERRER_POLICY, RETRY_AFTER};
 use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -53,6 +61,7 @@ use tower_sessions::{Expiry, Session, SessionManagerLayer};
 
 use voidforge_api_types::command::IdempotencyKey;
 use voidforge_api_types::error::ErrorCode;
+use voidforge_api_types::register::RegisterRequest;
 use voidforge_api_types::rules::RulesView;
 use voidforge_api_types::view::{FleetView, PlanetView, PlanetsNearView};
 use voidforge_api_types::wire::{PlanetId, Position};
@@ -62,10 +71,10 @@ use crate::format;
 use crate::forms::{self, Posted};
 use crate::messages::{self, Context, Fill, Kind, Message};
 use crate::oidc::{self, LoginError, Provider};
-use crate::pages::{self, Found, Frame, Nav, Notice, Refusal, SearchForm};
+use crate::pages::{self, Found, Frame, Nav, Notice, Refusal, RegisterForm, SearchForm};
 use crate::session::{
     self, Banner, KeyState, LOGIN_KEY, LoggedIn, NOTICE_KEY, PENDING_KEY, PENDING_LIFETIME_SECS,
-    RENEWING_KEY,
+    REGISTERED_KEY, RENEWING_KEY,
 };
 use crate::store::BoundedStore;
 
@@ -77,6 +86,11 @@ pub const MAX_NEXT_BYTES: usize = 512;
 /// says so (P4.1 A4); a session ending exactly at `exp` would vanish first, cookie and all, and
 /// the user would only see a plain logged-out page. The token itself is never used past `exp`.
 pub const EXPIRED_GRACE_SECS: u64 = 24 * 60 * 60;
+
+/// The largest registration form taken: far above four fields at the API's bounds (20, 254
+/// and 72 bytes, percent-encoded at most three times over) and the invite, far below axum's 2
+/// MiB default. A larger body is axum's 413 and calls nothing.
+pub const MAX_REGISTER_FORM_BYTES: usize = 16 * 1024;
 
 /// What the handlers share.
 #[derive(Clone)]
@@ -111,6 +125,12 @@ pub fn app(state: AppState, secure_cookie: bool) -> Router {
         .route("/universe", get(universe))
         .route("/leaderboard", get(leaderboard))
         .route("/act", post(act))
+        .route(
+            "/register",
+            get(register_form)
+                .post(register)
+                .layer(DefaultBodyLimit::max(MAX_REGISTER_FORM_BYTES)),
+        )
         .route(
             "/planets/{id}/cancel-construction/{building}",
             get(confirm_cancel_construction),
@@ -421,9 +441,33 @@ fn planet_number(text: &str) -> Option<u64> {
     text.parse().ok()
 }
 
+/// Takes the registration's one-shot mark (phase6-ux §1.3) when the visitor is logged out, and
+/// says whether it was there. A logged-in session keeps it untouched.
+async fn take_registered(session: &Session) -> Result<bool, session::SessionError> {
+    if session.get::<LoggedIn>(LOGIN_KEY).await?.is_some() {
+        return Ok(false);
+    }
+    if session.remove::<bool>(REGISTERED_KEY).await?.is_none() {
+        return Ok(false);
+    }
+    keep_expiry(session).await?;
+    Ok(true)
+}
+
 #[tracing::instrument(name = "web.home", skip_all)]
 async fn home(State(s): State<AppState>, session: Session, uri: Uri) -> Response {
-    let notice = (uri.query() == Some("logged_out")).then_some(Notice::LoggedOut);
+    let notice = if uri.query() == Some("logged_out") {
+        Some(Notice::LoggedOut)
+    } else {
+        match take_registered(&session).await {
+            Ok(true) => Some(Notice::Registered),
+            Ok(false) => None,
+            Err(e) => {
+                tracing::error!(error = %e, "reading the session failed");
+                return internal();
+            }
+        }
+    };
     let viewer = match begin(&s, &session, "/", notice).await {
         Ok(v) => v,
         Err(r) => return *r,
@@ -1134,6 +1178,139 @@ fn retry(status: u16, retry_after: Option<u64>, markup: &Markup) -> Response {
             .insert(RETRY_AFTER, HeaderValue::from(secs));
     }
     response
+}
+
+/// Whether the session holds a login, expired or not; Err is the page for a store that failed.
+async fn has_login(session: &Session) -> Result<bool, Box<Response>> {
+    match session.get::<LoggedIn>(LOGIN_KEY).await {
+        Ok(l) => Ok(l.is_some()),
+        Err(e) => {
+            tracing::error!(error = %e, "reading the session failed");
+            Err(Box::new(internal()))
+        }
+    }
+}
+
+/// A logged-in visitor at `/register`, either method: a 303 to `/` with the banner, and no form
+/// (phase6-ux §1.6), so a logged-in session can't half-register someone else.
+async fn already_logged_in(session: &Session) -> Response {
+    tracing::info!(outcome = "logged_in", "the registration page, logged in");
+    banner_back(session, "/", Banner::line(pages::ALREADY_LOGGED_IN)).await
+}
+
+/// `GET /register` (phase6-ux §2): the empty form, or with `?invite=X` the invite field holding
+/// X. Nothing checks the invite here (§2.3), and nothing but the field's value gets it: the
+/// query string isn't logged, and the handler's span records no field. A logged-out GET leaves
+/// the session as it found it.
+#[tracing::instrument(name = "web.register_form", skip_all)]
+async fn register_form(State(s): State<AppState>, session: Session, uri: Uri) -> Response {
+    match has_login(&session).await {
+        Ok(true) => return already_logged_in(&session).await,
+        Ok(false) => {}
+        Err(r) => return *r,
+    }
+    let invite = query_pairs(uri.query())
+        .remove("invite")
+        .unwrap_or_default();
+    let fast = fast_rules(&s).await;
+    let form = RegisterForm {
+        invite,
+        ..RegisterForm::default()
+    };
+    page(StatusCode::OK, pages::register(fast, &form, None))
+}
+
+/// `POST /register` (phase6-ux §1, §4): the four fields as typed (a missing one is empty; the
+/// web adds no rules and trims nothing, §2.2), then one `POST /register` to the API.
+/// - 201: the session's one-shot mark, and a 303 to `/`, which says the account is ready. With
+///   the session store full, the mark is skipped: it's a courtesy, and the login exists.
+/// - A refusal or the web's own states: the form again at §4's status, with the line, the
+///   username and email kept, the invite kept except after `invalid_invite`, and never the
+///   password (§4.3).
+/// - Logged in: the same 303 as the GET, and nothing is sent.
+///
+/// No form key: see D-074. Only the outcome and the code are logged, never a field.
+#[tracing::instrument(name = "web.register", skip_all)]
+async fn register(State(s): State<AppState>, session: Session, body: Bytes) -> Response {
+    match has_login(&session).await {
+        Ok(true) => return already_logged_in(&session).await,
+        Ok(false) => {}
+        Err(r) => return *r,
+    }
+    let posted = Posted::parse(&body);
+    let field = |name: &str| posted.get(name).unwrap_or_default().to_owned();
+    let request = RegisterRequest {
+        invite: field("invite"),
+        username: field("username"),
+        email: field("email"),
+        password: field("password"),
+    };
+    let (fast, answer) = tokio::join!(fast_rules(&s), s.api.register(&request));
+    match answer {
+        Ok(_) => {
+            tracing::info!(outcome = "registered", "a registration");
+            registered(&s, &session).await;
+            see_other("/")
+        }
+        Err(e) => {
+            let m = messages::for_register(&e);
+            tracing::info!(
+                outcome = "refused",
+                status = m.status,
+                code = m.code.unwrap_or(""),
+                "a registration"
+            );
+            let RegisterRequest {
+                invite,
+                username,
+                email,
+                ..
+            } = request;
+            let form = RegisterForm {
+                invite: if m.keep_invite { invite } else { String::new() },
+                username,
+                email,
+            };
+            retry(
+                m.status,
+                m.retry_after,
+                &pages::register(fast, &form, Some(&m)),
+            )
+        }
+    }
+}
+
+/// Marks the session for `/`'s one-shot line after a registration, within the store's cap (as a
+/// login attempt is): a courtesy, so a full store or a failed save only skips it.
+async fn registered(s: &AppState, session: &Session) {
+    let new = session.id().is_none();
+    if new && !s.sessions.has_room() {
+        s.sessions.refused();
+        return;
+    }
+    let marked = async {
+        session.insert(REGISTERED_KEY, true).await?;
+        session.set_expiry(Some(anonymous_expiry()));
+        if new {
+            session.save().await?;
+        }
+        Ok::<_, session::SessionError>(())
+    };
+    match marked.await {
+        Ok(()) => {
+            if new {
+                s.sessions.admitted();
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "keeping the registration's line failed");
+            // A new session the store refused (the cap, raced): dropped, so the layer doesn't
+            // save it again after the handler. An existing one keeps its other contents.
+            if new && let Err(e) = session.flush().await {
+                tracing::error!(error = %e, "dropping the registration's line failed");
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

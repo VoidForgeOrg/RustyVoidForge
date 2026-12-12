@@ -337,3 +337,108 @@ async fn a_refused_save_at_the_cap_is_our_warn_not_tower_sessions_error() {
         "the web's log drops it and keeps ours: {quiet}"
     );
 }
+
+/// P6.4's done-when (R1 C1's carry; phase6-ux §2.3, §4.1): a distinctive invite and password,
+/// sent through the GET's query string, refusals and a success, reach no log line at any level
+/// (reqwest's and hyper's included), no `Location`, no session record, and no page except the
+/// invite in its own field's value, never after `invalid_invite`.
+#[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the turn orders whole tests; no task inside a test takes it"
+)]
+async fn no_invite_or_password_reaches_the_log_a_url_or_the_session() {
+    use tower_sessions::SessionStore as _;
+    const INVITE: &str = "INVITEzq7Wx3secret";
+    const PASSWORD: &str = "PASSWORDk9Lm2secret";
+    let _logs = capture();
+
+    let store = voidforge_web::store::BoundedStore::new(voidforge_web::store::MAX_SESSIONS);
+    let w = World::start_with(
+        Options {
+            store: Some(store.clone()),
+            ..Options::default()
+        },
+        |_| {},
+    )
+    .await;
+    let mut b = w.browser();
+    let form = [
+        ("invite", INVITE),
+        ("username", "carol"),
+        ("email", "carol@example.com"),
+        ("password", PASSWORD),
+    ];
+    let mut pages = Vec::new();
+    let mut locations = Vec::new();
+    let first = b.get(&format!("/register?invite={INVITE}")).await;
+    assert!(
+        first.body.contains(&format!(r#"value="{INVITE}""#)),
+        "the field holds it: {}",
+        first.body
+    );
+    pages.push((first, true));
+    for (reply, field_keeps_invite) in [
+        (Reply::error(403, "invalid_invite"), false),
+        (Reply::error(409, "username_taken"), true),
+        (Reply::error(400, "invalid_password"), true),
+        (
+            Reply::json(StatusCode::CREATED, &json!({ "username": "carol" })),
+            false,
+        ),
+    ] {
+        w.api.reply("/register", reply);
+        let req = b.http.post(format!("{}/register", b.web)).form(&form);
+        let page = b.send(req).await;
+        locations.extend(page.location.clone());
+        pages.push((page, field_keeps_invite));
+    }
+    assert_eq!(locations, ["/"], "the 201's 303, and only it");
+    // The session the 201 made holds the one-shot mark, and neither secret.
+    let cookie = b
+        .cookie
+        .clone()
+        .expect("the 201 keeps the one-shot mark's session");
+    let id: tower_sessions::session::Id = cookie.parse().unwrap();
+    let record = store.load(&id).await.unwrap().expect("the 201's session");
+    let held = serde_json::to_string(&record.data).unwrap();
+    assert!(held.contains("registered"), "the record was read: {held}");
+    assert!(!held.contains(INVITE) && !held.contains(PASSWORD), "{held}");
+    pages.push((b.get("/").await, false));
+
+    let sent = w.api.requests_to("/register");
+    assert_eq!(sent.len(), 4);
+    for r in &sent {
+        let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(
+            (body["invite"].as_str(), body["password"].as_str()),
+            (Some(INVITE), Some(PASSWORD))
+        );
+    }
+
+    let log = captured();
+    assert!(
+        log.contains("a registration"),
+        "the log was captured: {log}"
+    );
+    assert!(
+        log.contains("POST /register") && log.contains("for the logs"),
+        "DEBUG and the client's lines were captured: {log}"
+    );
+    assert!(log.contains("TRACE"), "TRACE was captured: {log}");
+    for secret in [INVITE, PASSWORD] {
+        assert!(!log.contains(secret), "the log holds {secret}");
+        for l in &locations {
+            assert!(!l.contains(secret), "a Location holds {secret}");
+        }
+    }
+    for (page, field_keeps_invite) in &pages {
+        assert!(!page.body.contains(PASSWORD), "a page holds the password");
+        let held = page.body.matches(INVITE).count();
+        let want = usize::from(*field_keeps_invite);
+        assert_eq!(held, want, "the invite only in its field: {}", page.body);
+        if *field_keeps_invite {
+            assert!(page.body.contains(&format!(r#"name="invite" type="text" required autocomplete="off" spellcheck="false" value="{INVITE}""#)));
+        }
+    }
+}

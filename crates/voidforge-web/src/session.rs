@@ -24,6 +24,10 @@ pub const RENEWING_KEY: &str = "renewing";
 /// The session key of the one-shot [`Banner`] the next page shows: set by a renewing login's
 /// callback or by a submitted form (P4.4), removed by the page that shows it.
 pub const NOTICE_KEY: &str = "notice";
+/// The session key marking a registration that just created a login (phase6-ux §1.3; P6.4):
+/// the logged-out `/` takes it once and shows its line. Only the web sets it, never a URL
+/// (D-060); it holds `true` and nothing about the registration.
+pub const REGISTERED_KEY: &str = "registered";
 /// The session key of the form keys this session issued (P4.4, phase4-ux-ruling-lead Q3).
 pub const FORM_KEYS_KEY: &str = "form_keys";
 /// The most form keys one session keeps (P4.4's T3): one per rendered page with forms, so 64

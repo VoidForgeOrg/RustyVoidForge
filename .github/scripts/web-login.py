@@ -12,7 +12,7 @@ does.
                    http) and sends the browser to dex with S256 PKCE, state and nonce
   3  dex:          dex shows its password form, and sends the browser back with a code
   4  callback:     303 to /, with a NEW session id (fixation)
-  5  Home:         "Logged in as alice@voidforge.test", the short name and a score, which come
+  5  Home:         "Logged in as alice" (the username, phase6-ux §5), the short name and a score, which come
                    from the API's /players/me through the typed client: the API accepted the
                    web app's token (P4.2: "Your empire", the score and the homeworld)
   5b pages:        after the bots have played, each page renders from live data (P4.3): the
@@ -31,7 +31,16 @@ does.
   8  logout:       a GET can't log out; the POST does and says so, and the old cookie is logged
                    out too
   9  second login: dex shows its password form again (A2: no silent login)
-  10 no secrets:   no token, code, state or the client secret in any page or the web app's log
+  R  register:     phase6-ux §9's steps 2 to 7 (P6.4, D-074), with --invite, in fresh browsers:
+                   the empty and the invite-link forms; a wrong invite is 403 with the invite
+                   emptied and the rest kept; the right one is 303 to /, which says the account is
+                   ready; the same again is 409 username_taken; the new email and password log in
+                   through dex to "Your empire", "Logged in as <username>" and the welcome note,
+                   then play the forms' MVP loop (5c) as that player; logged in, /register is
+                   303 to / with "You're already logged in"
+  10 no secrets:   no token, code, state or the client secret in any page or the web app's log;
+                   neither the invite nor the registered password in the log, and the password
+                   in no page
   11 stop:         one SIGTERM, exit 0
   12 unreachable:  the web app started against a closed port: a logged-in Home is the retry
                    page at 502 with "Can't reach the game server", never a trace (P4.2)
@@ -154,7 +163,7 @@ def set_cookie_header(headers):
     return next((v for v in headers.get_all("Set-Cookie") or [] if v.startswith(COOKIE + "=")), None)
 
 
-def dex_login(dex, url, origin):
+def dex_login(dex, url, origin, user=USER, password=PASSWORD):
     """Follows dex's pages from the authorization URL to the redirect back. Returns
     (whether the password form was shown, the callback URL)."""
     status, headers, body = dex.request(url)
@@ -166,7 +175,7 @@ def dex_login(dex, url, origin):
     if not form or "password" not in body:
         raise RuntimeError("dex didn't show its login form: %s" % body[:300])
     status, headers, body = dex.request(origin + form.group(1).replace("&amp;", "&"),
-                                        urllib.parse.urlencode({"login": USER, "password": PASSWORD}).encode())
+                                        urllib.parse.urlencode({"login": user, "password": password}).encode())
     hops = 0
     while status in (302, 303) and hops < 5:
         location = urllib.parse.urljoin(origin, headers["Location"])
@@ -309,6 +318,7 @@ def run(args):
     proc = start_web(web_argv(args) + ["--issuer", issuer, "--api-url", args.api], env, log,
                      forwarded=bool(args.web_cmd))
     secrets_seen = []
+    registered = None
     try:
         web, dex = Browser(), Browser()
         started = time.monotonic()
@@ -353,7 +363,8 @@ def run(args):
 
         # 5. Home, logged in, with the API's answer.
         status, _, body = web.request(WEB + "/")
-        check("Logged in as <strong>%s</strong>" % USER in body, "Home shows the viewer's email", body[:300])
+        check("Logged in as <strong>alice</strong>" in body, "Home shows the viewer's username (phase6-ux §5)",
+              body[:300])
         check(re.search(r"You: <span title=\"[0-9a-f-]{36}\">player [0-9a-f]{8}</span> · score -?[\d,]+", body),
               "Home's frame shows the viewer's short name and score, from the API")
         check(re.search(r"Score: -?[\d,]+ \(current\)", body) and "<h1>Your empire</h1>" in body,
@@ -422,10 +433,19 @@ def run(args):
         secrets_seen.append(urllib.parse.parse_qs(urllib.parse.urlparse(callback3).query)["code"][0])
         status, _, _ = web.request(callback3)
         check(status == 303, "the second login completes")
+
+        # R. Registration (P6.4): phase6-ux §9's steps 2 to 7.
+        if args.invite:
+            try:
+                registered = register_walk(args, issuer, origin)
+            except Failed as e:
+                fail("the registration walk stopped: %s" % e)
+        else:
+            fail("no --invite: the registration walk can't run")
         # The walk's duration, steps 1 to 9; e2e.sh requires this line, so a run that skipped or
         # cut short the walk can't pass (P4.5, D-062).
         if not failures:
-            ok("the smoke walk took %d s (login, pages, the forms' MVP loop, replay, logout)"
+            ok("the smoke walk took %d s (login, pages, the forms' MVP loop, replay, logout, register)"
                % (time.monotonic() - started))
     finally:
         # 11. One SIGTERM, exit 0.
@@ -454,7 +474,14 @@ def run(args):
     texts += [("a page", p) for p in web.pages + other.pages + unreachable_pages]
     leaked = [(where, s[:6]) for where, text in texts for s in secrets_seen + [SECRET] if s in text]
     leaked += [(where, "eyJ") for where, text in texts if re.search(r"eyJ[A-Za-z0-9_-]{10,}\.", text)]
-    check(not leaked, "no token, code, state, nonce or client secret in any page or the log", repr(leaked[:5]))
+    if registered:
+        pages, password, wrong = registered
+        # The invite is in its field's value on some pages, by design (phase6-ux §4.3); never in
+        # the log. The password and a wrong invite are in neither.
+        leaked += [("the web app's log", s[:6]) for s in (args.invite, password, wrong) if s in logged]
+        leaked += [("a registration page", s[:6]) for p in pages for s in (password, wrong) if s in p]
+    check(not leaked, "no token, code, state, nonce, client secret, invite or registered password in any page or the "
+          "log", repr(leaked[:5]))
 
 
 def walk(web, home):
@@ -489,16 +516,16 @@ def walk(web, home):
           str(status))
 
 
-def api_token(issuer):
-    """Alice's own ID token through dex's password grant (the bots' public client): the same
+def api_token(issuer, user=USER, password=PASSWORD):
+    """The player's own ID token through dex's password grant (the bots' public client): the same
     account the web logs in, so the walk can read the API's JSON beside the pages."""
-    data = urllib.parse.urlencode({"grant_type": "password", "username": USER, "password": PASSWORD,
+    data = urllib.parse.urlencode({"grant_type": "password", "username": user, "password": password,
                                    "client_id": "voidforge-cli", "scope": "openid"}).encode()
     try:
         with urllib.request.urlopen(urllib.request.Request(issuer + "/token", data=data), timeout=15) as r:
             return json.loads(r.read())["id_token"]
     except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
-        raise Failed("POST %s/token (alice's password grant) didn't give an ID token: %s" % (issuer, e))
+        raise Failed("POST %s/token (%s's password grant) didn't give an ID token: %s" % (issuer, user, e))
 
 
 def api_get(api, token, path):
@@ -581,10 +608,10 @@ def buildings_of(planet, kind):
     return [b for b in planet["buildings"] if b["type"] == kind]
 
 
-def forms_walk(web, home, api, issuer):
+def forms_walk(web, home, api, issuer, user=USER, password=PASSWORD):
     """Step 5c: the MVP loop through the web's forms (P4.4, §7's gate walk without a browser), each
     step checked against the API's JSON (T6): build, queue ships, assemble, colonize, transport."""
-    token = api_token(issuer)
+    token = api_token(issuer, user, password)
     me = api_get(api, token, "/players/me")
     check(str(me["homeworld_id"]) == home, "the password-grant token is the web's player (same homeworld)")
     here = "/planets/" + home
@@ -718,6 +745,79 @@ def unreachable(args, issuer, origin, env, secrets_seen):
     return web.pages
 
 
+def field_value(body, name):
+    """The value of the form input named `name`, unescaped, or None when it has none."""
+    tag = re.search(r'<input [^>]*name="%s"[^>]*>' % name, body)
+    value = tag and re.search(r'value="([^"]*)"', tag.group(0))
+    return html.unescape(value.group(1)) if value else None
+
+
+def register_walk(args, issuer, origin):
+    """Step R: phase6-ux §9's steps 2 to 7 against the run's serve and dex, in fresh browsers, with
+    a fresh username and email. Returns (the pages, the password, the wrong invite) for step 10."""
+    web, dex = Browser(), Browser()
+    suffix = os.urandom(4).hex()
+    username, email = "web" + suffix, "web-%s@voidforge.test" % suffix
+    password, wrong = "walk-pw-" + os.urandom(6).hex(), "wrong-invite-" + suffix
+    post = lambda form: web.request(WEB + "/register", data=urllib.parse.urlencode(form).encode(), method="POST")
+
+    # 2. The empty form, then the invite link's.
+    status, headers, body = web.request(WEB + "/register")
+    check(status == 200 and "<h1>Register</h1>" in body and field_value(body, "invite") == ""
+          and field_value(body, "password") is None and set_cookie_header(headers) is None,
+          "register: the empty form, and no session", "%s %s" % (status, body[:300]))
+    status, _, body = web.request(WEB + "/register?" + urllib.parse.urlencode({"invite": args.invite}))
+    check(status == 200 and field_value(body, "invite") == args.invite, "register: the invite link fills the invite")
+
+    # 3. A wrong invite.
+    form = {"invite": wrong, "username": username, "email": email, "password": password}
+    status, _, body = post(form)
+    check(status == 403 and "(<code>invalid_invite</code>)" in body and field_value(body, "invite") == ""
+          and field_value(body, "username") == username and field_value(body, "email") == email
+          and field_value(body, "password") is None and wrong not in body and password not in body,
+          "register: a wrong invite is 403, the invite emptied, the username and email kept, no password",
+          "%s %s" % (status, body[:400]))
+
+    # 4. The right one.
+    form["invite"] = args.invite
+    status, headers, body = post(form)
+    if status != 303:
+        raise Failed("POST /register with the right invite answered %s, not 303: %s" % (status, body[:400]))
+    check(headers.get("Location") == "/", "register: 201 from the API is a 303 to /", headers.get("Location"))
+    status, _, body = web.request(WEB + "/")
+    check("Your account is ready. Log in with your email address and password." in body and "Logged in" not in body,
+          "register: / says the account is ready", body[:300])
+
+    # 5. The same again: the username is taken (P6.3 reserves it before dex).
+    status, _, body = post(form)
+    check(status == 409 and "(<code>username_taken</code>)" in body and field_value(body, "invite") == args.invite
+          and field_value(body, "password") is None,
+          "register: the same again is 409 username_taken, the invite kept", "%s %s" % (status, body[:400]))
+
+    # 6. Log in with the new email and password, and play.
+    location, _ = start_login(web, origin)
+    shown, callback = dex_login(dex, location, origin, email, password)
+    check(shown, "register: dex shows its password form for the new login")
+    status, _, _ = web.request(callback)
+    check(status == 303, "register: the new login completes")
+    status, _, body = web.request(WEB + "/")
+    homeworld = re.search(r'Homeworld: <a href="/planets/(\d+)">Planet #\d+</a>', body)
+    check(status == 200 and "<h1>Your empire</h1>" in body and "Logged in as <strong>%s</strong>" % username in body
+          and "Welcome." in body and homeworld,
+          "register: the new player's Home: Your empire, Logged in as the username, the welcome note",
+          "%s %s" % (status, body[:400]))
+    if homeworld:
+        forms_walk(web, homeworld.group(1), args.api.rstrip("/"), issuer, email, password)
+
+    # 7. Logged in, /register sends the visitor home.
+    status, headers, _ = web.request(WEB + "/register")
+    _, _, body = web.request(WEB + "/")
+    check(status == 303 and headers.get("Location") == "/"
+          and "You're already logged in. To register another account, log out first." in body,
+          "register: logged in, /register is a 303 to / with the already-logged-in line", str(status))
+    return web.pages, password, wrong
+
+
 def web_argv(args):
     """The web app's command: the binary, or --web-cmd split as a shell would."""
     return shlex.split(args.web_cmd) if args.web_cmd else [args.web]
@@ -731,6 +831,7 @@ def main():
     parser.add_argument("--api", required=True)
     parser.add_argument("--issuer", required=True)
     parser.add_argument("--log", required=True)
+    parser.add_argument("--invite", help="the run's TEST-ONLY registration invite, for step R (P6.4)")
     args = parser.parse_args()
     try:
         run(args)
