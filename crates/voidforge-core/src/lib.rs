@@ -18,3 +18,5 @@ pub mod rules;
 pub mod solver;
 pub mod state;
 pub mod view;
+
+// R2 throwaway cancellation probe.
