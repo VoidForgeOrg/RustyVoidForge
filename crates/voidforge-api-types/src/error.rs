@@ -36,6 +36,14 @@ pub enum ErrorCode {
     DuplicateShipIds,
     /// A query or path parameter is malformed: a bad `near` or `radius`, a non-integer ID.
     InvalidQuery,
+    /// `POST /register`: the username isn't 3 to 20 ASCII letters, digits, `-` or `_` starting
+    /// with a letter, or it is reserved (`you`, `unowned`).
+    InvalidUsername,
+    /// `POST /register`: the email isn't an address the API accepts.
+    InvalidEmail,
+    /// `POST /register`: the password has fewer than 8 characters, more than 72 bytes, or a
+    /// control character.
+    InvalidPassword,
 
     // --- 401: no player.
     /// No `Authorization` header.
@@ -43,6 +51,10 @@ pub enum ErrorCode {
     /// The token failed verification: expired, a foreign issuer or audience, or a bad
     /// signature. One code for all, so the API never says which check failed.
     InvalidToken,
+
+    // --- 403.
+    /// `POST /register`: the invite doesn't match.
+    InvalidInvite,
 
     // --- 404.
     /// No such route. (`GET /planets/{id}` for an unknown planet answers 404 with
@@ -116,6 +128,12 @@ pub enum ErrorCode {
     /// a protocol error.
     IdempotencyKeyConflict,
 
+    // --- 409.
+    /// `POST /register`: another account has this username, case ignored.
+    UsernameTaken,
+    /// `POST /register`: dex already has a login with this email.
+    EmailTaken,
+
     // --- 429.
     /// Too many requests; `Retry-After` says when to try again (P3.8).
     RateLimited,
@@ -127,20 +145,27 @@ pub enum ErrorCode {
     // --- 503.
     /// The engine's inbox is full; `Retry-After` says when to try again.
     Busy,
-    /// The engine is stopped or recovering.
+    /// The engine is stopped or recovering, or (on `POST /register`) dex can't be reached.
     Unavailable,
+    /// `POST /register`: this server has no invite configured, so registration is closed. No
+    /// `Retry-After`: it stays closed until the operator configures one.
+    RegistrationClosed,
 }
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 51] = [
         Self::MalformedBody,
         Self::MissingIdempotencyKey,
         Self::InvalidIdempotencyKey,
         Self::DuplicateShipIds,
         Self::InvalidQuery,
+        Self::InvalidUsername,
+        Self::InvalidEmail,
+        Self::InvalidPassword,
         Self::MissingToken,
         Self::InvalidToken,
+        Self::InvalidInvite,
         Self::NotFound,
         Self::AlreadyJoined,
         Self::NoFreeHomeworld,
@@ -174,10 +199,13 @@ impl ErrorCode {
         Self::CargoAboard,
         Self::PlanetNotOwned,
         Self::IdempotencyKeyConflict,
+        Self::UsernameTaken,
+        Self::EmailTaken,
         Self::RateLimited,
         Self::Internal,
         Self::Busy,
         Self::Unavailable,
+        Self::RegistrationClosed,
     ];
 
     /// The code's wire name, as serde writes it (`"no_free_slot"`): for showing the code beside a
@@ -190,6 +218,13 @@ impl ErrorCode {
             Self::InvalidIdempotencyKey => "invalid_idempotency_key",
             Self::DuplicateShipIds => "duplicate_ship_ids",
             Self::InvalidQuery => "invalid_query",
+            Self::InvalidUsername => "invalid_username",
+            Self::InvalidEmail => "invalid_email",
+            Self::InvalidPassword => "invalid_password",
+            Self::InvalidInvite => "invalid_invite",
+            Self::UsernameTaken => "username_taken",
+            Self::EmailTaken => "email_taken",
+            Self::RegistrationClosed => "registration_closed",
             Self::MissingToken => "missing_token",
             Self::InvalidToken => "invalid_token",
             Self::NotFound => "not_found",
@@ -247,12 +282,17 @@ impl ErrorCode {
             | Self::MissingIdempotencyKey
             | Self::InvalidIdempotencyKey
             | Self::DuplicateShipIds
-            | Self::InvalidQuery => 400,
+            | Self::InvalidQuery
+            | Self::InvalidUsername
+            | Self::InvalidEmail
+            | Self::InvalidPassword => 400,
             Self::MissingToken | Self::InvalidToken => 401,
+            Self::InvalidInvite => 403,
             Self::NotFound => 404,
+            Self::UsernameTaken | Self::EmailTaken => 409,
             Self::RateLimited => 429,
             Self::Internal => 500,
-            Self::Busy | Self::Unavailable => 503,
+            Self::Busy | Self::Unavailable | Self::RegistrationClosed => 503,
             Self::AlreadyJoined
             | Self::NoFreeHomeworld
             | Self::NotJoined

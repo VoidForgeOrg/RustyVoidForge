@@ -35,7 +35,8 @@
 set -euo pipefail
 
 seed=20261020
-players=2
+# Alice, bob and the player register-check.py registers (P6.3).
+players=3
 rules=rules/v0-fast.toml
 # E2E_ISSUER points at another dex with the CI config, for example a throwaway one on another
 # port, so a run needn't touch the stack's own dex. Since P6.1 a dex needs its Postgres beside it,
@@ -61,6 +62,8 @@ done
 # The images' compose project for this run: never the owner's `voidforge` (D-065).
 images_compose=(docker compose -f deploy/compose.images.yaml -p "voidforge-images-e2e-$$")
 web_secret=voidforge-web-local-test-secret  # TEST-ONLY, from deploy/dex/config*.yaml
+# TEST-ONLY invite for POST /register (P6.3, D-073): at least 32 bytes, so serve accepts it.
+export VOIDFORGE_REGISTER_INVITE=test-only-invite-not-a-secret-0123456789ab
 drop_hint() { say "  docker compose -f deploy/compose.yaml exec -T postgres psql -U voidforge -d postgres -c 'DROP DATABASE \"$1\"'"; }
 
 case "$db" in
@@ -275,6 +278,14 @@ if [ "$bots_code" = 0 ]; then
         --log "$log_dir/web.log" 2>&1 | tee "$log_dir/web-login.log"
     web_code=${PIPESTATUS[0]}
 fi
+register_code=0
+if [ "$bots_code" = 0 ] && [ "$web_code" = 0 ]; then
+    # Registration (P6.3, D-073), last, so the bots' board and the web walk see only alice and bob.
+    python3 .github/scripts/register-check.py --api "http://$addr" --issuer "$issuer" \
+        --invite "$VOIDFORGE_REGISTER_INVITE" --password-out "$log_dir/register-password" \
+        2>&1 | tee "$log_dir/register-check.log"
+    register_code=${PIPESTATUS[0]}
+fi
 set -e
 
 # 6. One SIGTERM: serve drains and stops with its final snapshot, exit 0 (D-050). A serve that
@@ -339,6 +350,18 @@ fi
 if [ "$bots_code" != 0 ]; then
     say "FAILED: the bots exited $bots_code; serve exited $serve_code after $stopped_by; serve's log is $log_dir/serve.log"
     exit 1
+fi
+if [ "$register_code" != 0 ]; then
+    say "FAILED: the registration check exited $register_code; its log is $log_dir/register-check.log"
+    exit 1
+fi
+# Neither the invite nor the registered password reached serve's log, at any level it wrote.
+if [ -s "$log_dir/register-password" ]; then
+    if grep -qF -e "$VOIDFORGE_REGISTER_INVITE" -e "$(cat "$log_dir/register-password")" "$log_dir/serve.log"; then
+        say "FAILED: the invite or the registered password is in serve's log, $log_dir/serve.log"
+        exit 1
+    fi
+    say "ok: neither the invite nor the registered password is in serve's log"
 fi
 if [ "$serve_code" != 0 ]; then
     say "FAILED: the scenario passed, but serve exited $serve_code after $stopped_by; its log:"

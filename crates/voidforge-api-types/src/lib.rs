@@ -9,6 +9,7 @@
 pub mod command;
 pub mod error;
 pub mod event;
+pub mod register;
 pub mod rules;
 pub mod view;
 pub mod wire;
@@ -25,6 +26,7 @@ use utoipa::{Modify, OpenApi};
 mod paths {
     use crate::command::{CommandAccepted, CommandRequest};
     use crate::error::ErrorBody;
+    use crate::register::{RegisterAccepted, RegisterRequest};
     use crate::rules::RulesView;
     use crate::view::{FleetsView, Leaderboard, PlanetView, PlanetsNearView, PlayerView};
 
@@ -175,6 +177,30 @@ mod paths {
     )]
     pub fn get_rules() {}
 
+    /// Create a login for an invited person (P6.3, D-073). Public: no token, and no per-player
+    /// limit; a global cap bounds it instead. The checks run in this order, and the first refusal
+    /// answers: the body; whether registration is open; the invite (constant time, before any
+    /// other work); the username, email and password; the cap; the username's uniqueness; dex.
+    /// Then log in through dex with the email address and password; the first call joins as
+    /// usual (D-047).
+    #[utoipa::path(
+        post,
+        path = "/register",
+        request_body = RegisterRequest,
+        responses(
+            (status = 201, description = "The login was created", body = RegisterAccepted),
+            (status = 400, description = "malformed_body, invalid_username, invalid_email, invalid_password", body = ErrorBody),
+            (status = 403, description = "invalid_invite", body = ErrorBody),
+            (status = 409, description = "username_taken (case ignored) or email_taken (dex has a login with this email)", body = ErrorBody),
+            (status = 429, description = "rate_limited: over the global registration cap, with Retry-After", body = ErrorBody,
+                headers(("Retry-After" = u64, description = "Whole seconds until the cap admits one registration"))),
+            (status = 500, description = "internal: something failed, possibly after dex created the login, so logging in may work", body = ErrorBody),
+            (status = 503, description = "unavailable (dex can't be reached, with Retry-After), or registration_closed (no invite is configured; no Retry-After)", body = ErrorBody,
+                headers(("Retry-After" = u64, description = "Whole seconds before a retry is worth trying; only with unavailable"))),
+        )
+    )]
+    pub fn post_register() {}
+
     /// This document: the API's contract. Public: it needs no token, so reading it never joins
     /// anyone (D-049), and it's never rate limited (D-054).
     #[utoipa::path(
@@ -246,6 +272,7 @@ impl Modify for Closed {
         paths::get_fleets,
         paths::get_leaderboard,
         paths::get_rules,
+        paths::post_register,
         paths::get_openapi,
     ),
     components(schemas(error::ErrorCode, event::Event)),

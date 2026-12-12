@@ -112,9 +112,14 @@ pub enum CreateLoginError {
     /// The email already has a login: a dex user, or one of dex's static users.
     #[error("the email already has a login")]
     Taken,
-    /// dex didn't answer: refused, unreachable, or too slow.
+    /// dex couldn't be reached, or dropped the connection (gRPC `Unavailable`): the login was
+    /// almost certainly not created.
     #[error("dex is unavailable")]
     Unavailable,
+    /// dex didn't answer in time (`DeadlineExceeded`, or tonic's `Cancelled` "Timeout expired"):
+    /// the login **may** have been created (P6.3, D-073).
+    #[error("dex did not answer in time")]
+    NoAnswer,
     /// The password has more than 72 bytes.
     #[error("the password has more than {MAX_PASSWORD_BYTES} bytes")]
     TooLong,
@@ -185,8 +190,23 @@ impl DexClient {
         username: &str,
         password: &Password,
     ) -> Result<Created, CreateLoginError> {
+        self.create_login_as(Uuid::now_v7(), email, username, password)
+            .await
+    }
+
+    /// [`DexClient::create_login`] with the dex user ID chosen by the caller, so the subject is
+    /// known before dex is asked (P6.3 writes its username row first, D-073).
+    ///
+    /// # Errors
+    /// As [`DexClient::create_login`].
+    pub async fn create_login_as(
+        &self,
+        user_id: Uuid,
+        email: &str,
+        username: &str,
+        password: &Password,
+    ) -> Result<Created, CreateLoginError> {
         let hash = self.hash(password).await?;
-        let user_id = Uuid::now_v7();
         let request = api::CreatePasswordReq {
             password: Some(api::Password {
                 email: email.to_owned(),
@@ -202,7 +222,8 @@ impl DexClient {
         match reply {
             Ok(reply) if reply.get_ref().already_exists => Err(CreateLoginError::Taken),
             Ok(_) => {
-                tracing::info!(%user_id, "dex created a login");
+                // No user ID: it is the subject's content (D-047, R1-1 on P6.3).
+                tracing::info!("dex created a login");
                 Ok(Created {
                     user_id,
                     subject: subject_for(&user_id.to_string(), LOCAL_CONNECTOR),
@@ -210,6 +231,50 @@ impl DexClient {
             }
             Err(status) => Err(refused(&status)),
         }
+    }
+
+    /// The email of dex's password user `user_id`, or `None` if dex has no such user. dex's API
+    /// has no lookup by ID, so this lists every password user (without hashes): fine at the
+    /// pre-alpha's scale, and P6.3 calls it only to resolve a pending username (D-073).
+    ///
+    /// # Errors
+    /// [`CreateLoginError::Unavailable`] or [`CreateLoginError::NoAnswer`] when dex can't answer;
+    /// [`CreateLoginError::Other`] for anything else.
+    pub async fn email_of(&self, user_id: Uuid) -> Result<Option<String>, CreateLoginError> {
+        let wanted = user_id.to_string();
+        let reply = self
+            .grpc
+            .clone()
+            .list_passwords(api::ListPasswordReq {})
+            .await
+            .map_err(|status| refused(&status))?;
+        Ok(reply
+            .into_inner()
+            .passwords
+            .into_iter()
+            .find(|p| p.user_id == wanted)
+            .map(|p| p.email))
+    }
+
+    /// Whether `password` is the password of dex's user with `email` (dex runs bcrypt itself).
+    /// False when it isn't, or when dex has no such user.
+    ///
+    /// # Errors
+    /// As [`DexClient::email_of`].
+    pub async fn verify(&self, email: &str, password: &Password) -> Result<bool, CreateLoginError> {
+        // The request takes a copy that tonic encodes and drops, unwiped, like the hash in
+        // `create_login_as`. Its generated `Debug` would print it, so it is never formatted.
+        let request = api::VerifyPasswordReq {
+            email: email.to_owned(),
+            password: password.0.as_str().to_owned(),
+        };
+        let reply = self
+            .grpc
+            .clone()
+            .verify_password(request)
+            .await
+            .map_err(|status| refused(&status))?;
+        Ok(reply.get_ref().verified)
     }
 
     async fn hash(&self, password: &Password) -> Result<Zeroizing<String>, CreateLoginError> {
@@ -261,9 +326,10 @@ fn refused(status: &Status) -> CreateLoginError {
 fn classify(status: &Status) -> CreateLoginError {
     match status.code() {
         Code::Unknown if status.message().contains(STATIC_USER_MESSAGE) => CreateLoginError::Taken,
-        Code::Unavailable | Code::DeadlineExceeded => CreateLoginError::Unavailable,
+        Code::Unavailable => CreateLoginError::Unavailable,
+        Code::DeadlineExceeded => CreateLoginError::NoAnswer,
         Code::Cancelled if status.message().contains("Timeout expired") => {
-            CreateLoginError::Unavailable
+            CreateLoginError::NoAnswer
         }
         code => CreateLoginError::Other(code.description()),
     }
@@ -359,11 +425,15 @@ mod tests {
         );
         assert_eq!(
             classify(&Status::deadline_exceeded("late")),
-            CreateLoginError::Unavailable
+            CreateLoginError::NoAnswer
         );
         assert_eq!(
             classify(&Status::cancelled("Timeout expired")),
-            CreateLoginError::Unavailable
+            CreateLoginError::NoAnswer
+        );
+        assert_eq!(
+            classify(&Status::cancelled("something else")),
+            CreateLoginError::Other("The operation was cancelled")
         );
         assert_eq!(
             classify(&Status::unknown("something else")),

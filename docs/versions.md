@@ -128,3 +128,5 @@ The first external crates arrived with P0.6. `deny.toml` allowlists every crate 
 | prost | =0.14.4 (std, derive; default features off) | server, the generated messages; already in the tree through opentelemetry-proto, so no new crate | P6.2 | D-072 |
 | bcrypt | =0.19.3 (std, zeroize; default features off) | server, the dex login's password hash at cost 12; brings blowfish, cipher, inout and subtle | P6.2 | D-072 |
 | zeroize | =1.9.1 (alloc; default features off) | server, the password wiped on drop; already in the tree through aws-lc-rs, jsonwebtoken and bcrypt, so no new crate | P6.2 | D-072 |
+| sha2 | =0.11.1 (default features off) | server, the invite compare: both sides hashed to 32 bytes before a constant-time compare, so the secret's length doesn't show; already in the tree through sqlx-postgres, so no new crate | P6.3 | D-073 |
+| subtle | =2.6.1 (default features off) | server, the invite's constant-time compare (`ConstantTimeEq`); already in the tree through bcrypt, so no new crate | P6.3 | D-073 |

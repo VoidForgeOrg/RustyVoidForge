@@ -62,6 +62,7 @@ use voidforge_store::accounts::PgAccounts;
 use voidforge_store::log::{LogStore, PgLog};
 use voidforge_store::replay::ReplayError;
 use voidforge_store::snapshot::{ENGINE_BUILD, EngineBuild, SnapshotError};
+use voidforge_store::usernames::PgUsernames;
 use voidforge_store::{LockError, OpenError, UniverseLock};
 
 use crate::accounts::Players;
@@ -98,6 +99,13 @@ pub const LOCK_WATCH_SECS: f64 = 2.0;
 /// How long a watch may take to come back before the lock counts as lost: a silent network never
 /// fails the sleep, so the bound does (D-065).
 pub const LOCK_WATCH_BOUND: Duration = Duration::from_secs(5);
+
+/// `POST /register`'s settings, checked before anything starts.
+struct Registration {
+    invite: Option<crate::register::Invite>,
+    per_minute: u32,
+    burst: u32,
+}
 
 /// What `serve` takes. The database URL is required and has no default, and it is deliberately
 /// not `DATABASE_URL`: a stray one, set for sqlx's tooling, could point here at the owner's
@@ -164,6 +172,27 @@ pub struct ServeArgs {
     /// dex's gRPC API, where registration creates logins (P6.2, D-072): plaintext, so loopback.
     #[arg(long, env = "VOIDFORGE_DEX_GRPC", default_value = crate::dex::DEFAULT_DEX_GRPC)]
     pub dex_grpc: String,
+    /// The invite secret for `POST /register` (P6.3, D-073): at least 32 bytes of printable ASCII
+    /// without spaces; a shorter one refuses to start. Unset, registration is closed. Never
+    /// printed.
+    #[arg(long, env = "VOIDFORGE_REGISTER_INVITE", hide_env_values = true)]
+    pub register_invite: Option<String>,
+    /// Registrations a minute, steady, for the whole server (1 to 60; D-073).
+    #[arg(
+        long,
+        env = "VOIDFORGE_REGISTER_PER_MINUTE",
+        default_value_t = crate::register::DEFAULT_PER_MINUTE,
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::register::MAX_PER_MINUTE))
+    )]
+    pub register_per_minute: u32,
+    /// Registrations back to back (1 to 20).
+    #[arg(
+        long,
+        env = "VOIDFORGE_REGISTER_BURST",
+        default_value_t = crate::register::DEFAULT_BURST,
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::register::MAX_BURST))
+    )]
+    pub register_burst: u32,
     /// The token checks (D-046).
     #[command(flatten)]
     pub auth: AuthArgs,
@@ -391,6 +420,21 @@ async fn serve(args: &ServeArgs) -> ServeExit {
     if let Err(e) = crate::dex::check_address(&args.dex_grpc) {
         return fail(ServeExit::Usage, &e.to_string());
     }
+    // A weak invite refuses to start (the lead's ruling, D-073); unset is a valid "closed".
+    let invite = match args
+        .register_invite
+        .as_deref()
+        .map(crate::register::Invite::new)
+        .transpose()
+    {
+        Ok(invite) => invite,
+        Err(e) => return fail(ServeExit::Usage, &e.to_string()),
+    };
+    let registration = Registration {
+        invite,
+        per_minute: args.register_per_minute,
+        burst: args.register_burst,
+    };
     let rules_path = args.rules.display();
     let rules = match std::fs::read_to_string(&args.rules)
         .map_err(|e| e.to_string())
@@ -465,6 +509,7 @@ async fn serve(args: &ServeArgs) -> ServeExit {
         Duration::from_secs(args.leaderboard_secs),
         args.limits(),
         args.dex_grpc.clone(),
+        registration,
     ));
     let Started {
         task,
@@ -622,6 +667,7 @@ async fn start(
     leaderboard_every: Duration,
     limits: Limits,
     dex_grpc: String,
+    registration: Registration,
 ) -> Result<Started, ServeExit> {
     let build =
         EngineBuild::new(ENGINE_BUILD).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
@@ -653,9 +699,28 @@ async fn start(
         "dex's keys load in the background; until they do, token checks answer 503"
     );
     // The dex client (P6.2, D-072) for P6.3's registration: built here, on the server runtime,
-    // without connecting; no route uses it yet.
+    // without connecting.
     let dex = crate::dex::DexClient::new(&dex_grpc)
         .map_err(|e| fail(ServeExit::Usage, &e.to_string()))?;
+    if registration.invite.is_none() {
+        tracing::info!("registration is closed: no invite configured");
+    }
+    tracing::info!(
+        per_minute = registration.per_minute,
+        burst = registration.burst,
+        "the global registration cap"
+    );
+    let registrar = Arc::new(crate::register::for_serve(
+        registration.invite,
+        crate::register::Cap::new(
+            registration.per_minute,
+            registration.burst,
+            Arc::new(Instant::now),
+        ),
+        auth.issuer.clone(),
+        PgUsernames::lazy_url(&url).expect("the URL is a Postgres URL"),
+        dex,
+    ));
     let watch = host.clone();
     let seq = host.read().seq;
     let now_unix_ms: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| SystemClock.now_unix_ms());
@@ -689,7 +754,7 @@ async fn start(
         leaderboard: board,
         limiter: Arc::new(Limiter::new(limits, Arc::new(Instant::now))),
         rules: rules_body,
-        dex,
+        registrar,
     };
     tracing::info!(
         read_rate = limits.read.per_sec,

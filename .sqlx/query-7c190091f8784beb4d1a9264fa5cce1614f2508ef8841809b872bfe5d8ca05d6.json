@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM usernames\n               WHERE issuer = $1 AND subject = $2 AND dex_user_id = $3::text::uuid\n                 AND confirmed_at IS NULL\n                 AND reserved_at <= now() - make_interval(secs => $4::bigint / 1000.0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c190091f8784beb4d1a9264fa5cce1614f2508ef8841809b872bfe5d8ca05d6"
+}

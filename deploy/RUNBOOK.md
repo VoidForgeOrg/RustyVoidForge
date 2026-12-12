@@ -76,3 +76,7 @@ It runs steps 1 to 5 against two scratch stacks of its own (projects `voidforge-
 - A truncated backup, a tampered record and a restored copy that lost a snapshot must all fail, and serve must refuse a copy without its epoch.
 
 It needs a dex with the password grant (`E2E_ISSUER`; locally a second stack of your own with the CI config, [README](README.md#a-second-stack-of-your-own), since dex now needs a Postgres beside it, D-071). It takes about 8 minutes, and CI runs it on every pull request.
+
+## Registration's invite
+
+`POST /register` is open only while serve has an invite secret (`--register-invite` or `VOIDFORGE_REGISTER_INVITE`; unset, registration is closed). Generate it, for example with `openssl rand -base64 32`. serve checks only its length (32 to 1,024 bytes) and charset (printable ASCII, no spaces), not its entropy, so `a` repeated 32 times would start. Wrong invites don't count toward the registration cap, so the secret's randomness is the only bound on guessing it ([D-073](../docs/decision-log.md#d-073-post-register-the-invite-the-cap-the-username-table-and-the-half-done-states)).

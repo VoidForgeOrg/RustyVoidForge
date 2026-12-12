@@ -69,8 +69,14 @@ pub struct AppState {
     /// `GET /rules`'s answer (P4.1r): the loaded rules' view as JSON, built once by
     /// [`crate::rules_view::body`].
     pub rules: axum::body::Bytes,
-    /// dex's gRPC API (P6.2): creates logins for P6.3's registration. No route uses it yet.
-    pub dex: crate::dex::DexClient,
+    /// `POST /register` (P6.3): the invite, the cap, the username rows and dex.
+    pub registrar: Arc<crate::register::Registrar>,
+}
+
+impl FromRef<AppState> for Arc<crate::register::Registrar> {
+    fn from_ref(s: &AppState) -> Self {
+        s.registrar.clone()
+    }
 }
 
 impl FromRef<AppState> for Arc<TokenVerifier> {
@@ -97,7 +103,7 @@ pub struct Route {
     pub method: Method,
     /// The path, with `{param}` segments.
     pub path: &'static str,
-    /// Whether it needs a token (only `/openapi.json` and `/rules` don't).
+    /// Whether it needs a token (only `/openapi.json`, `/rules` and `/register` don't).
     pub authenticated: bool,
     handler: MethodRouter<AppState>,
 }
@@ -119,6 +125,12 @@ pub fn routes() -> Vec<Route> {
         route(Method::GET, "/players/me/fleets", true, get(fleets)),
         route(Method::GET, "/leaderboard", true, get(leaderboard)),
         route(Method::GET, "/rules", false, get(rules)),
+        route(
+            Method::POST,
+            "/register",
+            false,
+            crate::register::method_router(),
+        ),
         route(Method::GET, "/openapi.json", false, get(openapi)),
     ]
 }

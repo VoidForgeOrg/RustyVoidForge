@@ -43,8 +43,8 @@ def main():
     noted = [v for v in strings if "§" in v or "(Only" in v]
     if noted:
         sys.exit("a document note is in the copy, which would ship: %r" % noted[0][:100])
-    if len(codes) != 44 or len(without_number) != 5:
-        sys.exit("expected 44 codes and 5 forms without a number, found %d and %d"
+    if len(codes) != 51 or len(without_number) != 5:
+        sys.exit("expected 51 codes and 5 forms without a number, found %d and %d"
                  % (len(codes), len(without_number)))
     doc = {"source": "phase4-ux.md §6.1 and §6.2 (dev-design), extracted mechanically for P4.2's table test",
            "codes": codes, "without_number": without_number, "web": web}

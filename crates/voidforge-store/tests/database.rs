@@ -215,15 +215,19 @@ async fn migrations_apply_cleanly_to_an_empty_database(pool: PgPool) {
             "accounts",
             "log_records",
             "snapshots",
-            "universe"
+            "universe",
+            "usernames"
         ])
     );
     let applied = applied(&pool).await;
     let versions: Vec<(i64, bool)> = applied.iter().map(|(v, ok, _, _)| (*v, *ok)).collect();
-    assert_eq!(versions, vec![(1, true), (2, true), (3, true), (4, true)]);
+    assert_eq!(
+        versions,
+        vec![(1, true), (2, true), (3, true), (4, true), (5, true)]
+    );
     assert_eq!(
         MIGRATOR.iter().count(),
-        4,
+        5,
         "every embedded migration was applied"
     );
 }
@@ -914,4 +918,174 @@ async fn accounts_refuse_non_v7_ids_and_empty_names(pool: PgPool) {
             Some("accounts_subject_check".to_owned())
         )
     );
+}
+
+// --- Usernames (P6.3, D-073) ---
+
+mod usernames {
+    use sqlx::PgPool;
+    use voidforge_store::MIGRATOR;
+    use voidforge_store::usernames::{Login, PgUsernames, Reserve, UsernameStore};
+
+    fn login(n: u8) -> Login {
+        Login {
+            issuer: "http://127.0.0.1:5556/dex".to_owned(),
+            subject: format!("subject-{n}"),
+            dex_user_id: format!("0190c3a5-0000-7000-8000-0000000000{n:02x}"),
+        }
+    }
+
+    async fn insert(pool: &PgPool, sql_username: &str, uuid: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO usernames (issuer, subject, dex_user_id, username) VALUES ('i', $1, $2::uuid, $3)",
+        )
+        .bind(format!("s-{sql_username}-{uuid}"))
+        .bind(uuid)
+        .bind(sql_username)
+        .execute(pool)
+        .await
+        .map(drop)
+    }
+
+    fn refused_by(r: Result<(), sqlx::Error>, sqlstate: &str, constraint: &str) {
+        let e = r.expect_err("the database must refuse");
+        let db = e.as_database_error().expect("a database error");
+        assert_eq!(db.code().as_deref(), Some(sqlstate), "{e}");
+        assert_eq!(db.constraint(), Some(constraint), "{e}");
+    }
+
+    /// Each rule the table holds itself, probed by effect (SQLSTATE and constraint name).
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "needs Postgres: just db-test"]
+    async fn the_table_refuses_what_the_rules_refuse(pool: PgPool) {
+        let v7 = "0190c3a5-0000-7000-8000-000000000001";
+        insert(&pool, "Alice", v7).await.unwrap();
+        refused_by(
+            insert(&pool, "aLICE", "0190c3a5-0000-7000-8000-000000000002").await,
+            "23505",
+            "usernames_lower_username_unique",
+        );
+        refused_by(
+            insert(&pool, "Bob", v7).await,
+            "23505",
+            "usernames_dex_user_id_unique",
+        );
+        for bad in [
+            "ab",
+            "1abc",
+            "a b c",
+            "abcdefghijklmnopqrstu",
+            "You",
+            "UNOWNED",
+            "alicé",
+        ] {
+            refused_by(
+                insert(&pool, bad, "0190c3a5-0000-7000-8000-000000000003").await,
+                "23514",
+                "usernames_username_check",
+            );
+        }
+        refused_by(
+            insert(&pool, "Carol", "0190c3a5-0000-4000-8000-000000000004").await,
+            "23514",
+            "usernames_dex_user_id_check",
+        );
+        let empty = sqlx::query(
+            "INSERT INTO usernames (issuer, subject, dex_user_id, username) VALUES ('', 's', '0190c3a5-0000-7000-8000-000000000005', 'Dave')",
+        )
+        .execute(&pool)
+        .await
+        .map(drop);
+        refused_by(empty, "23514", "usernames_issuer_check");
+        let dup_key = sqlx::query(
+            "INSERT INTO usernames (issuer, subject, dex_user_id, username) VALUES ('i', $1, '0190c3a5-0000-7000-8000-000000000006', 'Erin')",
+        )
+        .bind(format!("s-Alice-{v7}"))
+        .execute(&pool)
+        .await
+        .map(drop);
+        refused_by(dup_key, "23505", "usernames_pkey");
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "needs Postgres: just db-test"]
+    async fn reserve_holds_a_name_case_ignored_until_confirmed_or_released(pool: PgPool) {
+        let store = PgUsernames::new(pool.clone());
+        let (a, b) = (login(1), login(2));
+        assert_eq!(store.reserve(&a, "Alice").await.unwrap(), Reserve::Reserved);
+        let Reserve::Held(h) = store.reserve(&b, "ALICE").await.unwrap() else {
+            panic!("held");
+        };
+        assert_eq!(
+            (h.login.clone(), h.username.as_str(), h.confirmed),
+            (a.clone(), "Alice", false)
+        );
+        assert!(h.age_ms < 5_000, "{}", h.age_ms);
+        // Release honours the minimum age, and only the row's own login.
+        assert!(!store.release(&a, 3_600_000).await.unwrap(), "too young");
+        assert!(!store.release(&b, 0).await.unwrap(), "not b's row");
+        assert!(store.release(&a, 0).await.unwrap());
+        assert_eq!(store.reserve(&b, "alice").await.unwrap(), Reserve::Reserved);
+        // Confirmed rows are never released. Confirm is idempotent for the row's own login and
+        // keeps the first confirmation's time (QA's F1); a login without a row gets false.
+        assert!(store.confirm(&b).await.unwrap());
+        let first: String = sqlx::query_scalar("SELECT confirmed_at::text FROM usernames")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(store.confirm(&b).await.unwrap());
+        let second: String = sqlx::query_scalar("SELECT confirmed_at::text FROM usernames")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(first, second, "the first confirmation's time is kept");
+        assert!(!store.confirm(&a).await.unwrap(), "a has no row");
+        assert!(!store.release(&b, 0).await.unwrap());
+        let Reserve::Held(h) = store.reserve(&a, "Alice").await.unwrap() else {
+            panic!("held");
+        };
+        assert!(h.confirmed);
+        assert_eq!(h.username, "alice", "stored as typed");
+        // The database's clock ages a row.
+        sqlx::query(
+            "UPDATE usernames SET confirmed_at = NULL, reserved_at = now() - interval '61 seconds'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let Reserve::Held(h) = store.reserve(&a, "Alice").await.unwrap() else {
+            panic!("held");
+        };
+        assert!((61_000..70_000).contains(&h.age_ms), "{}", h.age_ms);
+        assert!(!store.release(&b, 62_000).await.unwrap());
+        assert!(store.release(&b, 60_000).await.unwrap());
+    }
+
+    /// Many registrations of one name at once: exactly one row, every other call sees it held.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "needs Postgres: just db-test"]
+    async fn concurrent_reservations_of_one_name_leave_one_row(pool: PgPool) {
+        let store = PgUsernames::new(pool.clone());
+        let mut tasks = Vec::new();
+        for n in 1..=16u8 {
+            let store = store.clone();
+            let name = if n % 2 == 0 { "Racer" } else { "rACER" };
+            tasks.push(tokio::spawn(async move {
+                store.reserve(&login(n), name).await.unwrap()
+            }));
+        }
+        let mut reserved = 0;
+        for t in tasks {
+            if t.await.unwrap() == Reserve::Reserved {
+                reserved += 1;
+            }
+        }
+        assert_eq!(reserved, 1);
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM usernames")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
 }

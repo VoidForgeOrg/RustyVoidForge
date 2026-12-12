@@ -177,6 +177,7 @@ images jobs="2":
 images-up:
     .github/scripts/scratch-db.sh "${VOIDFORGE_DATABASE_URL:?name a seeded scratch database}" voidforge_dev 'voidforge_e2e_*' > /dev/null
     VOIDFORGE_WEB_CLIENT_SECRET=voidforge-web-local-test-secret \
+    VOIDFORGE_REGISTER_INVITE="${VOIDFORGE_REGISTER_INVITE-test-only-invite-not-a-secret-0123456789ab}" \
     OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT-http://localhost:4318}" \
         docker compose -f deploy/compose.images.yaml -p voidforge-images up --no-build --detach --wait --wait-timeout 360
 
