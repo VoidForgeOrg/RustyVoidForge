@@ -77,6 +77,16 @@ Pinned in [`dockerfiles/Dockerfile`](../dockerfiles/Dockerfile) by tag and multi
 
 None.
 
+## Code generation, outside the workspace
+
+Run by hand, never in a build or CI: their crates don't enter `Cargo.lock` or `deny.toml` ([D-072](decision-log.md#d-072-the-dex-client-in-the-server)).
+
+| Item | Version | Where |
+| --- | --- | --- |
+| dex's `api/v2/api.proto` | dex v2.46.0, sha256 `24b7ae0368b57ba082b13c6b40521bbed9bae058bbe150c1b0163b0018c90b67` | `crates/voidforge-server/proto/dex/` (its README: source and licence) |
+| tonic-prost-build | 0.14.10 | `.github/scripts/gen-dex-proto.sh` |
+| protox | 0.10.0 (a Rust protobuf compiler, so no `protoc`) | `.github/scripts/gen-dex-proto.sh` |
+
 ## Crate dependencies
 
 The first external crates arrived with P0.6. `deny.toml` allowlists every crate in the tree ([D-008](decision-log.md#d-008-cargo-deny-policy-and-dependency-allowlist), [D-017](decision-log.md#d-017-telemetry-dependencies-licenses-and-duplicates)). Each remaining Tech stack crate (anyhow, tower-http, scraper) gets its exact version here, with a decision-log entry, in the package that first adds it. Two were dropped for code of our own: tower_governor for a rate limiter ([D-054](decision-log.md#d-054-rate-limits-per-principal-gcra-read-and-write-budgets)), and openidconnect for the web login's OIDC client ([D-057](decision-log.md#d-057-web-login-our-own-code-flow-with-pkce-and-the-session)).
@@ -112,4 +122,9 @@ The first external crates arrived with P0.6. `deny.toml` allowlists every crate 
 | tower-sessions | =0.15.0 (axum-core; default features off: our own bounded store replaces its memory-store) | web, the session and its cookie; brings tower-cookies, cookie and the time crates | P4.1 | D-057 |
 | async-trait | =0.1.92 | web, the bounded session store implements tower-sessions' `SessionStore`; already in the tree, so no new crate | P4.1 | D-057 |
 | maud | =0.27.0 (axum; default features off) | web, the pages | P4.1 | D-057 |
-| base64 | =0.23.1 (std; default features off) | web, state, nonce, the verifier and the challenge; already in the tree under reqwest, so no new version | P4.1 | D-057 |
+| base64 | =0.23.1 (std; default features off) | web, state, nonce, the verifier and the challenge; already in the tree under reqwest, so no new version. The server's dex client from P6.2: the subject it computes (D-072) | P4.1 | D-057, D-072 |
+| tonic | =0.14.10 (channel, codegen; default features off: no server, no TLS) | server, the dex gRPC client (the committed generated code); brings h2, fnv, hyper-timeout, tokio-util and pin-project, and moves hyper from 1.12.0 to 1.13.1 (tonic needs at least 1.13) | P6.2 | D-072 |
+| tonic-prost | =0.14.10 (default features off) | server, the generated client's codec | P6.2 | D-072 |
+| prost | =0.14.4 (std, derive; default features off) | server, the generated messages; already in the tree through opentelemetry-proto, so no new crate | P6.2 | D-072 |
+| bcrypt | =0.19.3 (std, zeroize; default features off) | server, the dex login's password hash at cost 12; brings blowfish, cipher, inout and subtle | P6.2 | D-072 |
+| zeroize | =1.9.1 (alloc; default features off) | server, the password wiped on drop; already in the tree through aws-lc-rs, jsonwebtoken and bcrypt, so no new crate | P6.2 | D-072 |

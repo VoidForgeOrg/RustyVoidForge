@@ -369,6 +369,8 @@ async fn api_with(
         limiter: limiter
             .unwrap_or_else(|| Arc::new(Limiter::new(GENEROUS, Arc::new(Instant::now)))),
         rules: rules_body,
+        dex: voidforge_server::dex::DexClient::new(voidforge_server::dex::DEFAULT_DEX_GRPC)
+            .unwrap(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
