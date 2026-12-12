@@ -14,7 +14,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [r2-docs-cancel-base-20261212]
   push:
     branches: [main]
 
@@ -43,6 +43,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Hold for R2 cancellation probe
+        run: sleep 90
       - name: No managed blocks in tracked files
         run: .github/scripts/check-no-managed-blocks.sh
       - name: The docs-only classifier's regression cases
