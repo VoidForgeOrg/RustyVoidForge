@@ -2118,3 +2118,13 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **Merging is unchanged:** a factory docs PR keeps QA and review (Tom's ruling, slice 55). Direct pushes to main and ruleset bypass actors are out of scope.
 - Proof: `slices/55-docs-fast-path/PROOF.md`.
 - Where it's recorded: `.github/workflows/ci.yml` (the `changes` job and every job's gate), `.github/scripts/{docs-only.sh, test-docs-only.sh}`, `justfile` (`lint`), `AGENTS.md` (Commands; Conventions).
+
+### D-069: The iteration 2 Technical Plan
+
+- Date and package: 2026-12-12, no package (Tom's plan, prepared with Claude in a planning session and reviewed by three independent reviewers).
+- Decision: [Voidforge Technical Plan: Iteration 2](Voidforge%20Technical%20Plan%20Iteration%202.md) is the plan for the next work, under the same [Agent factory rules](Voidforge%20Technical%20Plan.md#agent-factory-rules).
+  - **Phase 6, registration and login, on the local stack:** dex's own password database in Postgres storage, `POST /register` gated by an invite secret and creating users through dex's gRPC API, a registration page and a landing page in `voidforge-web`.
+  - **Phase 7, telemetry:** version info on every binary and trace, a written evaluation of today's signals against failure scenarios, logs over OTLP, log hygiene and dashboards for the local Grafana, then the gaps the evaluation finds.
+  - **Out of this plan:** deployment and everything it needs (environments, CI/CD, image publishing, releases, Cloudflare, OpenTofu, Grafana Cloud, backups to R2). It gets its own later plan.
+  - Its nine Decisions rows are all agreed with Tom. Iteration 1's Decisions table is unchanged until P6.0 marks its Decision 6 (dex) Changed.
+- Where it's recorded: `docs/Voidforge Technical Plan Iteration 2.md`, linked from `README.md` and `AGENTS.md`.
