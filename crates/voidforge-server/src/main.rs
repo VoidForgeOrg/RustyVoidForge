@@ -171,11 +171,8 @@ fn main() -> ExitCode {
             });
             (span, exit as u8)
         }
-        Command::Serve(args) => {
-            let span = tracing::info_span!("serve", binary = SERVICE);
-            let exit = span.in_scope(|| serve::run(&args, telemetry.version()));
-            (span, exit as u8)
-        }
+        // serve owns its whole exit: the span, the bounded flush and the process exit (P7.3, D-078).
+        Command::Serve(args) => serve::run(&args, &telemetry),
         Command::Health { .. } => unreachable!("health returned before telemetry started"),
         Command::TelemetryCheck => {
             let span = tracing::info_span!("telemetry_check", binary = SERVICE);

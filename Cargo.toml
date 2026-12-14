@@ -40,7 +40,7 @@ tracing = "=0.1.44"
 tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 # The OTLP messages, for voidforge-telemetry's test that decodes what it actually exported (P7.1,
 # D-076). Already in the lock through opentelemetry-otlp, at this version and with these features.
-opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics"] }
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "registry"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["aws_lc_rs"] }

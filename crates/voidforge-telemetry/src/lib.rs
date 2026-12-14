@@ -184,6 +184,87 @@ impl Exporter {
     }
 }
 
+/// A flush for the process's exit, started by [`Telemetry::flush_for_exit`].
+#[derive(Debug)]
+#[must_use = "wait for the flush, or it may not finish before the exit"]
+pub struct Flushing {
+    results: std::sync::mpsc::Receiver<Result<(), opentelemetry_sdk::error::OTelSdkError>>,
+    pending: usize,
+    endpoint: Option<String>,
+}
+
+/// How a [`Flushing`] ended.
+#[derive(Debug)]
+pub enum Flushed {
+    /// Everything buffered was delivered (or nothing is exported).
+    Delivered,
+    /// A signal's flush failed.
+    Failed(Error),
+    /// The time ran out with a flush still running.
+    TimedOut,
+}
+
+impl Flushing {
+    /// Waits until every signal's flush has ended or `deadline` passes, whichever is first. The
+    /// flush threads aren't joined: on a timeout they keep running until the process exits, which
+    /// is what bounds the exit.
+    pub fn wait_until(self, deadline: std::time::Instant) -> Flushed {
+        let mut failure = None;
+        for _ in 0..self.pending {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.results.recv_timeout(left) {
+                Ok(Ok(())) => {}
+                Ok(Err(source)) => {
+                    failure.get_or_insert(source);
+                }
+                Err(_) => return Flushed::TimedOut,
+            }
+        }
+        match failure {
+            None => Flushed::Delivered,
+            Some(source) => Flushed::Failed(Error::Delivery {
+                endpoint: self.endpoint.unwrap_or_default(),
+                source,
+            }),
+        }
+    }
+}
+
+impl Telemetry {
+    /// Starts flushing every buffered span, metric and log record, each signal on its own thread,
+    /// for a process that is about to exit with [`std::process::exit`] (P7.3, D-078: `serve`'s
+    /// every exit). Nothing is shut down: the exit ends the exporters, so no drop can block it.
+    /// Against a healthy collector this delivers what [`Telemetry::shutdown`] does.
+    pub fn flush_for_exit(&self) -> Flushing {
+        let (sender, results) = std::sync::mpsc::channel();
+        let Some(exporter) = &self.exporter else {
+            return Flushing {
+                results,
+                pending: 0,
+                endpoint: None,
+            };
+        };
+        let spans = exporter.provider.clone();
+        let meters = exporter.meters.clone();
+        let flushes: Vec<Box<dyn FnOnce() -> _ + Send>> = vec![
+            Box::new(move || spans.force_flush()),
+            Box::new(move || meters.force_flush()),
+        ];
+        let pending = flushes.len();
+        for flush in flushes {
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(flush());
+            });
+        }
+        Flushing {
+            results,
+            pending,
+            endpoint: Some(exporter.endpoint.clone()),
+        }
+    }
+}
+
 /// The span exporter's shutdown after its flush already failed: it only has to stop.
 const AFTER_A_FAILED_FLUSH: Duration = Duration::from_secs(1);
 

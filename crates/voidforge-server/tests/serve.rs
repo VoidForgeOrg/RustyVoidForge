@@ -235,14 +235,13 @@ fn spawn_serve(
 ) -> (Serve, mpsc::Receiver<String>) {
     let mut child = Command::new(BIN)
         .args(["serve", "--database-url", url, "--rules", &rules_path()])
-        .args([
-            "--bind",
-            "127.0.0.1:0",
-            "--issuer",
-            issuer,
-            "--audience",
-            "voidforge-cli",
-        ])
+        // A test's own --bind replaces the free port.
+        .args(if extra.contains(&"--bind") {
+            &[][..]
+        } else {
+            &["--bind", "127.0.0.1:0"][..]
+        })
+        .args(["--issuer", issuer, "--audience", "voidforge-cli"])
         .args(extra)
         .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
         .env_remove("DATABASE_URL")
@@ -1800,4 +1799,442 @@ async fn losing_the_lock_stops_serve_at_once_and_nothing_is_written_after(pool: 
     assert_eq!(retry.status, 422, "applied now, once");
     s.signal("TERM");
     assert_eq!(s.exit(PATIENCE).0, 0);
+}
+
+// --- Every exit reaches the collector, within its bound, behind the write fence (P7.3, D-078) ---
+
+use voidforge_telemetry::testing::collector::{Collector, Span, StatusCode, refused_base};
+
+/// `serve` exporting to `collector`, waited for `ready:`.
+fn serve_exporting(url: &str, issuer: &str, extra: &[&str], collector: &str) -> Serve {
+    wait_ready(spawn_serve(
+        url,
+        issuer,
+        extra,
+        &[("OTEL_EXPORTER_OTLP_ENDPOINT", collector)],
+    ))
+}
+
+/// `serve` exporting to `collector`, not waited for: it is expected to fail before `ready:`.
+fn spawn_exporting(url: &str, issuer: &str, extra: &[&str], collector: &str) -> Serve {
+    spawn_serve(
+        url,
+        issuer,
+        extra,
+        &[("OTEL_EXPORTER_OTLP_ENDPOINT", collector)],
+    )
+    .0
+}
+
+/// The one exported `serve` span, its IDs checked non-empty.
+fn serve_span(collector: &Collector) -> Span {
+    let spans: Vec<Span> = collector
+        .spans()
+        .into_iter()
+        .map(|(_, span)| span)
+        .filter(|span| span.name == "serve")
+        .collect();
+    assert_eq!(spans.len(), 1, "one serve span: {spans:?}");
+    let span = spans.into_iter().next().unwrap();
+    assert_eq!(span.trace_id.len(), 16);
+    assert!(span.trace_id.iter().any(|b| *b != 0), "a trace ID");
+    assert_eq!(span.span_id.len(), 8);
+    assert!(span.span_id.iter().any(|b| *b != 0), "a span ID");
+    span
+}
+
+/// `serve`'s status is Error and one of its events says `text`.
+fn failed_with(span: &Span, text: &str) {
+    assert_eq!(
+        span.status.as_ref().map(|s| s.code),
+        Some(StatusCode::Error as i32),
+        "{span:?}"
+    );
+    assert!(
+        span.events.iter().any(|e| e.name.contains(text)),
+        "no event says {text:?}: {:?}",
+        span.events.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+}
+
+/// A tail after the snapshot (a command, then SIGKILL), its newest record stamped with another
+/// build: recovery refuses it (exit 4), naming the record. Returns that record's seq.
+async fn tail_from_another_build(pool: &PgPool, url: &str, dex: &DexServer) -> i64 {
+    let s = serve(url, &dex.issuer, &[]);
+    let token = dex.token(ALICE_SUB);
+    let r = call("POST", s.url("/commands"), Some(token), Some("tail"));
+    assert_eq!(r.status, 422);
+    s.kill();
+    let (_, head) = snapshot_and_head(pool).await;
+    sqlx::query("UPDATE log_records SET engine_build = '0.0.9+p73tamper' WHERE seq = $1")
+        .bind(head)
+        .execute(pool)
+        .await
+        .unwrap();
+    head
+}
+
+/// Whether `before` comes before `after` in `stderr`, both present.
+fn in_order(stderr: &str, lines: &[&str]) {
+    let at: Vec<usize> = lines
+        .iter()
+        .map(|l| {
+            stderr
+                .find(l)
+                .unwrap_or_else(|| panic!("no {l:?} in:\n{stderr}"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "out of order {lines:?}:\n{stderr}");
+}
+
+/// G7.1 (R2-3): a recovery failure exports an error `serve` span whose event names the record.
+/// Before P7.3 the lock watch's in-flight query held a clone of `serve` that `Held::drop` forgot,
+/// so no `serve` was ever exported, and recovery's ERROR wasn't on it.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_recovery_failure_exports_an_error_serve_naming_the_record(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let seq = tail_from_another_build(&pool, &url, &dex).await;
+    let collector = Collector::start();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stderr.contains("recovery failed"), "{stderr}");
+    let serve = serve_span(&collector);
+    failed_with(&serve, &format!("record {seq}"));
+    failed_with(&serve, "recovery failed");
+}
+
+/// G7.1: a bind failure after the lock (the host already runs) exports an error `serve`, and the
+/// lock stays held through the flush: the host may still write (D-065).
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_bind_failure_exports_an_error_serve_and_keeps_the_lock_through_the_flush(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = taken.local_addr().unwrap().to_string();
+    let collector = Collector::start();
+    collector.hold();
+    let mut s = spawn_exporting(&url, &dex.issuer, &["--bind", &addr], collector.base());
+    s.logged("flushing telemetry before exit 4");
+    let flushing = std::time::SystemTime::now();
+    assert!(
+        collector.wait_for_export_after(Instant::now() - PATIENCE, PATIENCE),
+        "the flush reached the collector"
+    );
+    assert!(s.alive(), "held at the flush");
+    assert!(
+        universe_taken(&pool).await,
+        "the lock is kept through the flush"
+    );
+    collector.release();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 4, "{stderr}");
+    let serve = serve_span(&collector);
+    failed_with(&serve, &format!("bind {addr}"));
+    let flushing_ns = flushing
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    assert!(
+        u128::from(serve.end_time_unix_nano) <= flushing_ns,
+        "serve closed before the flush"
+    );
+    drop(taken);
+}
+
+/// D-065's fence, by test (R2-1, the lead's ruling): the lock is lost while serving, and the
+/// collector holds the flush. By then the ERROR was logged and the writes fenced, in that order;
+/// a command during the hold doesn't land, and neither the log nor the snapshots advance. Then
+/// exit 6 with an error `serve`. A fence that lets the append through fails this (the mutant).
+///
+/// The residual window (a write whose pre-commit check passed just before the fence closed
+/// commits) is a known limit (D-078): nothing here stages it.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &["--drain-secs", "60"], collector.base());
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    let before = written(&pool).await;
+    collector.hold();
+    let pid = lock_backend(&pool).await;
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    s.logged("flushing telemetry before exit 6");
+    in_order(
+        &s.stderr(),
+        &[
+            "lock connection failed",
+            "writes fenced: no append or snapshot in flight",
+            "flushing telemetry before exit 6",
+        ],
+    );
+    // During the hold: the API still answers (the lead's Q-C), and a command meets the fence.
+    let tried = request("POST", s.url("/commands"), Some(token), Some("fenced"))
+        .join()
+        .unwrap()
+        .expect("the API still answers during the flush");
+    assert!(tried.status >= 500, "the command didn't land: {tried:?}");
+    assert_eq!(
+        written(&pool).await,
+        before,
+        "nothing written during the flush"
+    );
+    collector.release();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    assert_eq!(written(&pool).await, before, "nothing written after");
+    failed_with(&serve_span(&collector), "lock connection failed");
+}
+
+/// The fence waits, bounded, for an append in flight: released within `FENCE_BOUND`, the append
+/// meets the pre-commit check and rolls back; then the flush runs.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn an_append_in_flight_at_the_lock_loss_rolls_back_and_the_flush_runs(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &["--drain-secs", "60"], collector.base());
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    let before = written(&pool).await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE log_records IN EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let in_flight = request("POST", s.url("/commands"), Some(token), Some("rolled"));
+    append_waits_on_a_lock(&pool).await;
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    s.logged("lock connection failed");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    lock.rollback().await.unwrap();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    in_order(
+        &stderr,
+        &[
+            "lock connection failed",
+            "writes fenced",
+            "flushing telemetry before exit 6",
+        ],
+    );
+    let _ = in_flight.join().unwrap();
+    assert_eq!(
+        written(&pool).await,
+        before,
+        "the append in flight rolled back"
+    );
+}
+
+/// A fence that can't be established within `FENCE_BOUND` (the append stays blocked): exit 6 at
+/// once, with no flush, as before P7.3.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_fence_not_established_in_time_exits_at_once_without_the_flush(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &["--drain-secs", "60"], collector.base());
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    let before = written(&pool).await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE log_records IN EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let in_flight = request("POST", s.url("/commands"), Some(token), Some("blocked"));
+    append_waits_on_a_lock(&pool).await;
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    assert!(started.elapsed() < Duration::from_secs(2), "at once");
+    assert!(stderr.contains("writes not fenced within 1 s"), "{stderr}");
+    assert!(!stderr.contains("flushing telemetry"), "no flush: {stderr}");
+    lock.rollback().await.unwrap();
+    let _ = in_flight.join().unwrap();
+    assert_eq!(written(&pool).await, before, "the held append never landed");
+}
+
+/// R2-2: one bound on the whole exit. A collector that never answers holds no exit past
+/// `EXIT_BOUND` (3 s), with the code and the original error kept; one that refuses fails fast.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_dead_collector_holds_no_exit_beyond_the_bound(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    tail_from_another_build(&pool, &url, &dex).await;
+    let slack = Duration::from_millis(700);
+    let hung = Collector::start();
+    hung.hang();
+    let s = spawn_exporting(&url, &dex.issuer, &[], hung.base());
+    s.logged("recovery failed");
+    let started = Instant::now();
+    let (code, stderr) = s.exit(PATIENCE);
+    let took = started.elapsed();
+    assert_eq!(code, 4, "{stderr}");
+    assert!(took < Duration::from_secs(3) + slack, "{took:?}");
+    assert!(
+        stderr.contains("telemetry not delivered within 3 s; exiting 4"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("ERROR: recovery failed"), "{stderr}");
+
+    let s = spawn_exporting(&url, &dex.issuer, &[], &refused_base());
+    s.logged("recovery failed");
+    let started = Instant::now();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "refused fails fast"
+    );
+    assert!(stderr.contains("could not be delivered"), "{stderr}");
+
+    // A lost lock's exit 6, at a collector that never answers, within the same bound.
+    sqlx::query("UPDATE log_records SET engine_build = (SELECT engine_build FROM snapshots ORDER BY seq DESC LIMIT 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hung = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], hung.base());
+    hung.hang();
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let (code, stderr) = s.exit(PATIENCE);
+    let took = started.elapsed();
+    assert_eq!(code, 6, "{stderr}");
+    // The watch notices within its own bound; the exit then takes at most EXIT_BOUND.
+    assert!(
+        took < Duration::from_secs(5) + Duration::from_secs(3) + slack,
+        "{took:?}"
+    );
+    in_order(
+        &stderr,
+        &[
+            "lock connection failed",
+            "telemetry not delivered within 3 s; exiting 6",
+        ],
+    );
+}
+
+/// The lead's Q-D: a signal during the flush ends it at once, with the code kept.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_signal_during_the_flush_exits_at_once(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    tail_from_another_build(&pool, &url, &dex).await;
+    let collector = Collector::start();
+    collector.hold();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    s.logged("flushing telemetry before exit 4");
+    s.signal("TERM");
+    let started = Instant::now();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 4, "{stderr}");
+    assert!(started.elapsed() < Duration::from_secs(1), "at once");
+    assert!(
+        stderr.contains("SIGTERM during the telemetry flush: exiting 4 at once"),
+        "{stderr}"
+    );
+    collector.release();
+}
+
+/// The lead's Q-B: the clean exit goes the same bounded way and, against a healthy collector,
+/// still delivers its last batch: the `serve` span and the metrics.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_clean_exit_still_delivers_its_last_batch(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    let serve = serve_span(&collector);
+    assert_ne!(
+        serve.status.as_ref().map(|s| s.code),
+        Some(StatusCode::Error as i32)
+    );
+    assert!(
+        serve
+            .events
+            .iter()
+            .any(|e| e.name.contains("stopped cleanly")),
+        "{:?}",
+        serve.events
+    );
+    assert!(
+        !collector.metric_resources().is_empty(),
+        "the metrics' last export"
+    );
+}
+
+/// R2-1's phases: the lock lost while recovery waits (its read held behind a table lock). No host
+/// has started, so the fence holds trivially; exit 6 with an error `serve`, nothing written.
+/// (Losing it during `start`, which is now selected against the lock too, has no deterministic
+/// staging: `start`'s reads aren't separable from recovery's from outside.)
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn losing_the_lock_while_recovering_exits_6_and_exports_serve(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let before = written(&pool).await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE log_records IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let collector = Collector::start();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    waits(&pool, "SELECT", "Lock").await;
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    in_order(
+        &stderr,
+        &[
+            "lock connection failed",
+            "writes fenced",
+            "flushing telemetry before exit 6",
+        ],
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(written(&pool).await, before, "nothing was written");
+    failed_with(&serve_span(&collector), "lock connection failed");
 }
