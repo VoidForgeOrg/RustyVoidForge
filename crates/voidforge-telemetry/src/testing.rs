@@ -184,6 +184,8 @@ pub mod collector {
         Hold,
         /// Records each request and never answers.
         Hang,
+        /// Answers 503 at once: every export fails.
+        Reject,
     }
 
     /// One export as it arrived.
@@ -254,6 +256,11 @@ pub mod collector {
             *self.shared.mode() = Mode::Hold;
         }
 
+        /// From now on, answer every export with 503.
+        pub fn reject(&self) {
+            *self.shared.mode() = Mode::Reject;
+        }
+
         /// From now on, never answer.
         pub fn hang(&self) {
             *self.shared.mode() = Mode::Hang;
@@ -318,6 +325,16 @@ pub mod collector {
             out
         }
 
+        /// The exported log records whose body says `text`.
+        #[must_use]
+        pub fn logs_saying(&self, text: &str) -> Vec<LogRecord> {
+            self.logs()
+                .into_iter()
+                .map(|(_, log)| log)
+                .filter(|log| text_of(log.body.as_ref()).contains(text))
+                .collect()
+        }
+
         /// Every exported log record, with its resource's string attributes.
         #[must_use]
         pub fn logs(&self) -> Vec<(HashMap<String, String>, LogRecord)> {
@@ -359,6 +376,10 @@ pub mod collector {
     pub fn refused_base() -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
         format!("http://{}", listener.local_addr().expect("local address"))
+    }
+
+    fn text_of(value: Option<&AnyValue>) -> String {
+        text(value)
     }
 
     /// A string attribute's value, or the text of another value.
@@ -411,9 +432,14 @@ pub mod collector {
                 shared.arrived.notify_all();
             }
             let mut mode = shared.mode();
+            let mut status = "200 OK";
             let hang = loop {
                 match *mode {
                     Mode::Answer => break false,
+                    Mode::Reject => {
+                        status = "503 Service Unavailable";
+                        break false;
+                    }
                     Mode::Hang => break true,
                     Mode::Hold => {
                         mode = shared
@@ -430,7 +456,9 @@ pub mod collector {
                     std::thread::park();
                 }
             }
-            let answer = "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\n\r\n";
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\n\r\n"
+            );
             if (&*stream).write_all(answer.as_bytes()).is_err() {
                 return;
             }

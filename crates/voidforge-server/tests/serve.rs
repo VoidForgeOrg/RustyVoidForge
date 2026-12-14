@@ -1803,7 +1803,9 @@ async fn losing_the_lock_stops_serve_at_once_and_nothing_is_written_after(pool: 
 
 // --- Every exit reaches the collector, within its bound, behind the write fence (P7.3, D-078) ---
 
-use voidforge_telemetry::testing::collector::{Collector, Span, StatusCode, refused_base};
+use voidforge_telemetry::testing::collector::{
+    Collector, Span, StatusCode, attribute, refused_base,
+};
 
 /// `serve` exporting to `collector`, waited for `ready:`.
 fn serve_exporting(url: &str, issuer: &str, extra: &[&str], collector: &str) -> Serve {
@@ -1994,7 +1996,17 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
     let (code, stderr) = s.exit(PATIENCE);
     assert_eq!(code, 6, "{stderr}");
     assert_eq!(written(&pool).await, before, "nothing written after");
-    failed_with(&serve_span(&collector), "lock connection failed");
+    let serve = serve_span(&collector);
+    failed_with(&serve, "lock connection failed");
+    // The ERROR reached the collector as a log line too, under `serve`.
+    let lines = collector.logs_saying("lock connection failed");
+    assert!(!lines.is_empty(), "the lock-loss ERROR as a log record");
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.trace_id == serve.trace_id && l.span_id == serve.span_id),
+        "under serve: {lines:?}"
+    );
 }
 
 /// The fence waits, bounded, for an append in flight: released within `FENCE_BOUND`, the append
@@ -2237,4 +2249,157 @@ async fn losing_the_lock_while_recovering_exits_6_and_exports_serve(pool: PgPool
     lock.rollback().await.unwrap();
     assert_eq!(written(&pool).await, before, "nothing was written");
     failed_with(&serve_span(&collector), "lock connection failed");
+}
+
+/// R2-4 (D-078), end to end: a request's log line carries the request's trace. `player joined` is
+/// logged inside the first `/players/me`: it has that `api.request`'s trace and a span of it. The
+/// host's own lines are in its `host.turn`, a trace of its own that links to each command it
+/// carried: a trigger refuses the append, and `append failed; the host stops` is on that turn,
+/// whose link names the command's trace. A startup line has `serve`'s.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn log_lines_carry_their_request_s_or_turn_s_trace(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    sqlx::query(
+        "CREATE FUNCTION refuse_append() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'the test refuses this append'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER refuse_append BEFORE INSERT ON log_records
+           FOR EACH ROW EXECUTE FUNCTION refuse_append()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let r = call("POST", s.url("/commands"), Some(token), Some("traced"));
+    assert_eq!(r.status, 503, "{:?}", r.body);
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    let spans: Vec<Span> = collector.spans().into_iter().map(|(_, s)| s).collect();
+    let joined = collector
+        .logs_saying("player joined")
+        .into_iter()
+        .next()
+        .expect("the request's line reached the collector");
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.name == "api.request" && s.trace_id == joined.trace_id),
+        "in the request's trace"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.trace_id == joined.trace_id && s.span_id == joined.span_id),
+        "on a span of that trace"
+    );
+    let fatal = collector
+        .logs_saying("append failed; the host stops")
+        .into_iter()
+        .next()
+        .expect("the host's line reached the collector");
+    let turn = spans
+        .iter()
+        .find(|s| s.name == "host.turn" && s.span_id == fatal.span_id)
+        .expect("the host's line is on the turn it was logged in");
+    assert_eq!(fatal.trace_id, turn.trace_id);
+    let commands: Vec<&Vec<u8>> = spans
+        .iter()
+        .filter(|s| s.name == "api.request" && s.trace_id != joined.trace_id)
+        .map(|s| &s.trace_id)
+        .collect();
+    assert!(
+        turn.links.iter().any(|l| commands.contains(&&l.trace_id)),
+        "the turn links to the command's trace"
+    );
+    let serving = collector
+        .logs_saying("serving")
+        .into_iter()
+        .next()
+        .expect("the startup line");
+    assert_eq!(serving.trace_id, serve_span(&collector).trace_id);
+}
+
+/// G0.1 (R2-5), end to end: while the collector refuses, stderr says which signals fail; once it
+/// answers again, the recovery reaches the collector, with the outage's count.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn an_export_outage_warns_on_stderr_and_its_recovery_reaches_the_collector(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    collector.reject();
+    // Metrics export every 10 s; their WARN is a log line, so the logs export fails next.
+    s.logged(r#"telemetry export failed signal="metrics""#);
+    s.logged(r#"telemetry export failed signal="logs""#);
+    collector.release();
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    let recovered = collector.logs_saying("telemetry export recovered");
+    let signals: Vec<String> = recovered
+        .iter()
+        .filter_map(|l| attribute(&l.attributes, "signal"))
+        .collect();
+    for signal in ["metrics", "logs"] {
+        assert!(
+            signals.iter().any(|s| s == signal),
+            "{signal} recovered: {signals:?}\n{stderr}"
+        );
+    }
+    for line in &recovered {
+        let failed: u64 = attribute(&line.attributes, "failed")
+            .and_then(|f| {
+                f.trim_start_matches("IntValue(")
+                    .trim_end_matches(')')
+                    .parse()
+                    .ok()
+            })
+            .expect("failed is a count");
+        assert!(failed >= 1, "{line:?}");
+    }
+}
+
+/// G1.1 (R2-6): one `service.instance.id` per process, the same on each of its signals, and a
+/// different one for the next process.
+#[test]
+fn each_process_has_its_own_instance_id_on_every_signal() {
+    let ids: Vec<String> = (0..2)
+        .map(|_| {
+            let collector = Collector::start();
+            let out = Command::new(BIN)
+                .arg("telemetry-check")
+                .env("OTEL_EXPORTER_OTLP_ENDPOINT", collector.base())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let mut ids: Vec<String> = collector
+                .spans()
+                .into_iter()
+                .map(|(r, _)| r["service.instance.id"].clone())
+                .chain(
+                    collector
+                        .logs()
+                        .into_iter()
+                        .map(|(r, _)| r["service.instance.id"].clone()),
+                )
+                .collect();
+            assert!(ids.len() >= 2, "a span and a log line");
+            ids.dedup();
+            assert_eq!(ids.len(), 1, "one ID across the signals: {ids:?}");
+            ids.remove(0)
+        })
+        .collect();
+    assert_ne!(ids[0], ids[1], "a fresh ID per process");
+    assert_eq!(ids[0].len(), 36, "a UUID: {}", ids[0]);
 }
