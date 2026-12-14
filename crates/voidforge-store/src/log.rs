@@ -20,6 +20,7 @@ use sqlx::PgPool;
 use voidforge_core::command::{Command, Rejection};
 use voidforge_core::state::{DomainEvent, PlayerId};
 
+use crate::fence::{WriteFence, Writing};
 use crate::snapshot::EngineBuild;
 
 /// What a record is (the `kind` column).
@@ -243,6 +244,10 @@ pub enum LogError {
     /// failure.
     #[error("in-memory log: {0}")]
     Memory(String),
+    /// The write fence is closed: the universe's lock was lost, so this write was refused or
+    /// rolled back (P7.3, D-078). Not a database fault.
+    #[error(transparent)]
+    Fenced(#[from] crate::fence::Fenced),
 }
 
 /// A durable, append-only log. `append` returns only once every record is durable, and appends
@@ -750,6 +755,8 @@ impl Row {
 #[derive(Debug, Clone)]
 pub struct PgLog {
     pool: PgPool,
+    /// When set, every write passes it (P7.3, D-078): `serve`'s host log.
+    fence: Option<Arc<WriteFence>>,
 }
 
 impl PgLog {
@@ -758,7 +765,35 @@ impl PgLog {
     /// it with [`PgLog::lazy`] inside the host's store constructor.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, fence: None }
+    }
+
+    /// This log, with every write passing `fence` (P7.3, D-078): `append` and `write_snapshot`
+    /// are refused once it is closed, and roll back if it closed before their `COMMIT`.
+    #[must_use]
+    pub fn fenced(self, fence: Arc<WriteFence>) -> Self {
+        Self {
+            fence: Some(fence),
+            ..self
+        }
+    }
+
+    /// Starts a write: a guard when fenced, refused once the fence is closed.
+    fn writing(&self) -> Result<Option<Writing>, LogError> {
+        Ok(self.fence.as_ref().map(WriteFence::enter).transpose()?)
+    }
+
+    /// Commits `tx` unless the fence closed while it was being written; then it rolls back.
+    async fn commit(
+        tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        writing: Option<&Writing>,
+    ) -> Result<(), LogError> {
+        if let Some(Err(fenced)) = writing.map(Writing::check) {
+            tx.rollback().await?;
+            return Err(fenced.into());
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// A log whose single connection opens on first use, on the runtime that uses it. Call it
@@ -768,7 +803,7 @@ impl PgLog {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy_with(options);
-        Self { pool }
+        Self { pool, fence: None }
     }
     /// [`PgLog::lazy`] from a database URL (the replay tool's `--database-url`).
     ///
@@ -789,6 +824,7 @@ impl LogStore for PgLog {
     }
 
     async fn append(&mut self, records: &[LogRecord]) -> Result<(), LogError> {
+        let writing = self.writing()?;
         let mut tx = self.pool.begin().await?;
         for r in records {
             let json = r.json()?;
@@ -820,8 +856,7 @@ impl LogStore for PgLog {
             .execute(&mut *tx)
             .await?;
         }
-        tx.commit().await?;
-        Ok(())
+        Self::commit(tx, writing.as_ref()).await
     }
 
     async fn records(&mut self) -> Result<Vec<LogRecord>, LogError> {
@@ -916,6 +951,9 @@ impl LogStore for PgLog {
                 seq: row.seq,
                 what: format!("rules version {} exceeds i32", row.rules_version),
             })?;
+        // A transaction, so the fence's pre-commit check covers the snapshot too (D-078).
+        let writing = self.writing()?;
+        let mut tx = self.pool.begin().await?;
         sqlx::query!(
             r#"INSERT INTO snapshots (seq, game_time, rules_version, engine_build, state_hash, payload)
                VALUES ($1, $2, $3, $4, $5, $6)"#,
@@ -926,9 +964,9 @@ impl LogStore for PgLog {
             row.state_hash,
             row.payload,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(())
+        Self::commit(tx, writing.as_ref()).await
     }
 
     async fn latest_snapshot(

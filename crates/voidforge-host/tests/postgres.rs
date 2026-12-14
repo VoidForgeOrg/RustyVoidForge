@@ -589,3 +589,125 @@ async fn every_golden_recovers_through_postgres(pool: PgPool) {
         );
     }
 }
+
+/// P7.3 (D-078): a fenced log's writes, against Postgres.
+mod fence {
+    use std::time::Duration;
+
+    use sqlx::PgPool;
+    use voidforge_store::MIGRATOR;
+    use voidforge_store::fence::{Closed, WriteFence};
+    use voidforge_store::log::{LogError, LogStore, PgLog, SnapshotRow};
+
+    use super::{PlayerId, record};
+
+    fn snapshot(seq: i64) -> SnapshotRow {
+        SnapshotRow {
+            seq,
+            game_time: 0,
+            rules_version: 0,
+            engine_build: "0.1.0+fence".to_owned(),
+            state_hash: vec![7; 32],
+            payload: vec![1, 2, 3],
+        }
+    }
+
+    async fn written(pool: &PgPool) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM log_records), (SELECT count(*) FROM snapshots)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Waits until some statement waits on a lock in Postgres.
+    async fn blocked(pool: &PgPool) {
+        for _ in 0..200 {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if n > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the write never blocked on the lock");
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "needs Postgres: just db-test"]
+    async fn a_closed_fence_refuses_appends_and_snapshots(pool: PgPool) {
+        let fence = WriteFence::new();
+        let mut log = PgLog::new(pool.clone()).fenced(fence.clone());
+        log.append(&[record(1, PlayerId(7))]).await.unwrap();
+        log.write_snapshot(&snapshot(1)).await.unwrap();
+        assert_eq!(fence.close(Duration::ZERO), Closed::Established);
+        let mut second = record(2, PlayerId(7));
+        second.idempotency_key = None;
+        let refused = log.append(&[second]).await;
+        assert!(matches!(refused, Err(LogError::Fenced(_))), "{refused:?}");
+        let refused = log.write_snapshot(&snapshot(2)).await;
+        assert!(matches!(refused, Err(LogError::Fenced(_))), "{refused:?}");
+        assert!(
+            refused.unwrap_err().to_string().starts_with("fenced:"),
+            "the host's stop line says it was fenced, not a database fault"
+        );
+        assert_eq!(written(&pool).await, (1, 1));
+        // Reads still answer.
+        assert_eq!(log.last().await.unwrap().map(|(seq, _)| seq), Some(1));
+    }
+
+    /// The pre-commit check: a write already past its INSERT when the fence closes rolls back,
+    /// and `close` waits for it. (The residual window, a write whose check passed just before the
+    /// flag flipped, is a known limit, D-078; nothing here can stage it deterministically.)
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "needs Postgres: just db-test"]
+    async fn a_write_in_flight_when_the_fence_closes_rolls_back(pool: PgPool) {
+        for (table, lock_sql) in [
+            ("log_records", "LOCK TABLE log_records IN EXCLUSIVE MODE"),
+            ("snapshots", "LOCK TABLE snapshots IN EXCLUSIVE MODE"),
+        ] {
+            let fence = WriteFence::new();
+            let log = PgLog::new(pool.clone()).fenced(fence.clone());
+            let before = written(&pool).await;
+            let mut lock = pool.begin().await.unwrap();
+            sqlx::query(lock_sql).execute(&mut *lock).await.unwrap();
+            let seq = before.0 + 1;
+            let write = tokio::spawn({
+                let mut log = log.clone();
+                async move {
+                    if table == "log_records" {
+                        let mut r = record(seq, PlayerId(7));
+                        r.idempotency_key = None;
+                        log.append(&[r]).await
+                    } else {
+                        log.write_snapshot(&snapshot(seq)).await
+                    }
+                }
+            });
+            blocked(&pool).await;
+            let waiting = fence.clone();
+            let bounded =
+                tokio::task::spawn_blocking(move || waiting.close(Duration::from_millis(200)))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                bounded,
+                Closed::StillInFlight(1),
+                "{table}: blocked, so in flight"
+            );
+            lock.rollback().await.unwrap();
+            let result = write.await.unwrap();
+            assert!(
+                matches!(result, Err(LogError::Fenced(_))),
+                "{table}: {result:?}"
+            );
+            assert_eq!(fence.close(Duration::ZERO), Closed::Established, "{table}");
+            assert_eq!(written(&pool).await, before, "{table}: rolled back");
+        }
+    }
+}
