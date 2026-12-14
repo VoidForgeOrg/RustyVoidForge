@@ -1,0 +1,10 @@
+# The P7.2 staging stack: deploy/compose.yaml under its own project, with dex built from the CI
+# config and tagged qa-p72-dex:ci, so the owner's `voidforge` project and its voidforge-dex:local
+# tag are never touched. Use it as an override, from the repository root:
+#   docker compose -f deploy/compose.yaml -f docs/telemetry-evaluation/staging/compose.qa-p72.override.yaml -p qa-p72 …
+services:
+  dex:
+    build:
+      args:
+        DEX_CONFIG: config.ci.yaml
+    image: qa-p72-dex:ci
