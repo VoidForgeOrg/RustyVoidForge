@@ -2330,7 +2330,7 @@ Each entry records its date, the package that made it, the decision, the reasons
 
 ### D-077: the telemetry evaluation, its gap list and its log-cut list
 
-- Date and package: 2026-12-12, P7.2 (iteration 2, Phase 7; slice 63). A written report with no code, by dev-qa, to the lead's ruling on its outline with R1's pre-work bars (S-1, S-2, S-7, D-1, D-2, D-4, L-1, L-3). **Pending the owner's agreement to both lists**, the plan's only owner gate in iteration 2.
+- Date and package: 2026-12-12, P7.2 (iteration 2, Phase 7; slice 63). A written report with no code, by dev-qa, to the lead's ruling on its outline with R1's pre-work bars (S-1, S-2, S-7, D-1, D-2, D-4, L-1, L-3). **The owner agreed on 2026-12-14** (the plan's only owner gate in iteration 2): the gap list (31 gaps into P7.3 to P7.6e; G1.4 and the deployed parts of G6.5 and G6.6 go to the deployment plan), the log-cut list as written (D1 to D11, N1′ to N5′), and 3 or 4 local Grafana alert rules in P7.5 (pipeline or serve absent, world behind, 5xx rate), knowing they notify no one until the deployment plan.
 - Decision:
   - **"Diagnosable"** means R1's a–e (something is wrong, the component, the cause class, the scope, start and end), judged in two columns: the operator today (Grafana, stderr, exit codes, dex's and Postgres's container logs) and Grafana alone (the Phase 7 gate's rule).
   - **Every scenario is restageable** from a recipe in `docs/telemetry-evaluation/staging/`, on the scratch compose project `qa-p72` (`deploy/compose.yaml` plus an override that tags dex `qa-p72-dex:ci`). The Phase 7 gate and every P7.3–P7.6 done-when restage those recipes.
