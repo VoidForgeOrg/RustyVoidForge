@@ -1992,6 +1992,17 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
         before,
         "nothing written during the flush"
     );
+    // The host's stop line says why: the fence, not a database fault (the lead's ruling).
+    s.logged("append failed; the host stops");
+    let stderr = s.stderr();
+    let stopped = stderr
+        .lines()
+        .find(|l| l.contains("append failed; the host stops"))
+        .unwrap();
+    assert!(
+        stopped.contains("error=fenced: the universe's lock was lost"),
+        "{stopped}"
+    );
     collector.release();
     let (code, stderr) = s.exit(PATIENCE);
     assert_eq!(code, 6, "{stderr}");
