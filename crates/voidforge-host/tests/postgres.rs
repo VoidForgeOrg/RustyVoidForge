@@ -710,4 +710,42 @@ mod fence {
             assert_eq!(written(&pool).await, before, "{table}: rolled back");
         }
     }
+
+    /// A fenced account store (R2's M2): an existing account is still found once the fence
+    /// closes, and a new one is refused with nothing written.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    #[ignore = "needs Postgres: just db-test"]
+    async fn a_closed_fence_refuses_a_new_account_and_still_finds_an_old_one(pool: PgPool) {
+        use voidforge_store::accounts::{AccountError, AccountStore, PgAccounts};
+        // Version-7 UUIDs, as the table's check requires.
+        let v7 = |n: u128| PlayerId(0x0193_0000_0000_7000_8000_0000_0000_0000 | n);
+        let fence = WriteFence::new();
+        let accounts = PgAccounts::new(pool.clone()).fenced(fence.clone());
+        let known = accounts
+            .lookup_or_create("https://issuer", "known", v7(1))
+            .await
+            .unwrap();
+        fence.close_now();
+        assert_eq!(
+            accounts
+                .lookup_or_create("https://issuer", "known", v7(2))
+                .await
+                .unwrap(),
+            known,
+            "found, not refused"
+        );
+        let refused = accounts
+            .lookup_or_create("https://issuer", "new", v7(3))
+            .await;
+        assert!(
+            matches!(&refused, Err(AccountError::Fenced(_))),
+            "{refused:?}"
+        );
+        assert!(refused.unwrap_err().to_string().starts_with("fenced:"));
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1, "nothing written");
+    }
 }

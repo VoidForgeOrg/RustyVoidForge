@@ -6,8 +6,10 @@
 //! - the first failure after a success: WARN `telemetry export failed` (`signal`, `count`, `error`);
 //! - while it keeps failing: one WARN a minute, `count` being the failures since the last line;
 //! - the first success after failures: INFO `telemetry export recovered` (`signal`, `failed`,
-//!   `outage_ms`). Within a minute of the last line it is held, never dropped: it goes out with the
-//!   next export after the window, or before the exit's flush ([`Watch::pending`]).
+//!   `outage_ms`). Within a minute of the last line it is held, never dropped: a timer of its own
+//!   reports it when the window ends (R2's M1: a signal gone quiet sends no later export to carry
+//!   it), unless an export after the window or the exit's flush ([`Watch::pending`]) does first.
+//!   One timer per signal at most, sleeping, never polling; it ends once the recovery is said.
 //!
 //! A line is decided on the exporter's thread but logged on a thread of our own: the SDK runs every
 //! export in a scope where telemetry is suppressed, so a line logged there would reach stderr and
@@ -102,18 +104,31 @@ struct Outage {
     unreported: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
+    /// The rate window: [`EVERY`], shorter in tests.
+    every: Duration,
     outage: Option<Outage>,
     /// A recovery not yet reported, and when it happened.
     recovered: Option<(Outage, Instant)>,
     last_line: Option<Instant>,
+    /// A timer is sleeping until the held recovery may be reported.
+    armed: bool,
 }
 
 impl State {
     fn may_log(&self, now: Instant) -> bool {
         self.last_line
-            .is_none_or(|last| now.saturating_duration_since(last) >= EVERY)
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.every)
+    }
+
+    /// When the held recovery may go out, if one is held.
+    fn due(&self) -> Option<Instant> {
+        self.recovered?;
+        Some(
+            self.last_line
+                .map_or_else(Instant::now, |last| last + self.every),
+        )
     }
 
     fn recovered_line(signal: &'static str, outage: Outage, ended: Instant) -> Line {
@@ -189,9 +204,20 @@ impl std::fmt::Debug for Watch {
 
 impl Watch {
     pub(crate) fn new(signal: &'static str, report: Report) -> Arc<Self> {
+        Self::with_window(signal, report, EVERY)
+    }
+
+    /// A watch whose rate window is `every`.
+    pub(crate) fn with_window(signal: &'static str, report: Report, every: Duration) -> Arc<Self> {
         Arc::new(Self {
             signal,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                every,
+                outage: None,
+                recovered: None,
+                last_line: None,
+                armed: false,
+            }),
             report,
         })
     }
@@ -201,10 +227,62 @@ impl Watch {
     }
 
     /// Records one export's result, at `now`.
-    pub(crate) fn record(&self, result: &OTelSdkResult, now: Instant) {
-        let line = self.state().decide(self.signal, result, now);
+    pub(crate) fn record(self: &Arc<Self>, result: &OTelSdkResult, now: Instant) {
+        let (line, arm) = {
+            let mut state = self.state();
+            let line = state.decide(self.signal, result, now);
+            let arm = state.recovered.is_some() && !state.armed;
+            state.armed |= arm;
+            (line, arm)
+        };
         if let Some(line) = line {
             (self.report)(line);
+        }
+        if arm {
+            self.arm();
+        }
+    }
+
+    /// Starts the timer that reports a held recovery when the window ends.
+    fn arm(self: &Arc<Self>) {
+        let watch = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("voidforge-telemetry-wake".to_owned())
+            .spawn(move || watch.wake());
+        if spawned.is_err() {
+            // Without the timer, the next export or the exit's flush still reports it.
+            self.state().armed = false;
+        }
+    }
+
+    /// The timer: sleeps until the held recovery may go out, then reports it. A later line moves
+    /// the window, so it sleeps again; a renewed failure takes the recovery back, so it ends.
+    fn wake(&self) {
+        loop {
+            let due = {
+                let mut state = self.state();
+                match state.due() {
+                    Some(due) => due,
+                    None => {
+                        state.armed = false;
+                        return;
+                    }
+                }
+            };
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let line = {
+                let mut state = self.state();
+                let now = Instant::now();
+                if state.recovered.is_none() || !state.may_log(now) {
+                    continue;
+                }
+                let (outage, ended) = state.recovered.take().expect("held, checked above");
+                state.last_line = Some(now);
+                state.armed = false;
+                State::recovered_line(self.signal, outage, ended)
+            };
+            (self.report)(line);
+            return;
         }
     }
 
@@ -411,6 +489,66 @@ mod tests {
         );
         watch.record(&Ok(()), t0 + Duration::from_secs(200));
         assert!(take(&lines).is_empty(), "once");
+    }
+
+    /// R2's M1: a signal that goes quiet after it recovers sends no later export, so the held
+    /// recovery is reported by its own timer when the window ends.
+    #[test]
+    fn a_held_recovery_is_reported_when_the_window_ends_without_another_export() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let report: Report = Arc::new(move |line| sink.lock().unwrap().push(line));
+        let every = Duration::from_millis(200);
+        let watch = Watch::with_window("logs", report, every);
+        let failed_at = Instant::now();
+        watch.record(&fail(), failed_at);
+        watch.record(&Ok(()), Instant::now());
+        assert_eq!(
+            shape(&take(&lines)),
+            [("failed", 1)],
+            "held inside the window"
+        );
+        std::thread::sleep(every / 2);
+        assert!(take(&lines).is_empty(), "not before the window ends");
+        let deadline = failed_at + every + Duration::from_millis(500);
+        while lines.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let said = take(&lines);
+        assert_eq!(shape(&said), [("recovered", 1)], "with no export after it");
+        assert!(
+            Instant::now() >= failed_at + every,
+            "not before the window ends"
+        );
+        assert!(!watch.state().armed, "the timer ended");
+        std::thread::sleep(every * 2);
+        assert!(take(&lines).is_empty(), "said once");
+        assert_eq!(
+            watch.pending(Instant::now()),
+            None,
+            "nothing left for the exit"
+        );
+    }
+
+    /// The timer keeps the window: a renewed failure takes the held recovery back, and the WARN
+    /// rule stays one line a window.
+    #[test]
+    fn a_failure_after_a_held_recovery_cancels_the_timer_s_line() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let report: Report = Arc::new(move |line| sink.lock().unwrap().push(line));
+        let every = Duration::from_millis(200);
+        let watch = Watch::with_window("logs", report, every);
+        watch.record(&fail(), Instant::now());
+        watch.record(&Ok(()), Instant::now());
+        watch.record(&fail(), Instant::now());
+        std::thread::sleep(every + Duration::from_millis(200));
+        assert_eq!(
+            shape(&take(&lines)),
+            [("failed", 1)],
+            "no recovery while failing, no extra WARN"
+        );
+        assert!(!watch.state().armed, "the timer ended");
     }
 
     #[test]

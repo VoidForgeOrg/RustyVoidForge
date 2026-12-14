@@ -194,6 +194,9 @@ impl From<PlayerError> for ApiError {
             PlayerError::Store(AccountError::Unstorable) => {
                 ApiError::new(code, "this account's identity can't be stored")
             }
+            PlayerError::Store(AccountError::Fenced(_)) => {
+                ApiError::new(code, crate::api::STOPPING).retry_after(UNAVAILABLE_RETRY_AFTER_SECS)
+            }
             PlayerError::Store(_) => {
                 ApiError::new(code, "accounts can't be read right now; retry later")
                     .retry_after(UNAVAILABLE_RETRY_AFTER_SECS)

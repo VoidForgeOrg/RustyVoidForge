@@ -1981,27 +1981,27 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
             "flushing telemetry before exit 6",
         ],
     );
-    // During the hold: the API still answers (the lead's Q-C), and a command meets the fence.
-    let tried = request("POST", s.url("/commands"), Some(token), Some("fenced"))
-        .join()
-        .unwrap()
-        .expect("the API still answers during the flush");
-    assert!(tried.status >= 500, "the command didn't land: {tried:?}");
+    // During the hold: the API still answers reads (the lead's Q-C), and a command meets the
+    // gate (R2's M2): 503 before any route.
+    let tried = request(
+        "POST",
+        s.url("/commands"),
+        Some(token.clone()),
+        Some("fenced"),
+    )
+    .join()
+    .unwrap()
+    .expect("the API still answers during the flush");
+    stopping(&tried);
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token), None).status,
+        200,
+        "a known player's read still answers"
+    );
     assert_eq!(
         written(&pool).await,
         before,
         "nothing written during the flush"
-    );
-    // The host's stop line says why: the fence, not a database fault (the lead's ruling).
-    s.logged("append failed; the host stops");
-    let stderr = s.stderr();
-    let stopped = stderr
-        .lines()
-        .find(|l| l.contains("append failed; the host stops"))
-        .unwrap();
-    assert!(
-        stopped.contains("error=fenced: the universe's lock was lost"),
-        "{stopped}"
     );
     collector.release();
     let (code, stderr) = s.exit(PATIENCE);
@@ -2075,6 +2075,144 @@ async fn an_append_in_flight_at_the_lock_loss_rolls_back_and_the_flush_runs(pool
         written(&pool).await,
         before,
         "the append in flight rolled back"
+    );
+    // The host's stop line says why: the fence, not a database fault (the lead's ruling).
+    let stopped = stderr
+        .lines()
+        .find(|l| l.contains("append failed; the host stops"))
+        .unwrap_or_else(|| panic!("no host stop line:\n{stderr}"));
+    assert!(
+        stopped.contains("error=fenced: the universe's lock was lost"),
+        "{stopped}"
+    );
+}
+
+/// The gate's answer (R2's M2): 503 `unavailable`, the server stopping, retry shortly.
+fn stopping(reply: &Reply) {
+    assert_eq!(reply.status, 503, "{reply:?}");
+    assert_eq!(reply.body["code"], "unavailable", "{reply:?}");
+    assert!(
+        reply.body["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("the server is stopping")),
+        "{reply:?}"
+    );
+    assert_eq!(reply.retry_after.as_deref(), Some("5"), "{reply:?}");
+}
+
+/// (accounts, usernames) rows.
+async fn identities(pool: &PgPool) -> (i64, i64) {
+    let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let usernames: i64 = sqlx::query_scalar("SELECT count(*) FROM usernames")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (accounts, usernames)
+}
+
+/// R2's M2: once the lock is lost, nothing but the host's own writes were fenced. Now, during the
+/// held flush, `POST /register` and a first sight that would create an account both get 503;
+/// the accounts and usernames are unchanged and dex is never dialled. A known player still reads.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn after_the_lock_loss_no_registration_or_account_is_written(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let alice = dex.token(ALICE_SUB);
+    // dex's gRPC API, standing in as a listener that counts connections: a registration past
+    // the gate dials it (D-072), after reserving its username.
+    let grpc = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let grpc_url = format!("http://{}", grpc.local_addr().unwrap());
+    let dialled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = dialled.clone();
+    std::thread::spawn(move || {
+        for connection in grpc.incoming() {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::mem::forget(connection);
+        }
+    });
+    let invite = "p73-test-invite-not-a-secret-0000000000";
+    let collector = Collector::start();
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &[
+            "--drain-secs",
+            "60",
+            "--register-invite",
+            invite,
+            "--dex-grpc",
+            &grpc_url,
+        ],
+        collector.base(),
+    );
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(alice.clone()), None).status,
+        200
+    );
+    let before = (written(&pool).await, identities(&pool).await);
+    collector.hold();
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    s.logged("flushing telemetry before exit 6");
+
+    let register = reqwest::Client::new()
+        .post(s.url("/register"))
+        .json(&json!({
+            "invite": invite,
+            "username": "latecomer",
+            "email": "latecomer@voidforge.test",
+            "password": "a-long-enough-test-password",
+        }))
+        .timeout(PATIENCE)
+        .send()
+        .await
+        .unwrap();
+    let register = Reply {
+        status: register.status().as_u16(),
+        retry_after: register
+            .headers()
+            .get("retry-after")
+            .map(|v| v.to_str().unwrap().to_owned()),
+        body: register.json().await.unwrap(),
+    };
+    stopping(&register);
+    // A principal seen for the first time: its account would be created by this read.
+    let first_sight = call(
+        "GET",
+        s.url("/players/me"),
+        Some(dex.token("CgNib2ISBWxvY2Fs")),
+        None,
+    );
+    stopping(&first_sight);
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(alice), None).status,
+        200,
+        "a known player's read still answers"
+    );
+    assert_eq!(
+        (written(&pool).await, identities(&pool).await),
+        before,
+        "no record, account or username written"
+    );
+    assert_eq!(
+        dialled.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "dex never dialled"
+    );
+    collector.release();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    assert_eq!(
+        (written(&pool).await, identities(&pool).await),
+        before,
+        "nothing written after"
     );
 }
 
@@ -2423,4 +2561,107 @@ fn each_process_has_its_own_instance_id_on_every_signal() {
         .collect();
     assert_ne!(ids[0], ids[1], "a fresh ID per process");
     assert_eq!(ids[0].len(), 36, "a UUID: {}", ids[0]);
+}
+
+// The lock lost during the shutdown snapshot (R2-1's remaining phase; dev-qa's probes, adopted
+// per the lead's RULING-2): a trigger makes the snapshot's INSERT sleep, longer or shorter than
+// FENCE_BOUND.
+
+async fn snapshots_sleep(pool: &PgPool, secs: f64) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION snapshot_sleeps() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep({secs}); RETURN NEW; END $$"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER snapshot_sleeps AFTER INSERT ON snapshots
+           FOR EACH ROW EXECUTE FUNCTION snapshot_sleeps()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The lock lost while the shutdown snapshot's write is in flight and outlasts `FENCE_BOUND`:
+/// exit 6 at once, no flush, and the snapshot never lands.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn losing_the_lock_during_a_long_shutdown_snapshot_exits_at_once(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    let r = call(
+        "POST",
+        s.url("/commands"),
+        Some(dex.token(ALICE_SUB)),
+        Some("snap"),
+    );
+    assert_eq!(r.status, 422);
+    let before = written(&pool).await;
+    snapshots_sleep(&pool, 3.0).await;
+    s.signal("INT");
+    waits(&pool, "INSERT INTO snapshots", "PgSleep").await;
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let t = Instant::now();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "at once: {:?}",
+        t.elapsed()
+    );
+    assert_eq!(code, 6, "{stderr}");
+    assert!(stderr.contains("writes not fenced within 1 s"), "{stderr}");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        written(&pool).await,
+        before,
+        "no snapshot after the lock loss"
+    );
+}
+
+/// The same, but the snapshot's INSERT returns inside `FENCE_BOUND`: its pre-commit check rolls
+/// it back, then the fenced flush runs; exit 6, no snapshot.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn losing_the_lock_during_a_short_shutdown_snapshot_rolls_it_back(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    let r = call(
+        "POST",
+        s.url("/commands"),
+        Some(dex.token(ALICE_SUB)),
+        Some("snap"),
+    );
+    assert_eq!(r.status, 422);
+    let before = written(&pool).await;
+    snapshots_sleep(&pool, 0.6).await;
+    s.signal("INT");
+    waits(&pool, "INSERT INTO snapshots", "PgSleep").await;
+    let pid = lock_backend(&pool).await;
+    let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 6, "{stderr}");
+    in_order(
+        &stderr,
+        &[
+            "lock connection failed",
+            "writes fenced: no append",
+            "flushing telemetry before exit 6",
+        ],
+    );
+    assert_eq!(written(&pool).await, before, "the snapshot rolled back");
+    let serve = serve_span(&collector);
+    failed_with(&serve, "lock connection failed");
 }

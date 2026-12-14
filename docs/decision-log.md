@@ -2359,7 +2359,7 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **G0.1:** every exporter is wrapped, and its export results, never the SDK's diagnostics (`internal-logs` stays off), decide per signal:
     - the first failure after a success logs WARN `telemetry export failed` (`signal`, `count`, `error`) at once;
     - while it keeps failing, at most one WARN a minute, `count` being the failures since the last line;
-    - the first success logs INFO `telemetry export recovered` (`signal`, `failed`, `outage_ms`). Inside the minute it is held and goes out with the first export after it. It is never dropped.
+    - the first success logs INFO `telemetry export recovered` (`signal`, `failed`, `outage_ms`). Inside the minute it is held, never dropped: **a timer of its own reports it when the window ends** (R2's M1, the lead's RULING-3), unless an export after the window or the exit's flush does first. Before the timer, a signal gone quiet after its recovery, as a logs signal with no new lines, never reported it. The timer is one sleeping thread per signal at most, started only while a recovery is held. It ends once the recovery is said, or when a new failure takes it back. The window is injectable for tests.
 
     A line is decided on the exporter's thread and logged on a thread of our own. The SDK suppresses telemetry on its export threads, so a line logged there would reach stderr and never Loki. Logging only enqueues, so nothing recurses. **While a collector is stopped, its WARN reaches stderr live and Loki only if its batch survives**; the recovery INFO, with the outage's count and length, always reaches Loki.
   - **Every exit of `serve` (G2.3, G7.1; the lead's Q-A to Q-D):** `serve::run` owns the exit. It closes the `serve` span, flushes traces, metrics and logs (`Telemetry::flush_for_exit`: `force_flush` per signal on its own thread, never `shutdown`), and calls `std::process::exit` with serve's own code.
@@ -2378,7 +2378,12 @@ Each entry records its date, the package that made it, the decision, the reasons
     - The phases that can lose the lock: recovery (no host yet), **start (now selected against the lock too)**, serving, the drain, the host's join and the final check.
     - **Known limits** (the lead's ruling):
       - **The residual window:** a write whose pre-commit check passed just before the fence closed still commits while the fence waits. Before P7.3 the same commit raced the exit. The fence narrows that, since a write not yet at its check rolls back, and widens nothing.
-      - **The API stays up until the exit** after a lock lost while serving (Q-C): the runtime and the drain's sender are kept. Reads answer from memory for at most 3 s, no staler than the up to 5 s before the watch notices. Every write meets the fence.
+      - **The API stays up until the exit, for reads only** after a lock lost while serving (Q-C): the runtime and the drain's sender are kept. Reads answer from memory for at most 3 s, no staler than the up to 5 s before the watch notices.
+      - **R2's M2 (the lead's RULING-3):** before this repair only the host's log was fenced, so a `POST /register` during the held flush could reserve a username and create a dex login, and a first sight could create an account. Now:
+        - **The gate:** `api::fenced`, the outermost layer of the router, answers every request but GET, HEAD and OPTIONS with 503 `unavailable` ("the server is stopping; …", Retry-After 5) once the fence is closed. No route escapes it.
+        - **The account store is fenced too** (`PgAccounts::fenced`, beyond the ruling's gate, which by itself couldn't meet its own probe): every authenticated request, a GET included, creates its principal's account on first sight. The insert holds a guard and checks the fence before its commit, so after the fence closes a known player still reads while a new one gets the same 503.
+        - **Registration and account writes already in flight** when the fence closes aren't waited on. An exit in the middle of one is a crash, and D-073's half-done states recover it: the pending username row is reclaimed or confirmed on retry. An accepted limit.
+  - **The plan's P7.3 done-when was amended** (QA's Q1, the lead's RULING-2): it said scenario 0's stop shows the export WARN in Loki. A collector that is down can't receive the WARN live, and its batch dies with the outage, as restaged. It now reads: the WARN on stderr at once, and its recovery in Loki with the outage's signal, count and length, which carries what the WARN would have.
   - **G0.3:** `verify_stack.py`'s OTLP/gRPC check sends HTTP/2's preface and needs a SETTINGS frame back (type 0x4, stream 0, a length that's a multiple of 6), bounded, the same probe as dex's gRPC. A paused collector's port still accepts a bare connect.
 - Tests and proof:
   - The store's fence: unit tests, plus against Postgres a closed fence refusing both writes and a write blocked mid-INSERT rolling back. The mutant without the pre-commit check fails.
@@ -2396,6 +2401,7 @@ Each entry records its date, the package that made it, the decision, the reasons
     - an outage warning per signal on stderr, its recoveries reaching the collector;
     - two processes, two instance IDs.
   - The telemetry crate: the watch's rules, log correlation, the OTLP filter, a 100,000-line flood at a hung collector, and the resource on all three signals.
+  - R2's M1 and M2: a held recovery reported by its timer with no later export, and a renewed failure cancelling it; during a held lock-loss flush, `POST /register` and a first-sight GET get 503, with accounts, usernames and dex (a listener counting connections) untouched while a known player still reads; a closed fence refusing a new account and still finding an old one. The host's "fenced" stop line is now proven by the in-flight append test, since the gate keeps `/commands` from the host.
   - Each of these mutants was run and fails its test:
     - the store without its pre-commit check;
     - the host's log unfenced;
@@ -2409,7 +2415,9 @@ Each entry records its date, the package that made it, the decision, the reasons
     - the OTLP logs' filter dropped;
     - no rate limit;
     - a constant instance ID;
-    - a bare-connect h2 probe.
+    - a bare-connect h2 probe;
+    - no recovery timer (M1);
+    - no gate, and the account store unfenced (M2).
 
     The h2 probe's test is `test-verify-stack-h2.py`, in the lint job.
   - **Start's lock loss isn't staged by a test:** its reads can't be told apart from recovery's from outside.

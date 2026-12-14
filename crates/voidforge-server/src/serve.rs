@@ -670,8 +670,9 @@ async fn serve(
         _ = &mut server => Stop::ServerEnded,
         reason = held.lost() => {
             // The API stays up until the exit (the lead's Q-C, D-078): reads answer from memory,
-            // and every write meets the closed fence. Dropping the drain's sender would start
-            // the graceful shutdown, so it is kept too.
+            // a writing request meets the gate (`api::fenced`, 503), and a first sight's account
+            // the fenced account store. Dropping the drain's sender would start the graceful
+            // shutdown, so it is kept too.
             std::mem::forget(drain);
             std::mem::forget(runtime);
             return lock_lost(&reason, fence);
@@ -816,6 +817,9 @@ async fn start(
     // `GET /rules` answers the rules just verified against the universe, built once (D-058).
     let rules_body = crate::rules_view::body(&rules);
     let store_url = url.clone();
+    // One fence for every write to the universe (D-078): the host's log, a new account, and the
+    // API's gate on writing requests.
+    let (accounts_fence, gate) = (fence.clone(), fence.clone());
     let config = HostConfig::new(epoch, build);
     // `spawn` waits for the host to start: a blocking wait, kept off the async workers.
     let (host, task) = tokio::task::block_in_place(|| {
@@ -834,7 +838,9 @@ async fn start(
         )
     })
     .map_err(|e| fail(ServeExit::Input, &format!("the host could not start: {e}")))?;
-    let accounts = PgAccounts::lazy_url(&url).expect("the URL is a Postgres URL");
+    let accounts = PgAccounts::lazy_url(&url)
+        .expect("the URL is a Postgres URL")
+        .fenced(accounts_fence);
     let verifier = Arc::new(
         TokenVerifier::new(auth.clone())
             .map_err(|e| fail(ServeExit::Input, &format!("token checks: {e}")))?,
@@ -918,7 +924,7 @@ async fn start(
         .map_err(|e| fail(ServeExit::Input, &format!("bind {bind}: {e}")))?;
     let (drain, drain_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        axum::serve(listener, api::router(state))
+        axum::serve(listener, api::fenced(api::router(state), gate))
             .with_graceful_shutdown(async {
                 let _ = drain_rx.await;
             })
