@@ -2036,9 +2036,19 @@ async fn an_append_in_flight_at_the_lock_loss_rolls_back_and_the_flush_runs(pool
         .fetch_one(&pool)
         .await
         .unwrap();
+    collector.hold();
     s.logged("lock connection failed");
     tokio::time::sleep(Duration::from_millis(200)).await;
     lock.rollback().await.unwrap();
+    // The flush is held, so the process outlives the released append: had it committed, the
+    // head would show it now.
+    s.logged("flushing telemetry before exit 6");
+    assert_eq!(
+        written(&pool).await,
+        before,
+        "the append in flight rolled back"
+    );
+    collector.release();
     let (code, stderr) = s.exit(PATIENCE);
     assert_eq!(code, 6, "{stderr}");
     in_order(
