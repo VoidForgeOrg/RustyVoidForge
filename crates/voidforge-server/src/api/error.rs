@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use voidforge_api_types::error::{ErrorBody, ErrorCode};
 use voidforge_host::HostError;
+pub use voidforge_telemetry::http::Coded;
 
 /// A non-200 answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub struct ApiError {
     /// A status other than the code's own: only `GET /planets/{id}`'s 404 `unknown_planet`
     /// (D-045's table).
     pub status: Option<StatusCode>,
+    /// The closed cause, when finer than the code: the span's and the metrics' `error.type` on a
+    /// 5xx, and registration's code (P7.6a, D-081). Never on the wire.
+    pub cause: Option<&'static str>,
 }
 
 impl ApiError {
@@ -34,7 +38,15 @@ impl ApiError {
             message: message.into(),
             retry_after: None,
             status: None,
+            cause: None,
         }
+    }
+
+    /// The same, with its closed cause (P7.6a, D-081).
+    #[must_use]
+    pub fn with_cause(mut self, cause: &'static str) -> Self {
+        self.cause = Some(cause);
+        self
     }
 
     /// The same, answered with `status` instead of the code's own.
@@ -76,7 +88,8 @@ pub fn host_error(e: HostError) -> ApiError {
             ErrorCode::Unavailable,
             "the engine is not running; retry later",
         )
-        .retry_after(UNAVAILABLE_RETRY_AFTER_SECS),
+        .retry_after(UNAVAILABLE_RETRY_AFTER_SECS)
+        .with_cause("host_stopped"),
         HostError::KeyConflict { .. } => ApiError::new(
             ErrorCode::IdempotencyKeyConflict,
             "this Idempotency-Key was used for a different command",
@@ -89,11 +102,7 @@ impl IntoResponse for ApiError {
         let status = self.status.unwrap_or_else(|| {
             StatusCode::from_u16(self.code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
         });
-        let body = ErrorBody {
-            code: self.code,
-            message: self.message,
-        };
-        let mut response = (status, axum::Json(body)).into_response();
+        let mut response = respond(status, self.code, self.cause, self.message);
         if let Some(secs) = self.retry_after {
             response
                 .headers_mut()
@@ -101,6 +110,24 @@ impl IntoResponse for ApiError {
         }
         response
     }
+}
+
+/// The one writer of an error body (P7.6a, D-081; R1's bar 2): every non-2xx the API sends is
+/// built here, so each carries its code to the span and the metrics as a [`Coded`] extension.
+/// `ApiError` and auth's `Refusal` both answer through it; a source test fails on an `ErrorBody`
+/// built anywhere else.
+pub fn respond(
+    status: StatusCode,
+    code: ErrorCode,
+    cause: Option<&'static str>,
+    message: String,
+) -> Response {
+    let mut response = (status, axum::Json(ErrorBody { code, message })).into_response();
+    response.extensions_mut().insert(Coded {
+        code: code.as_str(),
+        cause,
+    });
+    response
 }
 
 /// A JSON body, refused as 400 `malformed_body`: a missing or wrong content type, invalid JSON,
@@ -181,6 +208,80 @@ pub async fn refuse_head(req: Request, next: Next) -> Response {
 pub async fn catch_panic(req: Request, next: Next) -> Response {
     match tokio::spawn(next.run(req)).await {
         Ok(response) => response,
-        Err(e) => ApiError::internal(&format_args!("a handler failed: {e}")).into_response(),
+        Err(e) => ApiError::internal(&format_args!("a handler failed: {e}"))
+            .with_cause("panic")
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P7.6a (D-081; R1's bar 2): each kind of `ApiError` carries its code and cause to the span
+    /// and the metrics, its status unchanged.
+    #[tokio::test]
+    async fn every_api_error_carries_its_code() {
+        for (error, status, code, cause) in [
+            (
+                ApiError::new(ErrorCode::MalformedBody, "x"),
+                400,
+                "malformed_body",
+                None,
+            ),
+            (
+                ApiError::new(ErrorCode::UnknownPlanet, "x").with_status(StatusCode::NOT_FOUND),
+                404,
+                "unknown_planet",
+                None,
+            ),
+            (not_found().await, 404, "not_found", None),
+            (host_error(HostError::Busy), 503, "busy", None),
+            (
+                host_error(HostError::Stopped),
+                503,
+                "unavailable",
+                Some("host_stopped"),
+            ),
+            (
+                ApiError::internal(&"x").with_cause("panic"),
+                500,
+                "internal",
+                Some("panic"),
+            ),
+        ] {
+            let response = error.into_response();
+            assert_eq!(response.status().as_u16(), status);
+            let coded = response.extensions().get::<Coded>().copied().unwrap();
+            assert_eq!((coded.code, coded.cause), (code, cause));
+        }
+    }
+
+    /// The one error writer is the only place an `ErrorBody` is built (R1's bar 2): a new
+    /// builder elsewhere would answer without its code reaching the span and the metrics.
+    #[test]
+    fn no_error_body_is_built_outside_the_one_writer() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut dirs = vec![src];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for (n, line) in text.lines().enumerate() {
+                        if line.contains(concat!("ErrorBody", " {"))
+                            && !line.trim_start().starts_with("//")
+                        {
+                            found.push(format!("{}:{}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "only `respond` builds one: {found:?}");
+        assert!(found[0].contains("api/error.rs"), "{found:?}");
     }
 }

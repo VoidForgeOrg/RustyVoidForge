@@ -16,6 +16,7 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
 
+pub use opentelemetry::Value;
 pub use opentelemetry::trace::{SpanId, Status, TraceId};
 pub use opentelemetry_sdk::trace::SpanData;
 
@@ -113,6 +114,60 @@ impl Captured {
             }
         }
         out
+    }
+}
+
+/// A meter provider of a test's own, read in memory: for a test that must count exactly its own
+/// recordings while other tests in the process record through the global one (P7.6a).
+#[derive(Debug)]
+pub struct Local {
+    exporter: InMemoryMetricExporter,
+    provider: SdkMeterProvider,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(exporter.clone()).build())
+            .build();
+        Self { exporter, provider }
+    }
+}
+
+impl Local {
+    /// A meter of this provider.
+    pub fn meter(&self, name: &'static str) -> opentelemetry::metrics::Meter {
+        use opentelemetry::metrics::MeterProvider as _;
+        self.provider.meter(name)
+    }
+
+    /// The data points of the metric `name` now, as [`Captured::points`] gives them, with each
+    /// point's attributes sorted.
+    pub fn points(&self, name: &str) -> Vec<(f64, Vec<String>)> {
+        self.exporter.reset();
+        let _ = self.provider.force_flush();
+        let mut out = Vec::new();
+        for rm in self.exporter.get_finished_metrics().unwrap_or_default() {
+            for scope in rm.scope_metrics() {
+                for m in scope.metrics().filter(|m| m.name() == name) {
+                    push_points(m.data(), &mut out);
+                }
+            }
+        }
+        for (_, a) in &mut out {
+            a.sort();
+        }
+        out
+    }
+
+    /// Every attribute key recorded on the metric `name`.
+    pub fn keys(&self, name: &str) -> std::collections::BTreeSet<String> {
+        self.points(name)
+            .into_iter()
+            .flat_map(|(_, a)| a)
+            .filter_map(|a| a.split_once('=').map(|(k, _)| k.to_owned()))
+            .collect()
     }
 }
 

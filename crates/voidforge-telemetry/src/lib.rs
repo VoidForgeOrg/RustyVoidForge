@@ -638,6 +638,9 @@ pub fn meter(name: &'static str) -> metrics::Meter {
 #[cfg(feature = "testing")]
 pub mod testing;
 
+#[cfg(feature = "http")]
+pub mod http;
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};

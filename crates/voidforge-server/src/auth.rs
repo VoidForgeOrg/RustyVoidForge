@@ -29,7 +29,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
-use voidforge_api_types::error::{ErrorBody, ErrorCode};
+use voidforge_api_types::error::ErrorCode;
 
 /// The local stack's issuer (D-015).
 pub const DEFAULT_ISSUER: &str = "http://localhost:5556/dex";
@@ -700,11 +700,8 @@ impl IntoResponse for Refusal {
                 "tokens can't be checked right now; retry later",
             ),
         };
-        let body = ErrorBody {
-            code,
-            message: message.to_owned(),
-        };
-        let mut response = (status, axum::Json(body)).into_response();
+        let cause = matches!(self, Self::Unavailable { .. }).then_some("keys_unavailable");
+        let mut response = crate::api::error::respond(status, code, cause, message.to_owned());
         let headers = response.headers_mut();
         match self {
             Self::Missing => {
@@ -730,6 +727,37 @@ impl IntoResponse for Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P7.6a (D-081; R1's bar 2): every refusal answers through the one error writer, so its
+    /// response carries the code the body says, for the span and the metrics.
+    #[tokio::test]
+    async fn every_refusal_carries_its_code() {
+        for (refusal, code, cause) in [
+            (Refusal::Missing, "missing_token", None),
+            (Refusal::Invalid(Check::Signature), "invalid_token", None),
+            (Refusal::Invalid(Check::Expired), "invalid_token", None),
+            (
+                Refusal::Unavailable {
+                    retry_after_secs: 5,
+                },
+                "unavailable",
+                Some("keys_unavailable"),
+            ),
+        ] {
+            let response = refusal.into_response();
+            let coded = *response
+                .extensions()
+                .get::<crate::api::error::Coded>()
+                .expect("coded");
+            assert_eq!(coded.code, code);
+            assert_eq!(coded.cause, cause);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], code);
+        }
+    }
 
     /// Repair round 1, R1-2: a clock before 1970 is no time at all, never 0.
     #[test]
