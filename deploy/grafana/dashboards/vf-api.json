@@ -1,7 +1,7 @@
 {
   "uid": "vf-api",
   "title": "Voidforge: API",
-  "description": "serve's API from its HTTP metrics (P7.6a, D-081): `http.server.request.duration` for every response, panics, the write fence's 503s and 404s included, and `voidforge.api.refusals` for every response with an error code. Each panel names its one source; none adds them. Bars are events per step. Counted from each series' birth, so a new process's first burst counts: `(X - X offset w) or (X unless X offset w)`, never rate() (D-081).",
+  "description": "serve's API from its HTTP metrics (P7.6a, D-081): `http.server.request.duration` for every response, panics, the write fence's 503s and 404s included, and `voidforge.api.refusals` for every response with an error code. Each panel names its one source; none adds them. Bars are events per step. Counted from each series' birth, so a new process's first burst counts, but never a total Prometheus missed during a gap: `(X - X offset w) or ((X unless X offset w) and on(instance) (a process started within w, or seen w ago))`, never rate() (D-081).",
   "tags": [
     "voidforge"
   ],
@@ -30,7 +30,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (class) (label_replace(((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or (http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval)), \"class\", \"${1}xx\", \"http_response_status_code\", \"(.)..\"))",
+          "expr": "sum by (class) (label_replace(((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))), \"class\", \"${1}xx\", \"http_response_status_code\", \"(.)..\"))",
           "legendFormat": "{{class}}",
           "range": true,
           "instant": false
@@ -87,7 +87,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (http_route) (((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or (http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval)))",
+          "expr": "label_replace(sum by (http_route) (((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval)))), \"http_route\", \"(no route)\", \"http_route\", \"\")",
           "legendFormat": "{{http_route}}",
           "range": true,
           "instant": false
@@ -210,7 +210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) or (http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval)))",
+          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "{{http_response_status_code}} {{error_type}}",
           "range": true,
           "instant": false
@@ -267,7 +267,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "topk(10, sum by (error_code) (((voidforge_api_refusals_total{job=\"voidforge-server\"} - voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) or (voidforge_api_refusals_total{job=\"voidforge-server\"} unless voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval))))",
+          "expr": "topk(10, sum by (error_code) (((voidforge_api_refusals_total{job=\"voidforge-server\"} - voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_api_refusals_total{job=\"voidforge-server\"} unless voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval)))))",
           "legendFormat": "{{error_code}}",
           "range": true,
           "instant": false
@@ -382,7 +382,7 @@
     {
       "type": "table",
       "title": "a player's refused requests",
-      "description": "Type the player's UUID in `player` above. Requests with no player: 401s (no account), the limiter's 429s and a fenced account creation (D-081).\n\nEmpty until: a player's UUID in the variable, and a refused request of theirs",
+      "description": "Every refused request of the player typed in `player` above, one row per span with its code, route and status. Requests with no player: 401s (no account), the limiter's 429s, refused registrations and a fenced account creation (D-081).\n\nEmpty until: a player's UUID in the variable, and a refused request of theirs",
       "datasource": {
         "type": "tempo",
         "uid": "tempo"
@@ -395,9 +395,10 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{name=\"api.request\" && span.player=\"$player\" && span.error.code != nil}",
+          "query": "{name=\"api.request\" && span.player=\"$player\" && span.error.code != nil} | select(span.error.code, span.http.route, span.http.response.status_code)",
           "limit": 20,
-          "tableType": "traces"
+          "tableType": "spans",
+          "spss": 100
         }
       ],
       "fieldConfig": {
@@ -416,19 +417,7 @@
     }
   ],
   "templating": {
-    "list": [
-      {
-        "type": "textbox",
-        "name": "player",
-        "label": "player",
-        "query": "",
-        "current": {
-          "text": "",
-          "value": ""
-        },
-        "description": "A player's UUID, as /players/me shows it"
-      }
-    ]
+    "list": []
   },
   "annotations": {
     "list": []

@@ -27,8 +27,14 @@ mounts in deploy/compose.yaml, it fails on:
 7. a compose mount whose source doesn't exist, or a provisioning file that isn't mounted;
 8. rate(), irate() or increase() over one of P7.6a's counters or the request duration count
    (P-0, D-081): a series is born with its first burst already in it, which those read as 0.
-   Panels and rules count from birth: `(X - X offset w) or (X unless X offset w)`. Quantiles
-   keep rate() on the buckets.
+   Panels and rules count from birth, `(X - X offset w) or ((X unless X offset w) and
+   on(instance) ((time() - START < w + 15) or START offset w))`; a birth term without that
+   guard fails, since it reads a total Prometheus missed during a gap as new (QA's F1).
+   Quantiles keep rate() on the buckets.
+
+With --promtool it also runs deploy/grafana/tests/born.test.yaml with `promtool test rules` over
+the committed vf-api-5xx A and B and vf-api's 5xx panel: a fresh burst counts; an 8-minute gap
+and a recreate don't; a label set new inside a running process does.
 
 With --promtool it also parses every PromQL query with promtool, from the Prometheus image
 otel-lgtm 0.36.0 bundles the version of (3.15.0), pinned, run with no network. LogQL and TraceQL
@@ -60,9 +66,18 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # Counters a new process exports with its first burst already in them (P-0, D-081).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total")
+START = "voidforge_process_start_time_seconds"
+BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
+GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<" % START)
 NO_RATE = re.compile(r"\b(rate|irate|increase)\(\s*(%s)\b" % "|".join(BORN))
 KEYWORDS = {"or", "and", "unless", "by", "without", "on", "ignoring", "group_left",
             "group_right", "offset", "bool", "inf", "nan"}
+
+
+def grafana_vars(expr):
+    """`expr` with Grafana's interval variables as Grafana would substitute them at a 1 m step."""
+    expr = expr.replace("$__interval_ms", "60000")
+    return re.sub(r"\$__(interval|rate_interval|auto)\b", "1m", expr)
 
 
 def metrics_in(expr):
@@ -71,6 +86,7 @@ def metrics_in(expr):
     e = re.sub(r"\{[^}]*\}", "{}", e)                      # label matchers
     e = re.sub(r"\[[^\]]*\]", "[]", e)                     # ranges
     e = re.sub(r"\boffset\s+[-$\w]+", "", e)              # offsets: 5m, $__interval
+    e = re.sub(r"\$\w+", "", e)                            # Grafana's variables
     e = re.sub(r"\b(by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)", "", e)
     names = set()
     for m in re.finditer(r"[A-Za-z_:][A-Za-z0-9_:]*", e):
@@ -122,11 +138,16 @@ def check(root, queries=None):
 
     def promql(where, expr):
         if queries is not None:
-            # Grafana's interval variables, as Grafana would substitute them.
-            queries.append((where, re.sub(r"\$__(interval|rate_interval|auto)\b", "1m", expr)))
+            queries.append((where, grafana_vars(expr)))
+        for m in BIRTH.finditer(expr):
+            if not GUARD.match(expr, m.end()):
+                errors.append("%s: a birth term over %s without the process guard reads a total "
+                              "Prometheus missed during a gap as new: `and on(instance) "
+                              "((time() - %s < w + 15) or %s offset w)` (QA's F1, D-081)"
+                              % (where, m.group(1), START, START))
         for m in NO_RATE.finditer(expr):
             errors.append("%s: %s() over %s reads a new series' first burst as 0: count from "
-                          "birth, (X - X offset w) or (X unless X offset w) (P-0, D-081)"
+                          "birth with the process guard (P-0, D-081)"
                           % (where, m.group(1), m.group(2)))
         for name in sorted(metrics_in(expr) - series):
             errors.append("%s: metric %s isn't in deploy/grafana/series.txt" % (where, name))
@@ -275,6 +296,8 @@ def promtool(root):
         out = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint",
                               "promtool", "-v", "%s:/r:ro" % d, PROMTOOL, "check", "rules",
                               "/r/rules.yaml"], capture_output=True, text=True)
+    if out.returncode == 0:
+        errors.extend(born_tests(root))
     if out.returncode != 0:
         text = out.stdout + out.stderr
         bad = {int(n) for n in re.findall(r"\bq(\d+)\b", text)} or set(range(len(queries)))
@@ -282,6 +305,32 @@ def promtool(root):
         errors.append("promtool: %s (%s)" % (text.strip().splitlines()[-1] if text.strip()
                                              else "exit %d" % out.returncode, "; ".join(named)))
     return errors, len(queries)
+
+
+def born_tests(root):
+    """Run deploy/grafana/tests/born.test.yaml over the committed queries: the errors."""
+    g = os.path.join(root, "deploy", "grafana")
+    with open(os.path.join(g, "provisioning", "alerting", "voidforge.yaml")) as f:
+        rules = yaml.safe_load(f)
+    rule = next(r for grp in rules["groups"] for r in grp["rules"] if r["uid"] == "vf-api-5xx")
+    expr = {d["refId"]: d["model"]["expr"] for d in rule["data"] if "expr" in d.get("model", {})}
+    with open(os.path.join(g, "dashboards", "vf-api.json")) as f:
+        panel = next(p for p in panels(json.load(f)) if p.get("title") == "5xx by status and cause")
+    records = [("rule_a", expr["A"]), ("rule_b", expr["B"]),
+               ("panel_5xx", grafana_vars(panel["targets"][0]["expr"]))]
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "rules.yaml"), "w") as f:
+            yaml.safe_dump({"groups": [{"name": "born", "interval": "10s", "rules": [
+                {"record": n, "expr": e} for n, e in records]}]}, f)
+        shutil.copy(os.path.join(g, "tests", "born.test.yaml"), d)
+        os.chmod(d, 0o755)
+        out = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint",
+                              "promtool", "-v", "%s:/r:ro" % d, "-w", "/r", PROMTOOL, "test",
+                              "rules", "born.test.yaml"], capture_output=True, text=True)
+    if out.returncode != 0:
+        return ["born.test.yaml: promtool test rules failed (D-081):\n%s"
+                % (out.stdout + out.stderr).strip()]
+    return []
 
 
 def self_test():
@@ -323,6 +372,11 @@ def self_test():
                 if (t.get("datasource") or {}).get("uid") == "prometheus":
                     return t
         raise AssertionError("no Prometheus target")
+
+    def unguard(expr):
+        """The birth form as D-081 first wrote it: no process guard (QA's F1's mutant)."""
+        return re.sub(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\) - %s < [^()]*\) or %s "
+                      r"offset [-$\w]+\)" % (START, START), "", expr)
 
     def errors_rule(data):
         return next(r for g in data["groups"] for r in g["rules"]
@@ -386,6 +440,9 @@ def self_test():
         ("increase() over a born counter in a rule", "reads a new series' first burst as 0",
          lambda d: edit_yaml(rules(d), lambda r: errors_rule(r)["data"][0]["model"].update(
              expr='sum(increase(http_server_request_duration_seconds_count[5m]))'))),
+        ("a birth term without the process guard", "without the process guard",
+         lambda d: edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
+             expr=unguard(api_5xx(b)["targets"][0]["expr"])))),
         ("a missing mount source", "doesn't exist",
          lambda d: os.remove(os.path.join(d, "deploy", "grafana", "provisioning", "dashboards",
                                           "voidforge.yaml"))),
@@ -425,6 +482,21 @@ def self_test():
             else:
                 failed += 1
                 print("FAIL planted a PromQL syntax error: promtool passed it: %s" % errors)
+        # QA's F1's mutant: the rule and the panel without the guard, past check 8's regex.
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(os.path.join(repo, "deploy"), os.path.join(d, "deploy"))
+            edit_yaml(rules(d), lambda r: [m["model"].update(expr=unguard(m["model"]["expr"]))
+                                           for m in errors_rule(r)["data"] if "expr" in m["model"]])
+            edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
+                expr=unguard(api_5xx(b)["targets"][0]["expr"])))
+            errors = born_tests(d)
+            # The gap case is evaluated at 21m, the recreate case's B at 11m.
+            gap = errors and 'rule_a", time: 21m,' in errors[0] and 'rule_b", time: 11m,' in errors[0]
+            if gap:
+                print("ok   the unguarded birth form fails born.test.yaml's gap and recreate cases")
+            else:
+                failed += 1
+                print("FAIL the unguarded birth form passed born.test.yaml: %s" % errors)
     return 1 if failed else 0
 
 

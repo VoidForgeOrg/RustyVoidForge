@@ -28,3 +28,4 @@ http_server_request_duration_seconds_count
 voidforge_api_refusals_total
 voidforge_register_refusals_total   # P7.6a: seen after slice 67's flood and web walk
 voidforge_web_logins_total
+voidforge_process_start_time_seconds   # P7.6a QA F1: every binary, every export; seen on slice 67 proof/delta

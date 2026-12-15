@@ -102,7 +102,11 @@ groups:
   # dex_unavailable), world-behind (catching_up, P7.6b's rule) or a stopping serve (fenced,
   # vf-serve-absent's). No `or vector(0)`: under 20 requests in 5 minutes is NoData, neither
   # healthy nor firing. Grafana reads any empty query as NoData, so A and D fall back to 0
-  # (`or on() (... * 0)`) only while there is traffic. Each series is counted from its birth (P-0), never with rate().
+  # (`or on() (... * 0)`) only while there is traffic. NoData is itself an active alert,
+  # `DatasourceNoData`, in Grafana's alertmanager: the deployment plan routes or mutes it on
+  # purpose (QA's F2). A series with no sample 5 minutes ago counts whole only if its process
+  # started within the window or was already seen then, so a gap in Prometheus (an otel-lgtm
+  # recreate, a stop over 5 minutes) never reads old totals as new (QA's F1). Each series is counted from its birth (P-0), never with rate().
   - orgId: 1
     name: voidforge-errors
     folder: Voidforge
@@ -119,7 +123,7 @@ groups:
               refId: A
               instant: true
               expr: >-
-                sum(((http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} - http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m) or (http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} unless http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m))) or on() (sum(((http_server_request_duration_seconds_count{job="voidforge-server"} - http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) or (http_server_request_duration_seconds_count{job="voidforge-server"} unless http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m))) * 0)
+                sum(((http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} - http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m) or ((http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} unless http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m) and on(instance) ((time() - voidforge_process_start_time_seconds < 300 + 15) or voidforge_process_start_time_seconds offset 5m)))) or on() (sum(((http_server_request_duration_seconds_count{job="voidforge-server"} - http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) or ((http_server_request_duration_seconds_count{job="voidforge-server"} unless http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) and on(instance) ((time() - voidforge_process_start_time_seconds < 300 + 15) or voidforge_process_start_time_seconds offset 5m)))) * 0)
           - refId: B
             datasourceUid: prometheus
             relativeTimeRange: {from: 600, to: 0}
@@ -127,7 +131,7 @@ groups:
               refId: B
               instant: true
               expr: >-
-                sum(((http_server_request_duration_seconds_count{job="voidforge-server"} - http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) or (http_server_request_duration_seconds_count{job="voidforge-server"} unless http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m))) >= 20
+                sum(((http_server_request_duration_seconds_count{job="voidforge-server"} - http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) or ((http_server_request_duration_seconds_count{job="voidforge-server"} unless http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) and on(instance) ((time() - voidforge_process_start_time_seconds < 300 + 15) or voidforge_process_start_time_seconds offset 5m)))) >= 20
           - refId: D
             datasourceUid: prometheus
             relativeTimeRange: {from: 600, to: 0}
@@ -135,7 +139,7 @@ groups:
               refId: D
               instant: true
               expr: >-
-                topk(1, sum by (error_type) (((http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} - http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m) or (http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} unless http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m)))) or on() (sum(((http_server_request_duration_seconds_count{job="voidforge-server"} - http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) or (http_server_request_duration_seconds_count{job="voidforge-server"} unless http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m))) * 0)
+                topk(1, sum by (error_type) (((http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} - http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m) or ((http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} unless http_server_request_duration_seconds_count{job="voidforge-server", http_response_status_code=~"5..", http_response_status_code!="503"} offset 5m) and on(instance) ((time() - voidforge_process_start_time_seconds < 300 + 15) or voidforge_process_start_time_seconds offset 5m))))) or on() (sum(((http_server_request_duration_seconds_count{job="voidforge-server"} - http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) or ((http_server_request_duration_seconds_count{job="voidforge-server"} unless http_server_request_duration_seconds_count{job="voidforge-server"} offset 5m) and on(instance) ((time() - voidforge_process_start_time_seconds < 300 + 15) or voidforge_process_start_time_seconds offset 5m)))) * 0)
           - refId: C
             datasourceUid: __expr__
             model:
@@ -156,8 +160,9 @@ groups:
             500, 502 and 504 answers, by the request duration histogram's count: a panic, a
             dependency timeout (dex_timeout, create_timeout), a database failure. It fires at 3
             or more in 5 minutes held for 1 minute, and resolves about 5 minutes after the last.
-            Under 20 requests in 5 minutes it is NoData. vf-api's '5xx by status and cause'
-            shows them, 503s included. It notifies no one until the deployment plan routes it
+            Under 20 requests in 5 minutes it is NoData, which Grafana's alertmanager holds as an
+            active DatasourceNoData alert for this rule: route or mute it on purpose. vf-api's
+            '5xx by status and cause' shows them, 503s included. It notifies no one until the deployment plan routes it
             (D-081).
         labels:
           voidforge: errors

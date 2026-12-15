@@ -71,7 +71,8 @@ def run(grafana, target, ds, start, end, step=15):
     proxy = grafana + "/api/datasources/proxy/uid/"
     if ds == "prometheus":
         # Grafana's $__interval is the step it renders at (P7.6a's count-from-birth panels).
-        expr = target["expr"].replace("$__interval", "%ds" % math.ceil(step))
+        expr = target["expr"].replace("$__interval_ms", "%d" % (math.ceil(step) * 1000))
+        expr = expr.replace("$__interval", "%ds" % math.ceil(step))
         q = {"query": expr, "start": start, "end": end, "step": step}
         status, body = get(proxy + "prometheus/api/v1/query_range?" + urllib.parse.urlencode(q))
         if status != 200 or body.get("status") != "success":
@@ -94,11 +95,15 @@ def run(grafana, target, ds, start, end, step=15):
     if ds == "tempo":
         q = {"q": target["query"].replace("$player", PLAYER), "start": int(start),
              "end": int(end), "limit": 20}
+        if target.get("spss"):
+            q["spss"] = target["spss"]
         status, body = get(proxy + "tempo/api/search?" + urllib.parse.urlencode(q))
         if status != 200 or "traces" not in body:
             return "error", body.get("error", body if status == 200 else status)
         n = len(body["traces"])
-        return ("data" if n else "empty"), "%d traces" % n
+        spans = sum(len(ss.get("spans", [])) for t in body["traces"]
+                    for ss in t.get("spanSets") or [t.get("spanSet") or {}])
+        return ("data" if n else "empty"), "%d traces, %d spans" % (n, spans)
     return "error", "unknown datasource %s" % ds
 
 
