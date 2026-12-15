@@ -8,12 +8,14 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Instant;
 
 use sqlx::PgPool;
 use voidforge_core::state::PlayerId;
 
 use crate::fence::WriteFence;
 use crate::log::{parse_player_uuid, player_uuid};
+use crate::timing::{Observe, Wait};
 
 /// Why an account could not be found or created.
 #[derive(Debug, thiserror::Error)]
@@ -112,13 +114,19 @@ pub trait AccountStore: Send + Sync + 'static {
 pub struct PgAccounts {
     pool: PgPool,
     fence: Option<Arc<WriteFence>>,
+    /// When set, the lookup's timings go to it (P7.4, D-079).
+    observe: Option<Observe>,
 }
 
 impl PgAccounts {
     /// Accounts over `pool`.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool, fence: None }
+        Self {
+            pool,
+            fence: None,
+            observe: None,
+        }
     }
 
     /// These accounts with every insert behind `fence` (P7.3, D-078): `serve`'s, so a first
@@ -132,19 +140,49 @@ impl PgAccounts {
         }
     }
 
+    /// These accounts, reporting the lookup's acquire and whole call (`account_lookup`) to
+    /// `observe` (P7.4's D5 and D6, D-079).
+    #[must_use]
+    pub fn observed(self, observe: Observe) -> Self {
+        Self {
+            observe: Some(observe),
+            ..self
+        }
+    }
+
     /// Accounts over a pool that connects on first use, on the runtime that uses it (`serve`,
     /// P3.4s). The URL was checked by the caller; `None` if it is not a Postgres URL.
     #[must_use]
     pub fn lazy_url(url: &str) -> Option<Self> {
         let options: sqlx::postgres::PgConnectOptions = url.parse().ok()?;
         Some(Self::new(
-            sqlx::postgres::PgPoolOptions::new().connect_lazy_with(options),
+            crate::timing::pool_options()
+                .connect_lazy_with(crate::timing::quiet_slow_logs(options)),
         ))
     }
 }
 
 impl AccountStore for PgAccounts {
     async fn lookup_or_create(
+        &self,
+        issuer: &str,
+        subject: &str,
+        fresh: PlayerId,
+    ) -> Result<PlayerId, AccountError> {
+        let started = Instant::now();
+        let found = self.lookup_or_create_timed(issuer, subject, fresh).await;
+        crate::timing::report(
+            self.observe.as_ref(),
+            Wait::Call,
+            "account_lookup",
+            started.elapsed(),
+        );
+        found
+    }
+}
+
+impl PgAccounts {
+    async fn lookup_or_create_timed(
         &self,
         issuer: &str,
         subject: &str,
@@ -186,17 +224,23 @@ impl AccountStore for PgAccounts {
         };
         parse(stored)
     }
-}
 
-impl PgAccounts {
     async fn find(&self, issuer: &str, subject: &str) -> Result<Option<String>, sqlx::Error> {
+        let acquiring = Instant::now();
+        let mut connection = self.pool.acquire().await?;
+        crate::timing::report(
+            self.observe.as_ref(),
+            Wait::Acquire,
+            "account_lookup",
+            acquiring.elapsed(),
+        );
         sqlx::query_scalar!(
             r#"SELECT player_id::text AS "player_id!" FROM accounts
                WHERE issuer = $1 AND subject = $2"#,
             issuer,
             subject,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *connection)
         .await
     }
 }

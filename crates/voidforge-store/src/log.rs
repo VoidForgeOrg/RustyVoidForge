@@ -14,6 +14,7 @@
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -22,6 +23,7 @@ use voidforge_core::state::{DomainEvent, PlayerId};
 
 use crate::fence::{WriteFence, Writing};
 use crate::snapshot::EngineBuild;
+use crate::timing::{Observe, Operation, Wait};
 
 /// What a record is (the `kind` column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -757,6 +759,8 @@ pub struct PgLog {
     pool: PgPool,
     /// When set, every write passes it (P7.3, D-078): `serve`'s host log.
     fence: Option<Arc<WriteFence>>,
+    /// When set, the timings of the host's calls go to it (P7.4, D-079).
+    observe: Option<Observe>,
 }
 
 impl PgLog {
@@ -765,7 +769,11 @@ impl PgLog {
     /// it with [`PgLog::lazy`] inside the host's store constructor.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool, fence: None }
+        Self {
+            pool,
+            fence: None,
+            observe: None,
+        }
     }
 
     /// This log, with every write passing `fence` (P7.3, D-078): `append` and `write_snapshot`
@@ -776,6 +784,20 @@ impl PgLog {
             fence: Some(fence),
             ..self
         }
+    }
+
+    /// This log, reporting its acquires and its host calls (`keys`, `append`, `snapshot`) to
+    /// `observe` (P7.4's D5 and D6, D-079).
+    #[must_use]
+    pub fn observed(self, observe: Observe) -> Self {
+        Self {
+            observe: Some(observe),
+            ..self
+        }
+    }
+
+    fn report(&self, wait: Wait, operation: Operation, started: Instant) {
+        crate::timing::report(self.observe.as_ref(), wait, operation, started.elapsed());
     }
 
     /// Starts a write: a guard when fenced, refused once the fence is closed.
@@ -800,10 +822,14 @@ impl PgLog {
     /// inside a tokio runtime (the engine host calls its store constructor inside its own).
     #[must_use]
     pub fn lazy(options: sqlx::postgres::PgConnectOptions) -> Self {
-        let pool = sqlx::postgres::PgPoolOptions::new()
+        let pool = crate::timing::pool_options()
             .max_connections(1)
-            .connect_lazy_with(options);
-        Self { pool, fence: None }
+            .connect_lazy_with(crate::timing::quiet_slow_logs(options));
+        Self {
+            pool,
+            fence: None,
+            observe: None,
+        }
     }
     /// [`PgLog::lazy`] from a database URL (the replay tool's `--database-url`).
     ///
@@ -824,89 +850,25 @@ impl LogStore for PgLog {
     }
 
     async fn append(&mut self, records: &[LogRecord]) -> Result<(), LogError> {
-        let writing = self.writing()?;
-        let mut tx = self.pool.begin().await?;
-        for r in records {
-            let json = r.json()?;
-            let rules_version =
-                i32::try_from(r.rules_version).map_err(|_| LogError::Unrepresentable {
-                    seq: r.seq,
-                    what: format!("rules version {} exceeds i32", r.rules_version),
-                })?;
-            let player = r.player.map(player_uuid);
-            sqlx::query!(
-                r#"INSERT INTO log_records
-                       (seq, kind, game_time, wall_time, player_id, idempotency_key, payload,
-                        outcome, events, rules_version, engine_build)
-                   VALUES ($1, $2, $3, 'epoch'::timestamptz + $4::bigint * interval '1 millisecond',
-                           $5::text::uuid, $6, $7::text::jsonb, $8::text::jsonb, $9::text::jsonb,
-                           $10, $11)"#,
-                r.seq,
-                r.kind.as_str(),
-                r.game_time,
-                r.wall_time_ms,
-                player,
-                r.idempotency_key.as_ref().map(IdempotencyKey::as_str),
-                json.payload,
-                json.outcome,
-                json.events,
-                rules_version,
-                r.engine_build.as_str(),
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
-        Self::commit(tx, writing.as_ref()).await
+        let started = Instant::now();
+        let appended = self.append_timed(records).await;
+        self.report(Wait::Call, "append", started);
+        appended
     }
 
     async fn records(&mut self) -> Result<Vec<LogRecord>, LogError> {
-        sqlx::query_as!(
-            Row,
-            r#"SELECT seq, kind, game_time,
-                      (extract(epoch FROM wall_time) * 1000)::bigint AS "wall_time_ms!",
-                      player_id::text AS player_id, idempotency_key,
-                      payload::text AS "payload!", outcome::text AS "outcome!",
-                      events::text AS "events!", rules_version, engine_build
-               FROM log_records ORDER BY seq"#
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(Row::into_record)
-        .collect()
+        self.all_records().await
     }
 
     async fn find_keys(
         &mut self,
         keys: &[(PlayerId, IdempotencyKey)],
     ) -> Result<Vec<LogRecord>, LogError> {
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
-        let players: Vec<String> = keys.iter().map(|(p, _)| player_uuid(*p)).collect();
-        let names: Vec<String> = keys.iter().map(|(_, k)| k.as_str().to_owned()).collect();
-        // One indexed lookup on UNIQUE (player_id, idempotency_key) for the whole turn.
-        sqlx::query_as!(
-            Row,
-            r#"SELECT seq, kind, game_time,
-                      (extract(epoch FROM wall_time) * 1000)::bigint AS "wall_time_ms!",
-                      player_id::text AS player_id, idempotency_key,
-                      payload::text AS "payload!", outcome::text AS "outcome!",
-                      events::text AS "events!", rules_version, engine_build
-               FROM log_records
-               WHERE (player_id, idempotency_key) IN
-                     (SELECT p::uuid, k FROM unnest($1::text[], $2::text[]) AS u(p, k))
-               ORDER BY seq"#,
-            &players,
-            &names,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(Row::into_record)
-        .collect()
+        let started = Instant::now();
+        let found = self.find_keys_timed(keys).await;
+        self.report(Wait::Call, "keys", started);
+        found
     }
-
     async fn keyed_since(&mut self, since: i64) -> Result<Vec<LogRecord>, LogError> {
         sqlx::query_as!(
             Row,
@@ -946,29 +908,11 @@ impl LogStore for PgLog {
     }
 
     async fn write_snapshot(&mut self, row: &SnapshotRow) -> Result<(), LogError> {
-        let rules_version =
-            i32::try_from(row.rules_version).map_err(|_| LogError::Unrepresentable {
-                seq: row.seq,
-                what: format!("rules version {} exceeds i32", row.rules_version),
-            })?;
-        // A transaction, so the fence's pre-commit check covers the snapshot too (D-078).
-        let writing = self.writing()?;
-        let mut tx = self.pool.begin().await?;
-        sqlx::query!(
-            r#"INSERT INTO snapshots (seq, game_time, rules_version, engine_build, state_hash, payload)
-               VALUES ($1, $2, $3, $4, $5, $6)"#,
-            row.seq,
-            row.game_time,
-            rules_version,
-            row.engine_build,
-            row.state_hash,
-            row.payload,
-        )
-        .execute(&mut *tx)
-        .await?;
-        Self::commit(tx, writing.as_ref()).await
+        let started = Instant::now();
+        let written = self.write_snapshot_timed(row).await;
+        self.report(Wait::Call, "snapshot", started);
+        written
     }
-
     async fn latest_snapshot(
         &mut self,
         build: Option<&str>,
@@ -1044,5 +988,119 @@ impl LogStore for PgLog {
             })
         })
         .transpose()
+    }
+}
+
+impl PgLog {
+    async fn append_timed(&self, records: &[LogRecord]) -> Result<(), LogError> {
+        let writing = self.writing()?;
+        let acquiring = Instant::now();
+        let mut tx = self.pool.begin().await?;
+        self.report(Wait::Acquire, "append", acquiring);
+        for r in records {
+            let json = r.json()?;
+            let rules_version =
+                i32::try_from(r.rules_version).map_err(|_| LogError::Unrepresentable {
+                    seq: r.seq,
+                    what: format!("rules version {} exceeds i32", r.rules_version),
+                })?;
+            let player = r.player.map(player_uuid);
+            sqlx::query!(
+                r#"INSERT INTO log_records
+                       (seq, kind, game_time, wall_time, player_id, idempotency_key, payload,
+                        outcome, events, rules_version, engine_build)
+                   VALUES ($1, $2, $3, 'epoch'::timestamptz + $4::bigint * interval '1 millisecond',
+                           $5::text::uuid, $6, $7::text::jsonb, $8::text::jsonb, $9::text::jsonb,
+                           $10, $11)"#,
+                r.seq,
+                r.kind.as_str(),
+                r.game_time,
+                r.wall_time_ms,
+                player,
+                r.idempotency_key.as_ref().map(IdempotencyKey::as_str),
+                json.payload,
+                json.outcome,
+                json.events,
+                rules_version,
+                r.engine_build.as_str(),
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        Self::commit(tx, writing.as_ref()).await
+    }
+
+    async fn all_records(&self) -> Result<Vec<LogRecord>, LogError> {
+        sqlx::query_as!(
+            Row,
+            r#"SELECT seq, kind, game_time,
+                      (extract(epoch FROM wall_time) * 1000)::bigint AS "wall_time_ms!",
+                      player_id::text AS player_id, idempotency_key,
+                      payload::text AS "payload!", outcome::text AS "outcome!",
+                      events::text AS "events!", rules_version, engine_build
+               FROM log_records ORDER BY seq"#
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Row::into_record)
+        .collect()
+    }
+
+    async fn find_keys_timed(
+        &self,
+        keys: &[(PlayerId, IdempotencyKey)],
+    ) -> Result<Vec<LogRecord>, LogError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let players: Vec<String> = keys.iter().map(|(p, _)| player_uuid(*p)).collect();
+        let names: Vec<String> = keys.iter().map(|(_, k)| k.as_str().to_owned()).collect();
+        // One indexed lookup on UNIQUE (player_id, idempotency_key) for the whole turn.
+        sqlx::query_as!(
+            Row,
+            r#"SELECT seq, kind, game_time,
+                      (extract(epoch FROM wall_time) * 1000)::bigint AS "wall_time_ms!",
+                      player_id::text AS player_id, idempotency_key,
+                      payload::text AS "payload!", outcome::text AS "outcome!",
+                      events::text AS "events!", rules_version, engine_build
+               FROM log_records
+               WHERE (player_id, idempotency_key) IN
+                     (SELECT p::uuid, k FROM unnest($1::text[], $2::text[]) AS u(p, k))
+               ORDER BY seq"#,
+            &players,
+            &names,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Row::into_record)
+        .collect()
+    }
+
+    async fn write_snapshot_timed(&self, row: &SnapshotRow) -> Result<(), LogError> {
+        let rules_version =
+            i32::try_from(row.rules_version).map_err(|_| LogError::Unrepresentable {
+                seq: row.seq,
+                what: format!("rules version {} exceeds i32", row.rules_version),
+            })?;
+        // A transaction, so the fence's pre-commit check covers the snapshot too (D-078).
+        let writing = self.writing()?;
+        let acquiring = Instant::now();
+        let mut tx = self.pool.begin().await?;
+        self.report(Wait::Acquire, "snapshot", acquiring);
+        sqlx::query!(
+            r#"INSERT INTO snapshots (seq, game_time, rules_version, engine_build, state_hash, payload)
+               VALUES ($1, $2, $3, $4, $5, $6)"#,
+            row.seq,
+            row.game_time,
+            rules_version,
+            row.engine_build,
+            row.state_hash,
+            row.payload,
+        )
+        .execute(&mut *tx)
+        .await?;
+        Self::commit(tx, writing.as_ref()).await
     }
 }

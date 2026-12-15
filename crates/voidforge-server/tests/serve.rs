@@ -2998,3 +2998,83 @@ async fn a_silent_postgres_is_told_from_a_paused_serve(pool: PgPool) {
         "{stderr}"
     );
 }
+
+/// D5 (P7.4, D-079): a slow append and a slow key lookup are each one WARN in our words, with a
+/// fixed operation, inside the call's span (`host.append`, `host.keys`); sqlx's slow-statement
+/// WARN, with its SQL, is gone. The key lookup waits on a table lock, as in s2 (a).
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_slow_database_call_is_one_warning_in_its_span(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let s = serve(&url, &dex.issuer, &[]);
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    // The key lookup: a lock that blocks even reads, held 1.5 s.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE log_records IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let keyed = request(
+        "POST",
+        s.url("/commands"),
+        Some(token.clone()),
+        Some("slow-keys"),
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    lock.commit().await.unwrap();
+    assert_eq!(keyed.join().unwrap().unwrap().status, 422);
+    // The append: a trigger that sleeps 1.2 s on each record.
+    sqlx::query(
+        "CREATE FUNCTION record_sleeps() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep(1.2); RETURN NEW; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER record_sleeps AFTER INSERT ON log_records
+           FOR EACH ROW EXECUTE FUNCTION record_sleeps()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        call("POST", s.url("/commands"), Some(token), Some("slow-append")).status,
+        422
+    );
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    let slow: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("a database call was slow"))
+        .collect();
+    let keys = slow
+        .iter()
+        .find(|l| l.contains("operation=\"keys\""))
+        .unwrap_or_else(|| panic!("no slow keys line:\n{stderr}"));
+    assert!(
+        keys.contains(" WARN ") && keys.contains("host.keys"),
+        "{keys}"
+    );
+    let append = slow
+        .iter()
+        .find(|l| l.contains("operation=\"append\""))
+        .unwrap_or_else(|| panic!("no slow append line:\n{stderr}"));
+    assert!(
+        append.contains(" WARN ") && append.contains("host.append"),
+        "{append}"
+    );
+    assert!(
+        !stderr.contains("slow statement"),
+        "sqlx's own line: {stderr}"
+    );
+    assert!(
+        !stderr.contains("INSERT INTO"),
+        "no SQL in the log: {stderr}"
+    );
+}

@@ -1084,6 +1084,9 @@ async fn start(
     // API's gate on writing requests.
     let (accounts_fence, gate, board_fence) = (fence.clone(), fence.clone(), fence.clone());
     let config = HostConfig::new(epoch, build);
+    // Our own slow-call lines (P7.4's D5 and D6, D-079): the host's calls and the account lookup.
+    let slow = crate::slow::observe();
+    let host_slow = slow.clone();
     // `spawn` waits for the host to start: a blocking wait, kept off the async workers.
     let (host, task) = tokio::task::block_in_place(|| {
         voidforge_host::spawn(
@@ -1095,6 +1098,7 @@ async fn start(
                 PgLog::lazy_url(&store_url)
                     .expect("the URL is a Postgres URL")
                     .fenced(fence)
+                    .observed(host_slow)
             },
             SystemClock,
             config,
@@ -1109,7 +1113,8 @@ async fn start(
     })?;
     let accounts = PgAccounts::lazy_url(&url)
         .expect("the URL is a Postgres URL")
-        .fenced(accounts_fence);
+        .fenced(accounts_fence)
+        .observed(slow);
     let verifier = Arc::new(TokenVerifier::new(auth.clone()).map_err(|e| {
         fail(
             ServeExit::Input,

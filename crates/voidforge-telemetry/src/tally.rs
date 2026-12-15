@@ -73,6 +73,19 @@ impl Tally {
 
     /// One event of `key` at `now`.
     pub fn record_at(self: &Arc<Self>, key: &'static str, now: Instant) {
+        if self.first_at(key, now) {
+            (self.say)(key, 1);
+        }
+    }
+
+    /// One event of `key`, now; `true` if the caller is to say it now, with its own fields
+    /// (`count` 1). The window's later events are counted and said by the timer, with `say`.
+    pub fn first(self: &Arc<Self>, key: &'static str) -> bool {
+        self.first_at(key, Instant::now())
+    }
+
+    /// [`Tally::first`] at `now`.
+    pub fn first_at(self: &Arc<Self>, key: &'static str, now: Instant) -> bool {
         let (say_now, arm) = {
             let mut keys = self.keys();
             let state = keys.entry(key).or_default();
@@ -89,12 +102,10 @@ impl Tally {
                 (false, arm)
             }
         };
-        if say_now {
-            (self.say)(key, 1);
-        }
         if arm {
             self.arm(key);
         }
+        say_now
     }
 
     /// Starts `key`'s timer.
@@ -225,6 +236,18 @@ mod tests {
         assert_eq!(lines.len(), 3, "the first, then one per window: {lines:?}");
         assert_eq!(lines[0], ("operation", 1));
         assert!(lines[1..].iter().all(|&(_, n)| n > 1), "{lines:?}");
+    }
+
+    #[test]
+    fn first_leaves_the_first_line_to_the_caller_and_counts_the_rest() {
+        let every = Duration::from_millis(150);
+        let (tally, said) = tally(every);
+        assert!(tally.first("append"));
+        assert!(!tally.first("append"));
+        assert!(!tally.first("append"));
+        assert!(take(&said).is_empty(), "the caller said the first");
+        wait_for(&said, Instant::now() + every + Duration::from_millis(500));
+        assert_eq!(take(&said), [("append", 2)]);
     }
 
     #[test]

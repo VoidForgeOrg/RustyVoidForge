@@ -19,6 +19,7 @@ pub mod golden;
 pub mod log;
 pub mod replay;
 pub mod snapshot;
+pub mod timing;
 pub mod usernames;
 pub mod verify;
 
