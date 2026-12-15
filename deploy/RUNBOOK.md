@@ -114,6 +114,8 @@ Where to read it:
 
 `voidforge-server serve` exits with a code that says why (`voidforge-server serve --help` lists them): 0 stopped cleanly, 2 a usage error, 3 refused, 4 an input or database error, recovery or the bind, 6 stopped uncleanly (a second signal, a drain or join timeout, the lost lock). It says why in one ERROR line, `serve stopped`, with `exit` (the code's name), `cause` and `error`; in Loki, `{service_name="voidforge-server"} |= "serve stopped"` finds every one, and with telemetry on, `trace_id=<hex>` names its `serve` trace ([D-079](../docs/decision-log.md#d-079-log-hygiene-one-event-one-line-one-field-convention)).
 
+Grafana's **Voidforge: pipeline and serve presence** dashboard (`vf-pipeline`) shows when serve was present, its stops by cause (and its clean stops), an unclean last stop, and whether the collector was up at the time; the rule `vf-serve-absent` fires about 75 to 105 s after serve's last export, and notifies no one ([D-080](../docs/decision-log.md#d-080-dashboards-and-the-absence-rules)).
+
 | `cause` | Exit | What it means | What to do |
 |---|---|---|---|
 | `usage` | 2 | A setting was refused before anything started (the token checks, dex's address, the invite) | Fix the flag or variable `error` names |
