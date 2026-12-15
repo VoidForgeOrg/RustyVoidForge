@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""The privacy scan (P7.4, D-079): no secret or personal data in a run's logs.
+
+It reads two places:
+- stderr files (serve, web, bots): `--files PATH ...`, and `--stderr SERVICE=PATH`, which is
+  scanned and also sets the floor for that service's Loki count (see below);
+- Loki, through Grafana's datasource proxy, for a window: every `service_name` except dex's
+  own (dex's log is P7.6d's, D11).
+
+It flags:
+- any email address (`@example.test` and `@voidforge.test` included);
+- a JWT (`eyJ…`), `Bearer `, `invite=`;
+- a URL with a password in it (`://name:secret@`);
+- ` at line N`, Postgres's position suffix (D4: the checked error never carries it);
+- every `--known` value, literally: the run's invite, passwords, usernames, dex subjects, the
+  web's client secret, the database password.
+
+Two bars keep it honest:
+- **A truncated read is never clean.** Loki is paged by time, under the page limit, until a page
+  comes back short, and each `--stderr` service's Loki total must be at least the number of
+  tracing lines in its stderr file (lines printed with no subscriber never reach Loki). Short of
+  that, there's no verdict.
+- **The positive control goes through the same path.** Before reading Loki, the scan posts one
+  OTLP/HTTP log record to the collector, as voidforge-server, holding a canary email, a JWT-shaped
+  token and the invite under a run-unique marker. The Loki read must return it with each of those
+  flagged, or there's no verdict. The control's own hits aren't findings.
+
+Exit: 0 clean; 1 findings (each printed with where it was, the matched value masked); 2 usage;
+3 no verdict (a truncated read, or the control not found).
+
+Usage:
+  privacy_scan.py [--files PATH ...] [--stderr SERVICE=PATH ...] [--known VALUE ...]
+                  [--loki] [--grafana URL] [--otlp URL] [--minutes N] [--page N]
+  privacy_scan.py --self-test
+"""
+
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+import uuid
+
+GRAFANA = "http://127.0.0.1:3000"
+OTLP = "http://127.0.0.1:4318"
+SERVE = "voidforge-server"
+QUERY = '{service_name=~".+", service_name!~"dex.*"}'
+CONTROL_WAIT_S = 60
+
+PATTERNS = [
+    ("an email address", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")),
+    ("a JWT", re.compile(r"eyJ[A-Za-z0-9_-]{6,}")),
+    ("a bearer token", re.compile(r"Bearer ")),
+    ("an invite parameter", re.compile(r"invite=")),
+    ("a password in a URL", re.compile(r"://[^/\s:@\"']+:[^/\s@\"']+@")),
+    ("Postgres's position suffix", re.compile(r" at line \d+")),
+]
+TRACING_LINE = re.compile(r"^\S+\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def mask(value):
+    return value if len(value) <= 4 else value[:2] + "…" + value[-2:]
+
+
+def hits(text, known):
+    """Each (what, value) found in `text`."""
+    found = []
+    for what, pattern in PATTERNS:
+        for m in pattern.finditer(text):
+            found.append((what, m.group(0)))
+    for value in known:
+        if value and value in text:
+            found.append(("a known value", value))
+    return found
+
+
+# --- stderr files ---
+
+def scan_file(path, known):
+    findings, tracing_lines = [], 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            line = ANSI.sub("", line)
+            if TRACING_LINE.match(line):
+                tracing_lines += 1
+            for what, value in hits(line, known):
+                findings.append("%s:%d: %s (%s)" % (path, n, what, mask(value)))
+    return findings, tracing_lines
+
+
+# --- Loki, through Grafana ---
+
+def get_json(url, headers=None):
+    request = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.load(response)
+
+
+def loki_entries(grafana, start_ns, end_ns, page):
+    """Every entry in the window, paged forward by time; (entries, truncated_reason)."""
+    seen, entries, cursor = set(), [], start_ns
+    while True:
+        url = grafana + "/api/datasources/proxy/uid/loki/loki/api/v1/query_range?" + \
+            urllib.parse.urlencode({"query": QUERY, "start": cursor, "end": end_ns,
+                                    "limit": page, "direction": "forward"})
+        data = get_json(url, {"X-Loki-Response-Encoding-Flags": "categorize-labels"})
+        if data.get("status") != "success":
+            return entries, "Loki answered %s" % data.get("status")
+        batch = []
+        for stream in data["data"]["result"]:
+            labels = stream.get("stream", {})
+            for value in stream["values"]:
+                metadata = value[2] if len(value) > 2 else {}
+                batch.append((int(value[0]), labels, value[1], metadata))
+        fresh = 0
+        for ts, labels, line, metadata in batch:
+            key = (ts, json.dumps(labels, sort_keys=True), line,
+                   json.dumps(metadata, sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                entries.append((ts, labels, line, metadata))
+                fresh += 1
+        if len(batch) < page:
+            return entries, None
+        latest = max(ts for ts, _, _, _ in batch)
+        if fresh == 0 or latest == cursor and fresh < len(batch):
+            # A full page at one instant: the next page can't move past it.
+            return entries, "a full page of %d lines at one instant; raise --page" % page
+        cursor = latest  # inclusive: the same instant's other lines come again, deduplicated
+
+
+def entry_text(labels, line, metadata):
+    parts = [line] + ["%s=%s" % kv for kv in labels.items()]
+    for group in metadata.values() if isinstance(metadata, dict) else []:
+        if isinstance(group, dict):
+            parts += ["%s=%s" % kv for kv in group.items()]
+    return " ".join(parts)
+
+
+def post_control(otlp, marker, canary):
+    now = str(time.time_ns())
+    body = {"resourceLogs": [{
+        "resource": {"attributes": [
+            {"key": "service.name", "value": {"stringValue": SERVE}}]},
+        "scopeLogs": [{"scope": {"name": "privacy_scan"}, "logRecords": [{
+            "timeUnixNano": now, "observedTimeUnixNano": now,
+            "severityNumber": 13, "severityText": "WARN",
+            "body": {"stringValue": "privacy scan control"},
+            "attributes": [{"key": "privacy_scan_control", "value": {"stringValue": marker}}] +
+                          [{"key": "canary_%d" % i, "value": {"stringValue": v}}
+                           for i, v in enumerate(canary)],
+        }]}],
+    }]}
+    request = urllib.request.Request(otlp + "/v1/logs", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        response.read()
+
+
+def scan_loki(args, known, floors):
+    """(findings, no_verdict_reason)."""
+    marker = "p74-control-" + uuid.uuid4().hex[:12]
+    canary = [marker + "@example.test",
+              "eyJhbGciOiJub25lIn0." + marker.replace("-", "") + ".sig"]
+    invite = args.invite or ("invite-" + marker)
+    canary.append(invite)
+    start_ns = time.time_ns() - args.minutes * 60 * 10**9
+    post_control(args.otlp, marker, canary)
+    deadline = time.monotonic() + args.control_wait
+    while True:
+        end_ns = time.time_ns()
+        entries, truncated = loki_entries(args.grafana, start_ns, end_ns, args.page)
+        if truncated:
+            return [], "a truncated read: " + truncated
+        control = [e for e in entries if marker in entry_text(e[1], e[2], e[3])]
+        if control or time.monotonic() > deadline:
+            break
+        time.sleep(2)
+    if not control:
+        return [], "the positive control never came back from Loki"
+    control_text = entry_text(control[0][1], control[0][2], control[0][3])
+    flagged = {value for _, value in hits(control_text, known + [invite])}
+    missed = [v for v in canary if not any(v in f or f in v for f in flagged)]
+    if missed:
+        return [], "the positive control came back, but the scan missed %s" % \
+            ", ".join(mask(v) for v in missed)
+    findings, counts = [], {}
+    for ts, labels, line, metadata in entries:
+        text = entry_text(labels, line, metadata)
+        if marker in text:
+            continue
+        service = labels.get("service_name", "?")
+        counts[service] = counts.get(service, 0) + 1
+        for what, value in hits(text, known):
+            findings.append("loki %s @%d: %s (%s)" % (service, ts, what, mask(value)))
+    for service, floor in floors.items():
+        if counts.get(service, 0) < floor:
+            return [], ("a truncated read: Loki holds %d of %s's lines in the window, its "
+                        "stderr %d" % (counts.get(service, 0), service, floor))
+    print("loki: %d lines read (%s); the control came back with each value flagged" %
+          (sum(counts.values()), ", ".join("%s %d" % kv for kv in sorted(counts.items()))))
+    return findings, None
+
+
+def run(argv):
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--files", nargs="*", default=[])
+    p.add_argument("--stderr", action="append", default=[], metavar="SERVICE=PATH")
+    p.add_argument("--known", action="append", default=[], metavar="VALUE")
+    p.add_argument("--invite", help="the run's invite: also the control's planted invite")
+    p.add_argument("--loki", action="store_true", help="also read Loki, with the control")
+    p.add_argument("--grafana", default=GRAFANA)
+    p.add_argument("--otlp", default=OTLP)
+    p.add_argument("--minutes", type=int, default=60, help="Loki's window, back from now")
+    p.add_argument("--page", type=int, default=1000)
+    p.add_argument("--control-wait", type=float, default=CONTROL_WAIT_S)
+    args = p.parse_args(argv)
+    known = [k for k in args.known if k] + ([args.invite] if args.invite else [])
+    findings, floors = [], {}
+    for path in args.files:
+        findings += scan_file(path, known)[0]
+    for pair in args.stderr:
+        service, _, path = pair.partition("=")
+        if not path:
+            print("error: --stderr takes SERVICE=PATH", file=sys.stderr)
+            return 2
+        found, lines = scan_file(path, known)
+        findings += found
+        floors[service] = floors.get(service, 0) + lines
+    if not (args.files or args.stderr or args.loki):
+        print("error: nothing to scan", file=sys.stderr)
+        return 2
+    if args.loki:
+        found, no_verdict = scan_loki(args, known, floors)
+        if no_verdict:
+            print("NO VERDICT: " + no_verdict, file=sys.stderr)
+            return 3
+        findings += found
+    elif floors:
+        print("note: --stderr's floor applies to Loki; without --loki it is only scanned")
+    for f in findings:
+        print(f)
+    if findings:
+        print("FAILED: %d finding(s)" % len(findings), file=sys.stderr)
+        return 1
+    print("clean: no secret or personal data found")
+    return 0
+
+
+# --- The self-test: fixtures, a fake collector and a fake Loki behind a fake Grafana. ---
+
+def self_test():
+    import http.server
+    import os
+    import tempfile
+    import threading
+
+    state = {"entries": [], "cap": None, "drop_control": False}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            for rl in body["resourceLogs"]:
+                service = rl["resource"]["attributes"][0]["value"]["stringValue"]
+                for sl in rl["scopeLogs"]:
+                    for r in sl["logRecords"]:
+                        if state["drop_control"]:
+                            continue
+                        attrs = {a["key"]: a["value"]["stringValue"] for a in r["attributes"]}
+                        state["entries"].append((int(r["timeUnixNano"]), service,
+                                                 r["body"]["stringValue"], attrs))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            start, end, limit = int(q["start"][0]), int(q["end"][0]), int(q["limit"][0])
+            rows = sorted(e for e in state["entries"] if start <= e[0] <= end)
+            if state["cap"] is not None:  # a Loki that lost lines; the control still arrives
+                ordinary = [e for e in rows if "privacy_scan_control" not in e[3]]
+                rows = sorted(ordinary[:state["cap"]] +
+                              [e for e in rows if "privacy_scan_control" in e[3]])
+            rows = rows[:limit]
+            streams = {}
+            for ts, service, line, attrs in rows:
+                streams.setdefault(service, []).append(
+                    [str(ts), line, {"structuredMetadata": attrs}])
+            body = {"status": "success", "data": {"resultType": "streams", "result": [
+                {"stream": {"service_name": s}, "values": v} for s, v in streams.items()]}}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d" % server.server_address[1]
+    failures = []
+
+    def expect(name, code, argv, contains=None):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            got = run(argv)
+        if got != code or (contains and contains not in out.getvalue()):
+            failures.append(name)
+            print("FAIL: %s: exit %d (wanted %d)\n%s" % (name, got, code, out.getvalue()))
+        else:
+            print("pass: %s" % name)
+
+    clean_line = ('2026-12-15T10:00:00.000Z  INFO api.request{method=POST route="/commands" '
+                  'player=0193b2c4-0000-7000-8000-000000000001}: voidforge_server: a command '
+                  'was refused code="unknown_order"\n')
+    planted = [
+        ("an email", "alice@example.test"),
+        ("a voidforge.test email", "bob@voidforge.test"),
+        ("a JWT", "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"),
+        ("a bearer token", "authorization: Bearer abc"),
+        ("an invite parameter", "GET /register?invite=abc"),
+        ("a database URL's password", "postgres://voidforge:hunter2@db/voidforge"),
+        ("Postgres's position suffix", 'error="relation x does not exist at line 1"'),
+        ("a known username", "joined as p74walker"),
+        ("a known secret", "secret=WEBSECRETxyz"),
+    ]
+    known = ["--known", "p74walker", "--known", "WEBSECRETxyz"]
+    with tempfile.TemporaryDirectory() as tmp:
+        clean = os.path.join(tmp, "serve.log")
+        with open(clean, "w") as f:
+            f.write(clean_line * 5 + "serve: the flush failed\n")
+        expect("a clean stderr file", 0, ["--files", clean] + known)
+        for name, text in planted:
+            dirty = os.path.join(tmp, "dirty.log")
+            with open(dirty, "w") as f:
+                f.write(clean_line + clean_line.rstrip("\n") + " " + text + "\n")
+            expect("%s is flagged in a file" % name, 1, ["--files", dirty] + known,
+                   contains="dirty.log:2")
+
+        base = time.time_ns() - 10**9
+        lines = [(base + i * 1000, "voidforge-server", clean_line.strip(), {"player": "x"})
+                 for i in range(25)]
+        loki = ["--loki", "--grafana", url, "--otlp", url, "--page", "10",
+                "--control-wait", "0", "--minutes", "5"] + known
+
+        state.update(entries=list(lines), cap=None, drop_control=False)
+        expect("a clean Loki read, paged, with the control", 0,
+               loki + ["--stderr", "voidforge-server=" + clean], contains="came back")
+
+        state.update(entries=list(lines) + [
+            (base + 25 * 1000 + 1, "voidforge-web", "a login", {"email": "eve@example.test"})])
+        expect("a value in structured metadata on page 3 is flagged", 1, loki,
+               contains="voidforge-web")
+
+        state.update(entries=list(lines), cap=7)
+        many = os.path.join(tmp, "many.log")
+        with open(many, "w") as f:
+            f.write(clean_line * 25)
+        expect("a truncated read is no verdict", 3,
+               loki + ["--stderr", "voidforge-server=" + many], contains="truncated")
+
+        state.update(entries=[(base, "voidforge-server", "x", {})] * 12, cap=None)
+        expect("a full page at one instant is no verdict", 3, loki, contains="one instant")
+
+        state.update(entries=list(lines), cap=None, drop_control=True)
+        expect("a control that never comes back is no verdict", 3, loki,
+               contains="never came back")
+    server.shutdown()
+    if failures:
+        print("error: %d self-test case(s) failed" % len(failures), file=sys.stderr)
+        return 1
+    print("ok: privacy_scan.py flags every pattern, pages Loki, and gives no verdict on a "
+          "truncated read or a missing control")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(self_test() if sys.argv[1:] == ["--self-test"] else run(sys.argv[1:]))
