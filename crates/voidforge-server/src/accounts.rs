@@ -152,6 +152,10 @@ impl<A: AccountStore> Players<A> {
                 Ok(player)
             }
             Err(r) => {
+                // The last homeworld taken between the read and the join: the same WARN.
+                if r == Rejection::NoFreeHomeworld {
+                    self.full.record(r.code());
+                }
                 tracing::info!(player = %player_uuid(id), code = r.code(), "join refused");
                 Err(PlayerError::Refused(r))
             }
