@@ -3032,6 +3032,7 @@ name = "voidforge-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "log",
  "postcard",
  "proptest",
  "serde",

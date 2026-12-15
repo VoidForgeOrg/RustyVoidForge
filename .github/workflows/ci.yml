@@ -87,6 +87,11 @@ jobs:
         run: |
           python3 .github/scripts/check-images.py --static
           python3 .github/scripts/test-check-images.py
+      - name: The log-line convention and the privacy scan, with their planted breaks (P7.4, D-079)
+        run: |
+          python3 .github/scripts/check-log-lines.py
+          python3 .github/scripts/check-log-lines.py --self-test
+          python3 deploy/privacy_scan.py --self-test
       - name: The nightly's permissions, report path and readiness waits, and their regression cases (P5.3, D-066)
         run: |
           python3 .github/scripts/check-nightly.py

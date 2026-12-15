@@ -351,6 +351,17 @@ impl HostTask {
 
 type Started = std::sync::mpsc::SyncSender<Result<(), Fatal>>;
 
+/// Why a snapshot wasn't written.
+#[derive(Debug, thiserror::Error)]
+enum Unwritten {
+    /// Encoding it failed.
+    #[error("{0}")]
+    Encode(String),
+    /// The store refused or failed.
+    #[error("{0}")]
+    Store(LogError),
+}
+
 /// Starts a host owning `world`, appending to the store that `make_store` creates. The log's
 /// existing records come first: sequence numbers continue after them, and the World must not be
 /// behind the last one (P2.5's recovery provides the World that matches the log).
@@ -795,7 +806,16 @@ impl<S: LogStore, C: Clock> Host<S, C> {
             self.instruments.append(started.elapsed());
             drop(shared);
             if let Err(e) = appended {
-                tracing::error!(error = %e, "append failed; the host stops");
+                if matches!(e, LogError::Fenced(_)) {
+                    // serve lost its lock and is exiting (D-078): a refused write is part of the
+                    // exit, not a fault (P7.4's carries, D-079). The host still stops.
+                    tracing::info!(
+                        outcome = "fenced",
+                        "append refused: writes are fenced; the host stops"
+                    );
+                } else {
+                    tracing::error!(error = %e, "append failed; the host stops");
+                }
                 return Err(Fatal::Append(e));
             }
             self.stats.appends.fetch_add(1, Ordering::Relaxed);
@@ -850,9 +870,9 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                     .write_snapshot(&SnapshotRow::new(seq, &snap))
                     .instrument(span.clone())
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(Unwritten::Store)
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(Unwritten::Encode(e.to_string())),
         };
         match written {
             Ok(()) => {
@@ -862,6 +882,15 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                 self.stats.snapshots.fetch_add(1, Ordering::Relaxed);
                 self.last_snapshot_seq = Some(seq);
                 self.since_snapshot = 0;
+            }
+            // The fence refused it (P7.3, D-078): serve is stopping, not failing. Never written,
+            // never a failure, branched on the type (P7.4's carry (b), D-079).
+            Err(Unwritten::Store(LogError::Fenced(_))) => {
+                tracing::info!(
+                    seq,
+                    outcome = "fenced",
+                    "snapshot skipped: writes are fenced"
+                );
             }
             Err(error) => {
                 self.stats.snapshot_failures.fetch_add(1, Ordering::Relaxed);

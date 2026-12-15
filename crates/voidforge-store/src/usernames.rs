@@ -117,7 +117,8 @@ impl PgUsernames {
     pub fn lazy_url(url: &str) -> Option<Self> {
         let options: sqlx::postgres::PgConnectOptions = url.parse().ok()?;
         Some(Self::new(
-            sqlx::postgres::PgPoolOptions::new().connect_lazy_with(options),
+            crate::timing::pool_options()
+                .connect_lazy_with(crate::timing::quiet_slow_logs(options)),
         ))
     }
 

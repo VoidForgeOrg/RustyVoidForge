@@ -73,43 +73,51 @@ fn main() -> ExitCode {
     }
 }
 
-fn fail(message: &str) -> ExitCode {
-    tracing::error!("{message}");
-    eprintln!("{SERVICE}: {message}");
+/// Logs the stop's one line (P7.4's D2, D-079): `web stopped`, a closed `cause` (config,
+/// start_failed, bind_failed, serving_failed, drain_timeout, second_signal) and the error. No stderr copy.
+fn fail(cause: &'static str, error: &dyn std::fmt::Display) -> ExitCode {
+    tracing::error!(cause, error = %error, "web stopped");
     ExitCode::FAILURE
 }
 
 fn run(args: Args, version: axum::body::Bytes) -> ExitCode {
     let config = match args.into_config(std::env::var(SECRET_ENV).ok()) {
         Ok(c) => c,
-        Err(e) => return fail(&format!("bad configuration: {e}")),
+        Err(e) => return fail("config", &format_args!("bad configuration: {e}")),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
         Ok(r) => r,
-        Err(e) => return fail(&format!("the async runtime: {e}")),
+        Err(e) => return fail("start_failed", &format_args!("the async runtime: {e}")),
     };
     let code = runtime.block_on(async move {
         let provider = match Provider::discover(&config).await {
             Ok(p) => p,
-            Err(e) => return fail(&format!("the issuer {}: {e}", config.issuer)),
+            Err(e) => return fail("config", &format_args!("the issuer {}: {e}", config.issuer)),
         };
         let api = match Api::new(config.api_url.clone()) {
             Ok(c) => c,
-            Err(e) => return fail(&format!("the API client: {e}")),
+            Err(e) => return fail("start_failed", &format_args!("the API client: {e}")),
         };
         let (mut interrupt, mut terminate) = match (
             signal(SignalKind::interrupt()),
             signal(SignalKind::terminate()),
         ) {
             (Ok(i), Ok(t)) => (i, t),
-            (Err(e), _) | (_, Err(e)) => return fail(&format!("signal handlers: {e}")),
+            (Err(e), _) | (_, Err(e)) => {
+                return fail("start_failed", &format_args!("signal handlers: {e}"));
+            }
         };
         let listener = match tokio::net::TcpListener::bind(config.bind).await {
             Ok(l) => l,
-            Err(e) => return fail(&format!("listening on {}: {e}", config.bind)),
+            Err(e) => {
+                return fail(
+                    "bind_failed",
+                    &format_args!("listening on {}: {e}", config.bind),
+                );
+            }
         };
         let state = routes::AppState {
             provider: Arc::new(provider),
@@ -131,7 +139,7 @@ fn run(args: Args, version: axum::body::Bytes) -> ExitCode {
             result = &mut server => {
                 return match result {
                     Ok(()) => ExitCode::SUCCESS,
-                    Err(e) => fail(&format!("serving: {e}")),
+                    Err(e) => fail("serving_failed", &format_args!("serving: {e}")),
                 };
             }
             _ = interrupt.recv() => "SIGINT",
@@ -142,11 +150,14 @@ fn run(args: Args, version: axum::body::Bytes) -> ExitCode {
         tokio::select! {
             result = tokio::time::timeout(DRAIN, &mut server) => match result {
                 Ok(Ok(())) => ExitCode::SUCCESS,
-                Ok(Err(e)) => fail(&format!("serving: {e}")),
-                Err(_) => fail("in-flight requests didn't finish within the drain; stopping"),
+                Ok(Err(e)) => fail("serving_failed", &format_args!("serving: {e}")),
+                Err(_) => fail(
+                    "drain_timeout",
+                    &"in-flight requests didn't finish within the drain; stopping",
+                ),
             },
-            _ = interrupt.recv() => fail("a second signal: stopping at once"),
-            _ = terminate.recv() => fail("a second signal: stopping at once"),
+            _ = interrupt.recv() => fail("second_signal", &"a second signal: stopping at once"),
+            _ = terminate.recv() => fail("second_signal", &"a second signal: stopping at once"),
         }
     });
     runtime.shutdown_timeout(Duration::from_secs(1));

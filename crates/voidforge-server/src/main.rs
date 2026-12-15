@@ -143,7 +143,7 @@ fn main() -> ExitCode {
     if let Command::Health { url } = &cli.command {
         return health(url);
     }
-    let telemetry = match voidforge_telemetry::init(SERVICE) {
+    let telemetry = match voidforge_telemetry::init_quieting(SERVICE, serve::QUIET) {
         Ok(telemetry) => telemetry,
         // A bad VOIDFORGE_RELEASE is a usage error, as clap's (D-076).
         Err(error @ voidforge_telemetry::Error::Release(_)) => {

@@ -15,6 +15,10 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+# sqlx's slow-statement and slow-acquire levels (P7.4's D5 and D6, D-079).
+log.workspace = true
+# Bounds the one direct connect after a pool timeout at open (P7.4's G6.4, D-079).
+tokio.workspace = true
 
 [dev-dependencies]
 # Harness worlds for the codec and determinism tests (D-035): testkit is dev-only, and worldgen gives

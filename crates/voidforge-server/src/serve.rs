@@ -52,6 +52,12 @@
 //! Every exit (P7.3, D-078) closes the `serve` span, flushes traces, metrics and logs within
 //! [`EXIT_BOUND`] (a signal ends the flush at once) and calls [`std::process::exit`] with
 //! `serve`'s own code: a collector that is down holds no exit longer.
+//!
+//! Every exit is one ERROR, `serve stopped`, with its `exit`, a closed [`Cause`] and the `error`
+//! (P7.4, D-079). The lock watch tells its two silences apart by its timer's lateness
+//! ([`watched`]): on time, Postgres didn't answer; late, the process was paused or its runtime
+//! blocked. Recovery says when it replayed records past the newest snapshot, and records the
+//! numbers on `serve`.
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -115,6 +121,14 @@ pub const EXIT_BOUND: Duration = Duration::from_secs(3);
 /// How long, inside [`EXIT_BOUND`], a lost lock's exit waits for writes in flight to end before
 /// giving up on the flush and exiting at once (D-078).
 pub const FENCE_BOUND: Duration = Duration::from_secs(1);
+
+/// What serve's log drops (P7.4's D3, D-079): sqlx's notice that the migrations table already
+/// exists, which every start printed. One filter covers stderr and OTLP alike (D-078).
+pub const QUIET: &[voidforge_telemetry::Quiet] = &[voidforge_telemetry::Quiet {
+    target: "sqlx::postgres::notice",
+    level: tracing::Level::INFO,
+    contains: "_sqlx_migrations",
+}];
 
 /// The binary, on the `serve` span.
 const BINARY: &str = "voidforge-server";
@@ -253,6 +267,86 @@ pub enum ServeExit {
     Unclean = 6,
 }
 
+impl ServeExit {
+    /// The exit's label on the `serve stopped` line.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Usage => "usage",
+            Self::Refused => "refused",
+            Self::Input => "input",
+            Self::Unclean => "unclean",
+        }
+    }
+}
+
+/// Why `serve` stopped, on its one `serve stopped` line (P7.4, D-079): a closed set, so a reader,
+/// a query or a panel can count by it. `error` carries the detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// A setting refused before anything starts: the token checks, dex's address, the invite.
+    Usage,
+    /// The rules file can't be read or parsed.
+    Rules,
+    /// No universe, no recorded epoch, or one outside the window.
+    NoUniverse,
+    /// `--database-url` isn't a Postgres URL.
+    DatabaseUrl,
+    /// The database refused or failed while opening or taking the universe (G6.4 names why).
+    Database,
+    /// Another serve holds the universe.
+    LockHeld,
+    /// Recovery refused the universe: another rules version, or no snapshot.
+    RecoveryRefused,
+    /// Recovery failed: a record or snapshot it can't use.
+    RecoveryFailed,
+    /// Something the process needs couldn't start: a runtime, the signal handlers, the engine
+    /// build, the host's thread, the token checks.
+    StartFailed,
+    /// The listener couldn't bind.
+    BindFailed,
+    /// The universe's lock connection failed (s1 iv: terminated).
+    LockLost,
+    /// The lock watch ran late past its bound: the process was paused, or its runtime blocked
+    /// (G2.5).
+    LockWatchLate,
+    /// Postgres didn't answer the lock watch within its bound, though the watch ran (G2.5).
+    PostgresSilent,
+    /// A second signal during the shutdown.
+    SecondSignal,
+    /// The host failed: it stopped on an error, its thread failed, or it didn't stop in time.
+    HostFailed,
+    /// The stop wasn't clean: the drain cut requests off, the host or server ended on its own,
+    /// or the final snapshot isn't confirmed at the log head.
+    UncleanStop,
+}
+
+impl Cause {
+    /// The label on the line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::Rules => "rules",
+            Self::NoUniverse => "no_universe",
+            Self::DatabaseUrl => "database_url",
+            Self::Database => "database",
+            Self::LockHeld => "lock_held",
+            Self::RecoveryRefused => "recovery_refused",
+            Self::RecoveryFailed => "recovery_failed",
+            Self::StartFailed => "start_failed",
+            Self::BindFailed => "bind_failed",
+            Self::LockLost => "lock_lost",
+            Self::LockWatchLate => "lock_watch_late",
+            Self::PostgresSilent => "postgres_silent",
+            Self::SecondSignal => "second_signal",
+            Self::HostFailed => "host_failed",
+            Self::UncleanStop => "unclean_stop",
+        }
+    }
+}
+
 /// Why serving stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -269,7 +363,14 @@ enum Stop {
 /// [`std::process::exit`], so no exporter's drop can hold it. A signal during the flush ends it at
 /// once. The exit code is always `serve`'s own.
 pub fn run(args: &ServeArgs, telemetry: &voidforge_telemetry::Telemetry) -> ! {
-    let span = tracing::info_span!("serve", binary = BINARY);
+    // Recovery records what it measured on `serve` (G1.2, D-079).
+    let span = tracing::info_span!(
+        "serve",
+        binary = BINARY,
+        snapshot_seq = tracing::field::Empty,
+        last_seq = tracing::field::Empty,
+        replayed = tracing::field::Empty,
+    );
     // The control runtime lives for the whole process: it owns the one signal stream, the
     // universe's lock, and every step of the shutdown, so no signal ever falls between phases.
     let control = match tokio::runtime::Builder::new_current_thread()
@@ -278,7 +379,13 @@ pub fn run(args: &ServeArgs, telemetry: &voidforge_telemetry::Telemetry) -> ! {
     {
         Ok(runtime) => runtime,
         Err(e) => {
-            let exit = span.in_scope(|| fail(ServeExit::Input, &format!("runtime: {e}")));
+            let exit = span.in_scope(|| {
+                fail(
+                    ServeExit::Input,
+                    Cause::StartFailed,
+                    &format_args!("runtime: {e}"),
+                )
+            });
             end(span, telemetry, exit, None, None)
         }
     };
@@ -286,7 +393,13 @@ pub fn run(args: &ServeArgs, telemetry: &voidforge_telemetry::Telemetry) -> ! {
     let mut signals = match control.block_on(async { Signals::new() }) {
         Ok(signals) => signals,
         Err(e) => {
-            let exit = span.in_scope(|| fail(ServeExit::Input, &format!("signal handlers: {e}")));
+            let exit = span.in_scope(|| {
+                fail(
+                    ServeExit::Input,
+                    Cause::StartFailed,
+                    &format_args!("signal handlers: {e}"),
+                )
+            });
             end(span, telemetry, exit, None, None)
         }
     };
@@ -379,14 +492,15 @@ struct Started {
     seq: i64,
 }
 
-/// Logs the failure, puts it on stderr, and returns its exit.
-fn fail(exit: ServeExit, message: &str) -> ServeExit {
-    tracing::error!(message);
-    let label = match exit {
-        ServeExit::Refused => "REFUSED",
-        _ => "ERROR",
-    };
-    eprintln!("voidforge-server serve: {label}: {message}");
+/// Logs the exit's one line (P7.4, D-079: one event, one line; the evaluation's D1) and returns
+/// the exit.
+fn fail(exit: ServeExit, cause: Cause, error: &dyn std::fmt::Display) -> ServeExit {
+    tracing::error!(
+        exit = exit.label(),
+        cause = cause.as_str(),
+        error = %error,
+        "serve stopped"
+    );
     exit
 }
 
@@ -416,20 +530,19 @@ impl Signals {
 fn second_signal(name: &str, during: &str) -> ServeExit {
     fail(
         ServeExit::Unclean,
-        &format!(
-            "second signal ({name}) {during}: stopping without waiting; recovery replays the log from the last snapshot"
+        Cause::SecondSignal,
+        &format_args!(
+            "a second {name} {during}: stopping without waiting; recovery replays the log from the last snapshot"
         ),
     )
 }
 
 /// A signal before serving (R1-G4, D-065): the host never started, so nothing was written; exit 0.
-fn stopped_before_serving(name: &str, during: &str) -> ServeExit {
+fn stopped_before_serving(name: &str, phase: &'static str) -> ServeExit {
     tracing::info!(
         signal = name,
-        "stopped {during}, before serving; nothing was written"
-    );
-    eprintln!(
-        "voidforge-server serve: {name} {during}: stopped before serving; nothing was written"
+        phase,
+        "stopped before serving; nothing was written"
     );
     ServeExit::Clean
 }
@@ -442,7 +555,7 @@ fn stopped_before_serving(name: &str, during: &str) -> ServeExit {
 /// A spawned task, not a future polled inside `serve` (G7.1, D-078): sqlx wraps each query in the
 /// span current when it starts, so a watch polled inside `serve` held a clone of it in the query
 /// left in flight, and `serve` was never exported. A task is polled outside every span.
-struct Held(Option<tokio::task::JoinHandle<String>>);
+struct Held(Option<tokio::task::JoinHandle<LockLoss>>);
 
 impl Held {
     /// Starts watching `lock`. Call it on the control runtime.
@@ -451,11 +564,13 @@ impl Held {
     }
 
     /// Resolves once the lock is lost, with why.
-    async fn lost(&mut self) -> String {
+    async fn lost(&mut self) -> LockLoss {
         match self.0.as_mut() {
-            Some(watch) => watch
-                .await
-                .unwrap_or_else(|e| format!("the universe's lock watch ended: {e}")),
+            Some(watch) => watch.await.unwrap_or_else(|e| LockLoss {
+                cause: Cause::LockLost,
+                error: format!("the universe's lock watch ended: {e}"),
+                elapsed: None,
+            }),
             None => std::future::pending().await,
         }
     }
@@ -469,17 +584,100 @@ impl Held {
     }
 }
 
+/// How late past [`LOCK_WATCH_BOUND`] the watch's timer may fire and still count as on time
+/// (G2.5, D-079). A running runtime fires it within milliseconds; a paused process, or a runtime
+/// blocked by a call, fires it late by about the pause.
+pub const LATE_MARGIN: Duration = Duration::from_secs(1);
+
+/// How a watch that ran past its bound is read (G2.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watched {
+    /// The timer fired on time: Postgres didn't answer.
+    OnTime,
+    /// The timer fired late by `late`: the watch wasn't polled, so the process was paused or its
+    /// runtime blocked. What Postgres did in that time is unknown.
+    Late {
+        /// How far past the bound (elapsed minus the bound; the margin only decides lateness).
+        late: Duration,
+    },
+}
+
+/// Reads a watch that took from `started` to `ended` against `bound`, by the timer's lateness,
+/// never by the total: a 6 s pause and a silent Postgres both take over 5 s (R1, D-079).
+#[must_use]
+pub fn watched(started: Instant, ended: Instant, bound: Duration) -> Watched {
+    let elapsed = ended.saturating_duration_since(started);
+    if elapsed > bound + LATE_MARGIN {
+        Watched::Late {
+            late: elapsed - bound,
+        }
+    } else {
+        Watched::OnTime
+    }
+}
+
+/// Why the lock counts as lost: the exit's cause and detail.
+#[derive(Debug)]
+struct LockLoss {
+    cause: Cause,
+    error: String,
+    /// How long the last watch took, when it timed out.
+    elapsed: Option<Duration>,
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Watches the lock's connection until it fails or stops answering.
-async fn watch_lock(mut lock: UniverseLock) -> String {
+async fn watch_lock(mut lock: UniverseLock) -> LockLoss {
     loop {
-        match tokio::time::timeout(LOCK_WATCH_BOUND, lock.watch(LOCK_WATCH_SECS)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return format!("the universe's lock connection failed: {e}"),
+        let started = Instant::now();
+        let watched_now = tokio::time::timeout(LOCK_WATCH_BOUND, lock.watch(LOCK_WATCH_SECS)).await;
+        let ended = Instant::now();
+        match watched_now {
+            Ok(Ok(())) => {
+                // A pause the process survived: on resuming, the buffered answer won the race with
+                // the timer. Exit 6 is for the timer; this is only said (R1, accepted as cheap).
+                if let Watched::Late { late } = watched(started, ended, LOCK_WATCH_BOUND) {
+                    tracing::warn!(
+                        late_ms = millis(late),
+                        elapsed_ms = millis(ended - started),
+                        bound_ms = millis(LOCK_WATCH_BOUND),
+                        "the lock watch ran late; the lock still answered"
+                    );
+                }
+            }
+            Ok(Err(e)) => {
+                return LockLoss {
+                    cause: Cause::LockLost,
+                    error: format!(
+                        "the universe's lock connection failed: {}",
+                        voidforge_store::checked::Checked(&e)
+                    ),
+                    elapsed: None,
+                };
+            }
             Err(_) => {
-                return format!(
-                    "the universe's lock connection didn't answer within {} s",
-                    LOCK_WATCH_BOUND.as_secs()
-                );
+                let elapsed = ended - started;
+                return match watched(started, ended, LOCK_WATCH_BOUND) {
+                    Watched::OnTime => LockLoss {
+                        cause: Cause::PostgresSilent,
+                        error: format!(
+                            "Postgres didn't answer the lock watch within {} s",
+                            LOCK_WATCH_BOUND.as_secs()
+                        ),
+                        elapsed: Some(elapsed),
+                    },
+                    Watched::Late { late } => LockLoss {
+                        cause: Cause::LockWatchLate,
+                        error: format!(
+                            "the lock watch ran {} ms past its bound: the process was paused, or its runtime blocked",
+                            millis(late)
+                        ),
+                        elapsed: Some(elapsed),
+                    },
+                };
             }
         }
     }
@@ -490,30 +688,40 @@ async fn watch_lock(mut lock: UniverseLock) -> String {
 /// starts or commits from here; then the ERROR; then a bounded wait for the writes in flight. Only
 /// once none is left may the telemetry flush run (exit 6 through [`end`]); otherwise the process
 /// exits 6 at once, as before P7.3.
-fn lock_lost(reason: &str, fence: &WriteFence) -> ServeExit {
+///
+/// The cause's line reaches Loki only through that flush: when the fence gives up (a silent
+/// Postgres under load usually leaves an append in flight), it is on stderr only (D-079).
+fn lock_lost(loss: &LockLoss, fence: &WriteFence) -> ServeExit {
     let _ = LOCK_LOST_AT.set(Instant::now());
     fence.close_now();
-    fail(
-        ServeExit::Unclean,
-        &format!(
-            "{reason}: another serve may take the universe now, so this one stops at once, without draining or a snapshot; recovery replays the log"
+    let exit = ServeExit::Unclean;
+    match loss.elapsed {
+        Some(elapsed) => tracing::error!(
+            exit = exit.label(),
+            cause = loss.cause.as_str(),
+            error = %loss.error,
+            elapsed_ms = millis(elapsed),
+            bound_ms = millis(LOCK_WATCH_BOUND),
+            "serve stopped"
         ),
-    );
+        None => {
+            fail(exit, loss.cause, &loss.error);
+        }
+    }
     match fence.close(FENCE_BOUND) {
         Closed::Established => {
             tracing::info!("writes fenced: no append or snapshot in flight");
-            eprintln!("voidforge-server serve: writes fenced: no append or snapshot in flight");
-            ServeExit::Unclean
+            exit
         }
         Closed::StillInFlight(writes) => {
-            fail(
-                ServeExit::Unclean,
-                &format!(
-                    "writes not fenced within {} s ({writes} still in flight); exiting without the telemetry flush",
-                    FENCE_BOUND.as_secs()
-                ),
+            // A second line for a second event: the flush the first line counted on is skipped.
+            tracing::error!(
+                exit = exit.label(),
+                outcome = "writes_not_fenced",
+                in_flight = writes,
+                "writes not fenced within 1 s; exiting without the telemetry flush"
             );
-            std::process::exit(ServeExit::Unclean as i32)
+            std::process::exit(exit as i32)
         }
     }
 }
@@ -528,10 +736,10 @@ async fn serve(
     // `signals` came first: one that arrives while starting is handled once serving starts.
     let auth = match args.auth.config() {
         Ok(auth) => auth,
-        Err(e) => return fail(ServeExit::Usage, &e.to_string()),
+        Err(e) => return fail(ServeExit::Usage, Cause::Usage, &e),
     };
     if let Err(e) = crate::dex::check_address(&args.dex_grpc) {
-        return fail(ServeExit::Usage, &e.to_string());
+        return fail(ServeExit::Usage, Cause::Usage, &e);
     }
     // A weak invite refuses to start (the lead's ruling, D-073); unset is a valid "closed".
     let invite = match args
@@ -541,7 +749,7 @@ async fn serve(
         .transpose()
     {
         Ok(invite) => invite,
-        Err(e) => return fail(ServeExit::Usage, &e.to_string()),
+        Err(e) => return fail(ServeExit::Usage, Cause::Usage, &e),
     };
     let registration = Registration {
         invite,
@@ -554,45 +762,65 @@ async fn serve(
         .and_then(|text| voidforge_rules::parse(&text).map_err(|e| e.to_string()))
     {
         Ok(rules) => rules,
-        Err(e) => return fail(ServeExit::Input, &format!("{rules_path}: {e}")),
+        Err(e) => {
+            return fail(
+                ServeExit::Input,
+                Cause::Rules,
+                &format_args!("{rules_path}: {e}"),
+            );
+        }
     };
     let url = args.database_url.as_str();
     // Opening, locking and recovering are each selected against the signals (R1-G4, D-065).
     let opened = tokio::select! {
         opened = voidforge_store::open_universe(url) => opened,
-        name = signals.next() => return stopped_before_serving(name, "while opening the universe"),
+        name = signals.next() => return stopped_before_serving(name, "opening"),
     };
     let epoch = match opened {
         Ok(epoch) => epoch,
         Err(e @ (OpenError::NoUniverse | OpenError::NoEpoch | OpenError::EpochOutOfRange(_))) => {
-            return fail(ServeExit::Refused, &e.to_string());
+            return fail(ServeExit::Refused, Cause::NoUniverse, &e);
         }
         // The URL holds a password: the error never echoes it.
         Err(OpenError::Url) => {
-            return fail(ServeExit::Input, "--database-url is not a Postgres URL");
+            return fail(
+                ServeExit::Input,
+                Cause::DatabaseUrl,
+                &"--database-url is not a Postgres URL",
+            );
         }
-        Err(other) => return fail(ServeExit::Input, &other.to_string()),
+        Err(other) => return fail(ServeExit::Input, Cause::Database, &other),
     };
     // One serve per universe, before recovering or binding (QA's I4). Held, and watched, until the
     // host is known to have stopped, or else until the process ends (I6, D-065).
     let locked = tokio::select! {
         locked = voidforge_store::lock_universe(url) => locked,
-        name = signals.next() => return stopped_before_serving(name, "while taking the universe"),
+        name = signals.next() => return stopped_before_serving(name, "locking"),
     };
     let mut held = match locked {
         Ok(lock) => Held::new(lock),
-        Err(e @ LockError::Held) => return fail(ServeExit::Refused, &e.to_string()),
+        Err(e @ LockError::Held) => return fail(ServeExit::Refused, Cause::LockHeld, &e),
         Err(LockError::Url) => {
-            return fail(ServeExit::Input, "--database-url is not a Postgres URL");
+            return fail(
+                ServeExit::Input,
+                Cause::DatabaseUrl,
+                &"--database-url is not a Postgres URL",
+            );
         }
-        Err(e) => return fail(ServeExit::Input, &e.to_string()),
+        Err(e) => return fail(ServeExit::Input, Cause::Database, &e),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => ServerRuntime(Some(runtime)),
-        Err(e) => return fail(ServeExit::Input, &format!("runtime: {e}")),
+        Err(e) => {
+            return fail(
+                ServeExit::Input,
+                Cause::StartFailed,
+                &format_args!("runtime: {e}"),
+            );
+        }
     };
     // Recovery only reads (D-038). A signal during it aborts it: the host never starts.
     // Recovery and start keep `serve` as their parent on the server runtime (G7.1).
@@ -603,15 +831,15 @@ async fn serve(
         recovered = &mut recovering => match recovered {
             Ok(Ok(recovered)) => recovered,
             Ok(Err(exit)) => return exit,
-            Err(e) => return fail(ServeExit::Input, &format!("recovering: {e}")),
+            Err(e) => return fail(ServeExit::Input, Cause::StartFailed, &format_args!("recovering: {e}")),
         },
         name = signals.next() => {
             recovering.abort();
-            return stopped_before_serving(name, "while recovering");
+            return stopped_before_serving(name, "recovering");
         }
-        reason = held.lost() => {
+        loss = held.lost() => {
             recovering.abort();
-            return lock_lost(&reason, fence);
+            return lock_lost(&loss, fence);
         }
     };
     // From here the host runs. A signal while it starts and the listener binds is remembered by
@@ -636,11 +864,11 @@ async fn serve(
     // Selected against the lock too (D-078): the host may already run inside `start`.
     let started = tokio::select! {
         started = &mut start => started,
-        reason = held.lost() => {
+        loss = held.lost() => {
             start.abort();
             // Kept until the exit: the host, behind the fence, and the API with it.
             std::mem::forget(runtime);
-            return lock_lost(&reason, fence);
+            return lock_lost(&loss, fence);
         }
     };
     let Started {
@@ -653,7 +881,13 @@ async fn serve(
     } = match started {
         Ok(Ok(started)) => started,
         Ok(Err(exit)) => return exit,
-        Err(e) => return fail(ServeExit::Input, &format!("starting: {e}")),
+        Err(e) => {
+            return fail(
+                ServeExit::Input,
+                Cause::StartFailed,
+                &format_args!("starting: {e}"),
+            );
+        }
     };
     let epoch_text = api::time::timestamp(epoch, 0)
         .ok()
@@ -668,14 +902,14 @@ async fn serve(
         name = signals.next() => Stop::Signal(name),
         () = host_stopped(&mut watch) => Stop::HostStopped,
         _ = &mut server => Stop::ServerEnded,
-        reason = held.lost() => {
+        loss = held.lost() => {
             // The API stays up until the exit (the lead's Q-C, D-078): reads answer from memory,
             // a writing request meets the gate (`api::fenced`, 503), and a first sight's account
             // the fenced account store. Dropping the drain's sender would start the graceful
             // shutdown, so it is kept too.
             std::mem::forget(drain);
             std::mem::forget(runtime);
-            return lock_lost(&reason, fence);
+            return lock_lost(&loss, fence);
         }
     };
     drop(watch);
@@ -694,7 +928,7 @@ async fn serve(
     let drained = tokio::select! {
         ended = tokio::time::timeout(drain_for, &mut server) => ended.is_ok(),
         name = signals.next() => return second_signal(name, "while draining"),
-        reason = held.lost() => return lock_lost(&reason, fence),
+        loss = held.lost() => return lock_lost(&loss, fence),
     };
     if !drained {
         tracing::error!(
@@ -713,13 +947,14 @@ async fn serve(
         joined = tokio::time::timeout(JOIN_BOUND, joined) => match joined {
             Err(_) => fail(
                 ServeExit::Unclean,
-                "the host did not stop within 10 s: something still holds a host handle",
+                Cause::HostFailed,
+                &"the host did not stop within 10 s: something still holds a host handle",
             ),
-            Ok(Err(e)) => fail(ServeExit::Unclean, &format!("the host thread: {e}")),
+            Ok(Err(e)) => fail(ServeExit::Unclean, Cause::HostFailed, &format_args!("the host thread: {e}")),
             Ok(Ok(Err(fatal))) => {
                 // The host's thread has ended, even though its shutdown failed.
                 held_until_exit = false;
-                fail(ServeExit::Unclean, &format!("the host stopped: {fatal}"))
+                fail(ServeExit::Unclean, Cause::HostFailed, &format_args!("the host stopped: {fatal}"))
             }
             Ok(Ok(Ok(()))) => {
                 held_until_exit = false;
@@ -727,16 +962,16 @@ async fn serve(
             }
         },
         name = signals.next() => return second_signal(name, "while the host stops"),
-        reason = held.lost() => return lock_lost(&reason, fence),
+        loss = held.lost() => return lock_lost(&loss, fence),
     };
     // 4. Postgres says whether the final snapshot is durable.
     let stopped = match stopped {
         ServeExit::Clean => tokio::select! {
             exit = tokio::time::timeout(CHECK_BOUND, snapshot_at_head(url)) => exit.unwrap_or_else(|_| {
-                fail(ServeExit::Unclean, "the final snapshot check did not finish within 5 s")
+                fail(ServeExit::Unclean, Cause::UncleanStop, &"the final snapshot check did not finish within 5 s")
             }),
             name = signals.next() => return second_signal(name, "while checking the snapshot"),
-            reason = held.lost() => return lock_lost(&reason, fence),
+            loss = held.lost() => return lock_lost(&loss, fence),
         },
         exit => exit,
     };
@@ -755,7 +990,11 @@ async fn serve(
                 Stop::ServerEnded => "the server ended on its own",
                 Stop::Signal(_) => "requests were still in flight when the drain ended",
             };
-            fail(ServeExit::Unclean, &format!("stopped uncleanly: {why}"))
+            fail(
+                ServeExit::Unclean,
+                Cause::UncleanStop,
+                &format_args!("stopped uncleanly: {why}"),
+            )
         }
         (_, _, exit) => exit,
     }
@@ -764,9 +1003,10 @@ async fn serve(
 /// On the server runtime: recovers the universe (D-038). It only reads, so `serve` can abort it
 /// on a signal (R1-G4, D-065).
 async fn recover_universe(url: String, rules: Rules) -> Result<(Rules, Recovered), ServeExit> {
-    let build =
-        EngineBuild::new(ENGINE_BUILD).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
-    let mut log = PgLog::lazy_url(&url).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
+    let build = EngineBuild::new(ENGINE_BUILD)
+        .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
+    let mut log =
+        PgLog::lazy_url(&url).map_err(|e| fail(ServeExit::Input, Cause::DatabaseUrl, &e))?;
     let recovered = voidforge_host::recover(&mut log, &rules, &build)
         .await
         .map_err(|e| match e {
@@ -774,13 +1014,36 @@ async fn recover_universe(url: String, rules: Rules) -> Result<(Rules, Recovered
                 error: SnapshotError::RulesMismatch { .. },
                 ..
             }
-            | RecoverError::Replay(ReplayError::RulesMismatch { .. }) => {
-                fail(ServeExit::Refused, &format!("recovery: {e}"))
-            }
-            RecoverError::NoSnapshot => fail(ServeExit::Refused, &e.to_string()),
-            other => fail(ServeExit::Input, &format!("recovery failed: {other}")),
+            | RecoverError::Replay(ReplayError::RulesMismatch { .. }) => fail(
+                ServeExit::Refused,
+                Cause::RecoveryRefused,
+                &format_args!("recovery: {e}"),
+            ),
+            RecoverError::NoSnapshot => fail(ServeExit::Refused, Cause::RecoveryRefused, &e),
+            other => fail(
+                ServeExit::Input,
+                Cause::RecoveryFailed,
+                &format_args!("recovery failed: {other}"),
+            ),
         })?;
     drop(log);
+    // Records past the newest snapshot: the last stop wrote no snapshot at its head (a crash, a
+    // SIGKILL, an exit 6), or the database was restored from a backup taken while serve ran
+    // (D-067). Either way recovery replayed them (G1.2, D-079).
+    let replayed = recovered.last_seq.saturating_sub(recovered.snapshot_seq);
+    let serve = tracing::Span::current();
+    serve.record("snapshot_seq", recovered.snapshot_seq);
+    serve.record("last_seq", recovered.last_seq);
+    serve.record("replayed", replayed);
+    if replayed > 0 {
+        tracing::warn!(
+            outcome = "replayed_tail",
+            snapshot_seq = recovered.snapshot_seq,
+            last_seq = recovered.last_seq,
+            replayed,
+            "recovery replayed records past the newest snapshot; the last stop wrote none"
+        );
+    }
     tracing::info!(
         build = ENGINE_BUILD,
         rules_version = rules.version,
@@ -811,16 +1074,19 @@ async fn start(
     version: axum::body::Bytes,
     fence: Arc<WriteFence>,
 ) -> Result<Started, ServeExit> {
-    let build =
-        EngineBuild::new(ENGINE_BUILD).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
+    let build = EngineBuild::new(ENGINE_BUILD)
+        .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
     tracing::info!(epoch_unix_ms = epoch, "starting the host");
     // `GET /rules` answers the rules just verified against the universe, built once (D-058).
     let rules_body = crate::rules_view::body(&rules);
     let store_url = url.clone();
     // One fence for every write to the universe (D-078): the host's log, a new account, and the
     // API's gate on writing requests.
-    let (accounts_fence, gate) = (fence.clone(), fence.clone());
+    let (accounts_fence, gate, board_fence) = (fence.clone(), fence.clone(), fence.clone());
     let config = HostConfig::new(epoch, build);
+    // Our own slow-call lines (P7.4's D5 and D6, D-079): the host's calls and the account lookup.
+    let slow = crate::slow::observe();
+    let host_slow = slow.clone();
     // `spawn` waits for the host to start: a blocking wait, kept off the async workers.
     let (host, task) = tokio::task::block_in_place(|| {
         voidforge_host::spawn(
@@ -832,19 +1098,30 @@ async fn start(
                 PgLog::lazy_url(&store_url)
                     .expect("the URL is a Postgres URL")
                     .fenced(fence)
+                    .observed(host_slow)
             },
             SystemClock,
             config,
         )
     })
-    .map_err(|e| fail(ServeExit::Input, &format!("the host could not start: {e}")))?;
+    .map_err(|e| {
+        fail(
+            ServeExit::Input,
+            Cause::StartFailed,
+            &format_args!("the host could not start: {e}"),
+        )
+    })?;
     let accounts = PgAccounts::lazy_url(&url)
         .expect("the URL is a Postgres URL")
-        .fenced(accounts_fence);
-    let verifier = Arc::new(
-        TokenVerifier::new(auth.clone())
-            .map_err(|e| fail(ServeExit::Input, &format!("token checks: {e}")))?,
-    );
+        .fenced(accounts_fence)
+        .observed(slow);
+    let verifier = Arc::new(TokenVerifier::new(auth.clone()).map_err(|e| {
+        fail(
+            ServeExit::Input,
+            Cause::StartFailed,
+            &format_args!("token checks: {e}"),
+        )
+    })?);
     tokio::spawn(verifier.clone().refresh_forever());
     tracing::info!(
         issuer = %auth.issuer,
@@ -853,7 +1130,7 @@ async fn start(
     // The dex client (P6.2, D-072) for P6.3's registration: built here, on the server runtime,
     // without connecting.
     let dex = crate::dex::DexClient::new(&dex_grpc)
-        .map_err(|e| fail(ServeExit::Usage, &e.to_string()))?;
+        .map_err(|e| fail(ServeExit::Usage, Cause::Usage, &e))?;
     if registration.invite.is_none() {
         tracing::info!("registration is closed: no invite configured");
     }
@@ -896,6 +1173,7 @@ async fn start(
         epoch,
         leaderboard_every,
         publish,
+        board_fence,
     ));
     let state = AppState {
         verifier,
@@ -916,12 +1194,20 @@ async fn start(
         write_burst = limits.write.burst,
         "each player's rate limits"
     );
-    let listener = tokio::net::TcpListener::bind(bind)
-        .await
-        .map_err(|e| fail(ServeExit::Input, &format!("bind {bind}: {e}")))?;
-    let addr = listener
-        .local_addr()
-        .map_err(|e| fail(ServeExit::Input, &format!("bind {bind}: {e}")))?;
+    let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| {
+        fail(
+            ServeExit::Input,
+            Cause::BindFailed,
+            &format_args!("bind {bind}: {e}"),
+        )
+    })?;
+    let addr = listener.local_addr().map_err(|e| {
+        fail(
+            ServeExit::Input,
+            Cause::BindFailed,
+            &format_args!("bind {bind}: {e}"),
+        )
+    })?;
     let (drain, drain_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         axum::serve(listener, api::fenced(api::router(state), gate))
@@ -948,15 +1234,31 @@ async fn host_stopped(handle: &mut HostHandle) {
 /// Whether the newest snapshot in Postgres is at the log head.
 async fn snapshot_at_head(url: &str) -> ServeExit {
     let Ok(mut log) = PgLog::lazy_url(url) else {
-        return fail(ServeExit::Unclean, "--database-url is not a Postgres URL");
+        return fail(
+            ServeExit::Unclean,
+            Cause::UncleanStop,
+            &"--database-url is not a Postgres URL",
+        );
     };
     let snapshot = match log.latest_snapshot(None).await {
         Ok(row) => row.map(|r| r.seq),
-        Err(e) => return fail(ServeExit::Unclean, &format!("reading the snapshots: {e}")),
+        Err(e) => {
+            return fail(
+                ServeExit::Unclean,
+                Cause::UncleanStop,
+                &format_args!("reading the snapshots: {e}"),
+            );
+        }
     };
     let head = match log.last().await {
         Ok(last) => last.map_or(0, |(seq, _)| seq),
-        Err(e) => return fail(ServeExit::Unclean, &format!("reading the log head: {e}")),
+        Err(e) => {
+            return fail(
+                ServeExit::Unclean,
+                Cause::UncleanStop,
+                &format_args!("reading the log head: {e}"),
+            );
+        }
     };
     if snapshot == Some(head) {
         tracing::info!(seq = head, "the final snapshot is at the log head");
@@ -964,7 +1266,8 @@ async fn snapshot_at_head(url: &str) -> ServeExit {
     } else {
         fail(
             ServeExit::Unclean,
-            &format!(
+            Cause::UncleanStop,
+            &format_args!(
                 "the newest snapshot ({}) is not at the log head ({head}); recovery replays the tail",
                 snapshot.map_or_else(|| "none".to_owned(), |s| s.to_string())
             ),
@@ -1034,5 +1337,82 @@ mod tests {
                 assert!(parse(&[flag, &bad.to_string()]).is_err(), "{flag} {bad}");
             }
         }
+    }
+
+    /// G2.5 (R1, D-079): the watch is read by its timer's lateness at the edges, never by the
+    /// total: a 6 s pause from 0.5 s in takes 6.5 s, and so might a slow-then-silent Postgres
+    /// counted by total; only lateness tells them apart.
+    #[test]
+    fn a_watch_is_read_by_its_timer_s_lateness() {
+        let started = Instant::now();
+        let at = |ms: u64| started + Duration::from_millis(ms);
+        let bound = LOCK_WATCH_BOUND;
+        assert_eq!(
+            watched(started, at(5_000), bound),
+            Watched::OnTime,
+            "on time"
+        );
+        assert_eq!(
+            watched(started, at(6_000), bound),
+            Watched::OnTime,
+            "at the margin"
+        );
+        assert_eq!(
+            watched(started, at(6_001), bound),
+            Watched::Late {
+                late: Duration::from_millis(1_001)
+            },
+            "past the margin"
+        );
+        // A 6 s pause from 0.5 s in: the timer fires at 6.5 s.
+        assert_eq!(
+            watched(started, at(6_500), bound),
+            Watched::Late {
+                late: Duration::from_millis(1_500)
+            }
+        );
+        // An answer within the bound is never late.
+        assert_eq!(watched(started, at(2_000), bound), Watched::OnTime);
+        // A 30 s SIGSTOP (s2 (b)).
+        assert_eq!(
+            watched(started, at(30_000), bound),
+            Watched::Late {
+                late: Duration::from_secs(25)
+            }
+        );
+    }
+
+    /// Every cause has its own snake_case label (the RUNBOOK's table and D-079 list them).
+    #[test]
+    fn every_cause_has_its_own_label() {
+        let all = [
+            Cause::Usage,
+            Cause::Rules,
+            Cause::NoUniverse,
+            Cause::DatabaseUrl,
+            Cause::Database,
+            Cause::LockHeld,
+            Cause::RecoveryRefused,
+            Cause::RecoveryFailed,
+            Cause::StartFailed,
+            Cause::BindFailed,
+            Cause::LockLost,
+            Cause::LockWatchLate,
+            Cause::PostgresSilent,
+            Cause::SecondSignal,
+            Cause::HostFailed,
+            Cause::UncleanStop,
+        ];
+        let labels: std::collections::BTreeSet<&str> = all.iter().map(|c| c.as_str()).collect();
+        assert_eq!(labels.len(), all.len());
+        assert!(
+            labels
+                .iter()
+                .all(|l| l.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        );
+        assert_eq!(
+            fail(ServeExit::Input, Cause::StartFailed, &"runtime: x"),
+            ServeExit::Input
+        );
     }
 }

@@ -135,6 +135,25 @@ fn seed_refuses_an_epoch_outside_the_window_before_connecting() {
     assert_eq!(out.status.code(), Some(3));
 }
 
+/// `serve`'s exit is one line (P7.4, D-079): `serve stopped`, its exit and cause, and no copy.
+fn stopped(out: &str, exit: &str, cause: &str) {
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("serve stopped"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one exit line: {out}");
+    assert!(
+        lines[0].contains(&format!(
+            "serve stopped exit=\"{exit}\" cause=\"{cause}\" error="
+        )),
+        "{out}"
+    );
+    assert!(
+        !out.contains("serve: ERROR") && !out.contains("REFUSED"),
+        "{out}"
+    );
+}
+
 /// `serve` without a database: its help lists the exit codes; no `--database-url` is a usage
 /// error even with `DATABASE_URL` set (it is deliberately not read); settings out of range are
 /// usage errors before any connection; a bad URL is an input error and is never printed.
@@ -216,6 +235,7 @@ fn serve_usage_settings_and_a_bad_url() {
         let (code, out) = serve(&["--register-invite", invite], bad);
         assert_eq!(code, 2, "invite {invite:?}: {out}");
         assert!(out.contains(says), "{out}");
+        stopped(&out, "usage", "usage");
         if !invite.is_empty() {
             assert!(!out.contains(invite), "the invite was printed: {out}");
         }
@@ -229,10 +249,30 @@ fn serve_usage_settings_and_a_bad_url() {
     let (code, out) = serve(&[], bad);
     assert_eq!(code, 4, "{out}");
     assert!(!out.contains("secret-password"), "{out}");
+    // G6.4: the refused connect is named, not "pool timed out" (sqlx retried it for 30 s).
+    stopped(&out, "input", "database");
+    assert!(
+        out.contains("error=the database refused the connection: Connection refused"),
+        "{out}"
+    );
     // A 32-byte invite passes the startup check (and the run fails later, at the database).
     let (code, out) = serve(&["--register-invite", &"k".repeat(32)], bad);
     assert_eq!(code, 4, "{out}");
     let (code, out) = serve(&[], Some("not a url"));
     assert_eq!(code, 4, "{out}");
     assert!(out.contains("not a Postgres URL"), "{out}");
+    stopped(&out, "input", "database_url");
+    let mut missing_rules = Command::new(BIN);
+    let out = missing_rules
+        .args(["serve", "--rules", "/nonexistent/rules.toml"])
+        .args([
+            "--database-url",
+            "postgres://u:secret-password@127.0.0.1:1/none",
+        ])
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{text}");
+    stopped(&text, "input", "rules");
 }

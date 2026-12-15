@@ -537,6 +537,7 @@ async fn an_empty_database_is_refused_and_left_without_tables(pool: PgPool) {
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("no universe; seed it first"), "{stderr}");
     assert!(!stderr.contains("password"), "the URL is never printed");
+    stopped(&stderr, "refused", "no_universe");
     assert_eq!(tables(&pool).await, 0, "nothing was migrated");
 }
 
@@ -868,7 +869,10 @@ async fn a_second_signal_exits_at_once_and_recovery_holds(pool: PgPool) {
         started.elapsed() < Duration::from_secs(5),
         "at once, not after the 60 s drain"
     );
-    assert!(stderr.contains("second signal"), "{stderr}");
+    assert!(
+        stderr.contains("cause=\"second_signal\" error=a second SIGINT while draining"),
+        "{stderr}"
+    );
     lock.rollback().await.unwrap();
     let _ = in_flight.join().unwrap();
     // The process is gone, so its append's transaction is too: the command is absent.
@@ -970,6 +974,7 @@ async fn the_host_dying_while_serving_exits_6_and_a_restart_recovers(pool: PgPoo
         "the failure fired:\n{stderr}"
     );
     assert!(stderr.contains("the host stopped on its own"), "{stderr}");
+    stopped(&stderr, "unclean", "host_failed");
     assert_eq!(
         snapshot_and_head(&pool).await.1,
         head,
@@ -1052,6 +1057,7 @@ async fn another_rules_version_is_refused(pool: PgPool) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("rules version"), "{stderr}");
+    stopped(&stderr, "refused", "recovery_refused");
 }
 
 /// A final snapshot that fails to write (a raising trigger on `snapshots`) isn't an error to the
@@ -1088,6 +1094,7 @@ async fn a_final_snapshot_that_fails_is_an_unclean_stop(pool: PgPool) {
         "the failure fired:\n{stderr}"
     );
     assert!(stderr.contains("is not at the log head"), "{stderr}");
+    stopped(&stderr, "unclean", "unclean_stop");
     let (snapshot, head) = snapshot_and_head(&pool).await;
     assert!(snapshot < head);
 }
@@ -1269,7 +1276,7 @@ async fn a_second_signal_at_any_moment_of_the_shutdown_exits_6(pool: PgPool) {
             "second signal {delay_ms} ms after the first:\n{stderr}"
         );
         assert!(
-            stderr.contains("second signal (SIGTERM)"),
+            stderr.contains("cause=\"second_signal\" error=a second SIGTERM"),
             "{delay_ms} ms: {stderr}"
         );
     }
@@ -1367,6 +1374,7 @@ async fn a_second_serve_on_the_same_universe_is_refused(pool: PgPool) {
         stderr.contains("another serve already holds this universe"),
         "{stderr}"
     );
+    stopped(&stderr, "refused", "lock_held");
     assert!(
         !stderr.contains("recovered the universe"),
         "refused before recovery"
@@ -1640,7 +1648,9 @@ async fn a_signal_while_opening_stops_at_once_and_writes_nothing(pool: PgPool) {
         "at once, while the read still waits"
     );
     assert!(
-        stderr.contains("while opening the universe: stopped before serving"),
+        stderr.contains(
+            "stopped before serving; nothing was written signal=\"SIGTERM\" phase=\"opening\""
+        ),
         "{stderr}"
     );
     assert!(rx.try_iter().all(|line| !line.starts_with("ready:")));
@@ -1677,7 +1687,9 @@ async fn a_signal_while_recovering_stops_at_once_and_writes_nothing(pool: PgPool
         "at once, while the read still waits"
     );
     assert!(
-        stderr.contains("while recovering: stopped before serving"),
+        stderr.contains(
+            "stopped before serving; nothing was written signal=\"SIGTERM\" phase=\"recovering\""
+        ),
         "{stderr}"
     );
     assert!(rx.try_iter().all(|line| !line.starts_with("ready:")));
@@ -1720,7 +1732,7 @@ async fn the_lock_outlives_the_host_on_an_unclean_stop(pool: PgPool) {
     s.logged("shutting down");
     s.signal("INT");
     // `serve` has returned 6; the process is now flushing telemetry into the hung collector.
-    s.logged("second signal");
+    s.logged("cause=\"second_signal\"");
     assert!(s.alive(), "the process outlives serve's return");
     assert!(
         universe_taken(&pool).await,
@@ -1845,18 +1857,40 @@ fn serve_span(collector: &Collector) -> Span {
     span
 }
 
-/// `serve`'s status is Error and one of its events says `text`.
-fn failed_with(span: &Span, text: &str) {
+/// `serve`'s status is Error and its `serve stopped` event (P7.4, D-079) has `cause` and an
+/// `error` that says `text`.
+fn failed_with(span: &Span, cause: &str, text: &str) {
     assert_eq!(
         span.status.as_ref().map(|s| s.code),
         Some(StatusCode::Error as i32),
         "{span:?}"
     );
     assert!(
-        span.events.iter().any(|e| e.name.contains(text)),
-        "no event says {text:?}: {:?}",
-        span.events.iter().map(|e| &e.name).collect::<Vec<_>>()
+        span.events.iter().any(|e| e.name == "serve stopped"
+            && attribute(&e.attributes, "cause").as_deref() == Some(cause)
+            && attribute(&e.attributes, "error").is_some_and(|error| error.contains(text))),
+        "no serve stopped event with cause {cause:?} and an error saying {text:?}: {:?}",
+        span.events
+            .iter()
+            .map(|e| (
+                &e.name,
+                attribute(&e.attributes, "cause"),
+                attribute(&e.attributes, "error")
+            ))
+            .collect::<Vec<_>>()
     );
+}
+
+/// The exported `serve stopped` log records whose `error` says `text`.
+fn stopped_logs(
+    collector: &Collector,
+    text: &str,
+) -> Vec<voidforge_telemetry::testing::collector::LogRecord> {
+    collector
+        .logs_saying("serve stopped")
+        .into_iter()
+        .filter(|l| attribute(&l.attributes, "error").is_some_and(|e| e.contains(text)))
+        .collect()
 }
 
 /// A tail after the snapshot (a command, then SIGKILL), its newest record stamped with another
@@ -1874,6 +1908,25 @@ async fn tail_from_another_build(pool: &PgPool, url: &str, dex: &DexServer) -> i
         .await
         .unwrap();
     head
+}
+
+/// `serve`'s exit is one line (P7.4, D-079): `serve stopped` with its exit and cause, no copy.
+fn stopped(stderr: &str, exit: &str, cause: &str) {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("serve stopped"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one exit line:\n{stderr}");
+    assert!(
+        lines[0].contains(&format!(
+            "serve stopped exit=\"{exit}\" cause=\"{cause}\" error="
+        )),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("serve: ERROR") && !stderr.contains("REFUSED"),
+        "{stderr}"
+    );
 }
 
 /// Whether `before` comes before `after` in `stderr`, both present.
@@ -1903,8 +1956,8 @@ async fn a_recovery_failure_exports_an_error_serve_naming_the_record(pool: PgPoo
     assert_eq!(code, 4, "{stderr}");
     assert!(stderr.contains("recovery failed"), "{stderr}");
     let serve = serve_span(&collector);
-    failed_with(&serve, &format!("record {seq}"));
-    failed_with(&serve, "recovery failed");
+    failed_with(&serve, "recovery_failed", &format!("record {seq}"));
+    failed_with(&serve, "recovery_failed", "recovery failed");
 }
 
 /// G7.1: a bind failure after the lock (the host already runs) exports an error `serve`, and the
@@ -1933,7 +1986,7 @@ async fn a_bind_failure_exports_an_error_serve_and_keeps_the_lock_through_the_fl
     let (code, stderr) = s.exit(PATIENCE);
     assert_eq!(code, 4, "{stderr}");
     let serve = serve_span(&collector);
-    failed_with(&serve, &format!("bind {addr}"));
+    failed_with(&serve, "bind_failed", &format!("bind {addr}"));
     let flushing_ns = flushing
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1958,7 +2011,13 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
     let (url, dex) = seeded(&pool).await;
     let token = dex.token(ALICE_SUB);
     let collector = Collector::start();
-    let s = serve_exporting(&url, &dex.issuer, &["--drain-secs", "60"], collector.base());
+    // The board rebuilds every second, so it runs during the hold (P7.4's carry (a)).
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--drain-secs", "60", "--leaderboard-secs", "1"],
+        collector.base(),
+    );
     assert_eq!(
         call("GET", s.url("/players/me"), Some(token.clone()), None).status,
         200
@@ -1998,6 +2057,19 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
         200,
         "a known player's read still answers"
     );
+    // A first sight meets the fenced account store (D-078).
+    let first_sight = request(
+        "GET",
+        s.url("/players/me"),
+        Some(dex.token("CgNib2ISBWxvY2Fs")),
+        None,
+    )
+    .join()
+    .unwrap()
+    .expect("the API still answers during the flush");
+    stopping(&first_sight);
+    // At least one board build falls in the hold.
+    std::thread::sleep(Duration::from_millis(1_500));
     assert_eq!(
         written(&pool).await,
         before,
@@ -2007,10 +2079,26 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
     let (code, stderr) = s.exit(PATIENCE);
     assert_eq!(code, 6, "{stderr}");
     assert_eq!(written(&pool).await, before, "nothing written after");
+    // R1's bar (P7.4, D-079): a fenced write is part of the exit, not a fault. The leaderboard,
+    // the host's snapshot and the account store say nothing at WARN or above; the one WARN-or-
+    // ERROR line is the exit's.
+    let loud: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains(" WARN ") || l.contains(" ERROR "))
+        .collect();
+    assert_eq!(loud.len(), 1, "only the exit's line: {loud:#?}");
+    assert!(
+        loud[0].contains("serve stopped exit=\"unclean\" cause=\"lock_lost\""),
+        "{loud:#?}"
+    );
+    assert!(
+        stderr.contains("account not created: the server is stopping outcome=\"fenced\""),
+        "{stderr}"
+    );
     let serve = serve_span(&collector);
-    failed_with(&serve, "lock connection failed");
+    failed_with(&serve, "lock_lost", "lock connection failed");
     // The ERROR reached the collector as a log line too, under `serve`.
-    let lines = collector.logs_saying("lock connection failed");
+    let lines = stopped_logs(&collector, "lock connection failed");
     assert!(!lines.is_empty(), "the lock-loss ERROR as a log record");
     assert!(
         lines
@@ -2076,15 +2164,17 @@ async fn an_append_in_flight_at_the_lock_loss_rolls_back_and_the_flush_runs(pool
         before,
         "the append in flight rolled back"
     );
-    // The host's stop line says why: the fence, not a database fault (the lead's ruling).
+    // The host's stop line says why: the fence, not a database fault (the lead's ruling), and
+    // at INFO, as part of the exit (P7.4's carries, D-079).
     let stopped = stderr
         .lines()
-        .find(|l| l.contains("append failed; the host stops"))
+        .find(|l| l.contains("append refused: writes are fenced; the host stops"))
         .unwrap_or_else(|| panic!("no host stop line:\n{stderr}"));
     assert!(
-        stopped.contains("error=fenced: the universe's lock was lost"),
+        stopped.contains(" INFO ") && stopped.contains("outcome=\"fenced\""),
         "{stopped}"
     );
+    assert!(!stderr.contains("append failed"), "{stderr}");
 }
 
 /// The gate's answer (R2's M2): 503 `unavailable`, the server stopping, retry shortly.
@@ -2275,7 +2365,12 @@ async fn a_dead_collector_holds_no_exit_beyond_the_bound(pool: PgPool) {
         stderr.contains("telemetry not delivered within 3 s; exiting 4"),
         "{stderr}"
     );
-    assert!(stderr.contains("ERROR: recovery failed"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "serve stopped exit=\"input\" cause=\"recovery_failed\" error=recovery failed"
+        ),
+        "{stderr}"
+    );
 
     let s = spawn_exporting(&url, &dex.issuer, &[], &refused_base());
     s.logged("recovery failed");
@@ -2407,7 +2502,11 @@ async fn losing_the_lock_while_recovering_exits_6_and_exports_serve(pool: PgPool
     );
     lock.rollback().await.unwrap();
     assert_eq!(written(&pool).await, before, "nothing was written");
-    failed_with(&serve_span(&collector), "lock connection failed");
+    failed_with(
+        &serve_span(&collector),
+        "lock_lost",
+        "lock connection failed",
+    );
 }
 
 /// R2-4 (D-078), end to end: a request's log line carries the request's trace. `player joined` is
@@ -2662,6 +2761,320 @@ async fn losing_the_lock_during_a_short_shutdown_snapshot_rolls_it_back(pool: Pg
         ],
     );
     assert_eq!(written(&pool).await, before, "the snapshot rolled back");
+    // P7.4's carry (b): the refused snapshot is part of the exit, at INFO, never "failed".
+    assert!(
+        stderr.contains("snapshot skipped: writes are fenced"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("snapshot failed"), "{stderr}");
     let serve = serve_span(&collector);
-    failed_with(&serve, "lock connection failed");
+    failed_with(&serve, "lock_lost", "lock connection failed");
+}
+
+// --- P7.4 (D-079): one line per exit, the lock watch's two silences, the replayed tail ---
+
+/// A missing database (s1 i) is `cause=database` with Postgres's own words and SQLSTATE, and no
+/// source line.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_missing_database_is_named_by_postgres(pool: PgPool) {
+    let dex = DexServer::start();
+    let base = url(&pool);
+    let missing = format!("{}/p74_no_such_database", base.rsplit_once('/').unwrap().0);
+    let (s, _rx) = spawn_serve(&missing, &dex.issuer, &[], &[]);
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 4, "{stderr}");
+    stopped(&stderr, "input", "database");
+    assert!(
+        stderr.contains("database \"p74_no_such_database\" does not exist (SQLSTATE 3D000)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(" at line "), "{stderr}");
+}
+
+/// G1.2 (D7): records past the newest snapshot are a WARN saying what was measured, and the same
+/// numbers are on `serve`; a clean stop's restart replays nothing and says so on `serve`. D3:
+/// neither stderr nor the collector carries sqlx's migrations notice.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_replayed_tail_is_a_warning_and_on_serve(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let s = serve(&url, &dex.issuer, &[]);
+    assert_eq!(
+        call("POST", s.url("/commands"), Some(token), Some("tail")).status,
+        422
+    );
+    s.kill();
+    let (snapshot, head) = snapshot_and_head(&pool).await;
+    assert!(head > snapshot, "a tail past the snapshot");
+    let attributes = |span: &Span| {
+        ["snapshot_seq", "last_seq", "replayed"]
+            .map(|key| attribute(&span.attributes, key).unwrap_or_default())
+    };
+    let ints = |values: [i64; 3]| values.map(|v| format!("IntValue({v})"));
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "recovery replayed records past the newest snapshot; the last stop wrote none outcome=\"replayed_tail\" snapshot_seq={snapshot} last_seq={head} replayed={}",
+            head - snapshot
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains(" WARN "), "{stderr}");
+    assert_eq!(
+        attributes(&serve_span(&collector)),
+        ints([snapshot, head, head - snapshot])
+    );
+    assert!(!stderr.contains("_sqlx_migrations"), "D3: {stderr}");
+    assert!(
+        collector.logs_saying("_sqlx_migrations").is_empty(),
+        "D3: the notice never reaches the collector"
+    );
+    // The clean stop wrote its snapshot at the head: nothing replayed, nothing said.
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("recovery replayed"), "{stderr}");
+    assert_eq!(attributes(&serve_span(&collector)), ints([head, head, 0]));
+}
+
+/// G2.5: a paused serve. SIGSTOP longer than the lock watch's bound, then SIGCONT: the watch's
+/// timer fires late, which only a paused process (or a blocked runtime) does. Either it exits 6
+/// with `cause=lock_watch_late`, or the buffered answer won the race on resuming and it carries
+/// on, saying it ran late (R1). The test accepts exactly one of the two and says which.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_paused_serve_is_told_from_a_silent_postgres(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let mut s = serve(&url, &dex.issuer, &[]);
+    s.signal("STOP");
+    std::thread::sleep(Duration::from_secs(7));
+    s.signal("CONT");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.alive()
+        && !s
+            .stderr()
+            .contains("the lock watch ran late; the lock still answered")
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if s.alive() {
+        let stderr = s.stderr();
+        assert!(
+            stderr.contains("the lock watch ran late; the lock still answered late_ms="),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("serve stopped"), "{stderr}");
+        eprintln!("outcome: the answer won the race; serve carried on");
+        s.signal("TERM");
+        assert_eq!(s.exit(PATIENCE).0, 0);
+        return;
+    }
+    let (code, stderr) = s.exit(PATIENCE);
+    eprintln!("outcome: exit {code}");
+    assert_eq!(code, 6, "{stderr}");
+    stopped(&stderr, "unclean", "lock_watch_late");
+    assert!(
+        stderr.contains("error=the lock watch ran ")
+            && stderr
+                .contains(" ms past its bound: the process was paused, or its runtime blocked"),
+        "{stderr}"
+    );
+    let elapsed: u64 = stderr
+        .split("elapsed_ms=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("elapsed_ms: {stderr}"));
+    assert!(elapsed >= 6_000, "the pause is in elapsed_ms: {elapsed}");
+}
+
+/// A TCP relay to Postgres that can go silent: it stops forwarding with every socket left open, as
+/// a paused server or a dead network does.
+struct Relay {
+    port: u16,
+    silent: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Relay {
+    fn to(upstream: String) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let silent = Arc::new(AtomicBool::new(false));
+        let flag = silent.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { return };
+                let Ok(server) = std::net::TcpStream::connect(&upstream) else {
+                    return;
+                };
+                for (mut from, mut to) in [
+                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                    (server, client),
+                ] {
+                    let flag = flag.clone();
+                    from.set_read_timeout(Some(Duration::from_millis(20)))
+                        .unwrap();
+                    std::thread::spawn(move || {
+                        use std::io::Write as _;
+                        let mut buf = [0; 8192];
+                        loop {
+                            if flag.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(20));
+                                continue;
+                            }
+                            match from.read(&mut buf) {
+                                Ok(0) => return,
+                                Ok(n) => {
+                                    if to.write_all(&buf[..n]).is_err() {
+                                        return;
+                                    }
+                                }
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) => {}
+                                Err(_) => return,
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        Self { port, silent }
+    }
+
+    fn go_silent(&self) {
+        self.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// G2.5: a silent Postgres. Every connection goes through a relay that stops forwarding: the
+/// watch's timer fires on time, so it's `cause=postgres_silent`, not a paused serve. Nothing is
+/// in flight, so the fence closes and the line would reach the collector too.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_silent_postgres_is_told_from_a_paused_serve(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let (scheme_login, rest) = url.split_once('@').unwrap();
+    let (host_port, db) = rest.split_once('/').unwrap();
+    let relay = Relay::to(host_port.to_owned());
+    let relayed = format!("{scheme_login}@127.0.0.1:{}/{db}", relay.port);
+    let s = serve(&relayed, &dex.issuer, &[]);
+    relay.go_silent();
+    let silent_at = Instant::now();
+    let (code, stderr) = s.exit(Duration::from_secs(15));
+    assert_eq!(code, 6, "{stderr}");
+    stopped(&stderr, "unclean", "postgres_silent");
+    assert!(
+        stderr.contains("error=Postgres didn't answer the lock watch within 5 s"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("bound_ms=5000"), "{stderr}");
+    let elapsed: u64 = stderr
+        .split("elapsed_ms=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("elapsed_ms: {stderr}"));
+    assert!(
+        (5_000..6_000).contains(&elapsed),
+        "the timer fired on time: {elapsed}"
+    );
+    assert!(silent_at.elapsed() < Duration::from_secs(12));
+    assert!(
+        stderr.contains("writes fenced: no append or snapshot in flight"),
+        "{stderr}"
+    );
+}
+
+/// D5 (P7.4, D-079): a slow append and a slow key lookup are each one WARN in our words, with a
+/// fixed operation, inside the call's span (`host.append`, `host.keys`); sqlx's slow-statement
+/// WARN, with its SQL, is gone. The key lookup waits on a table lock, as in s2 (a).
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_slow_database_call_is_one_warning_in_its_span(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let s = serve(&url, &dex.issuer, &[]);
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    // The key lookup: a lock that blocks even reads, held 1.5 s.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE log_records IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let keyed = request(
+        "POST",
+        s.url("/commands"),
+        Some(token.clone()),
+        Some("slow-keys"),
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    lock.commit().await.unwrap();
+    assert_eq!(keyed.join().unwrap().unwrap().status, 422);
+    // The append: a trigger that sleeps 1.2 s on each record.
+    sqlx::query(
+        "CREATE FUNCTION record_sleeps() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep(1.2); RETURN NEW; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER record_sleeps AFTER INSERT ON log_records
+           FOR EACH ROW EXECUTE FUNCTION record_sleeps()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        call("POST", s.url("/commands"), Some(token), Some("slow-append")).status,
+        422
+    );
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    let slow: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("a database call was slow"))
+        .collect();
+    let keys = slow
+        .iter()
+        .find(|l| l.contains("operation=\"keys\""))
+        .unwrap_or_else(|| panic!("no slow keys line:\n{stderr}"));
+    assert!(
+        keys.contains(" WARN ") && keys.contains("host.keys"),
+        "{keys}"
+    );
+    let append = slow
+        .iter()
+        .find(|l| l.contains("operation=\"append\""))
+        .unwrap_or_else(|| panic!("no slow append line:\n{stderr}"));
+    assert!(
+        append.contains(" WARN ") && append.contains("host.append"),
+        "{append}"
+    );
+    assert!(
+        !stderr.contains("slow statement"),
+        "sqlx's own line: {stderr}"
+    );
+    assert!(
+        !stderr.contains("INSERT INTO"),
+        "no SQL in the log: {stderr}"
+    );
 }
