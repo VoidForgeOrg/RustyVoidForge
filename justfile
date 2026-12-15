@@ -52,6 +52,8 @@ lint:
     python3 .github/scripts/check-log-lines.py
     python3 .github/scripts/check-log-lines.py --self-test
     python3 deploy/privacy_scan.py --self-test
+    python3 .github/scripts/check-grafana.py --promtool
+    python3 .github/scripts/check-grafana.py --self-test --promtool
     .github/scripts/test-nightly-issue.sh
     python3 .github/scripts/test-nightly-latency.py
     .github/scripts/test-scratch-db.sh
