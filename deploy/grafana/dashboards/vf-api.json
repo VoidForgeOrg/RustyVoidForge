@@ -1,7 +1,7 @@
 {
   "uid": "vf-api",
   "title": "Voidforge: API",
-  "description": "The API from Tempo's span metrics on `api.request`. No per-status or per-route rate yet: span metrics carry no HTTP status (every span's status is unset). P7.6a adds the HTTP metrics and the 5xx rule. Quantiles are estimates, interpolated within coarse buckets (D-077).",
+  "description": "serve's API from its HTTP metrics (P7.6a, D-081): `http.server.request.duration` for every response, panics, the write fence's 503s and 404s included, and `voidforge.api.refusals` for every response with an error code. Each panel names its one source; none adds them. Bars are events per step. Counted from each series' birth, so a new process's first burst counts: `(X - X offset w) or (X unless X offset w)`, never rate() (D-081).",
   "tags": [
     "voidforge"
   ],
@@ -17,8 +17,8 @@
   "panels": [
     {
       "type": "timeseries",
-      "title": "requests",
-      "description": "API requests per second, all routes and statuses. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.",
+      "title": "requests by status class",
+      "description": "Source: the request duration histogram's count. Every response serve sent.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -30,21 +30,22 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(traces_spanmetrics_calls_total{service=\"voidforge-server\", span_name=\"api.request\"}[5m]))",
-          "legendFormat": "requests/s",
+          "expr": "sum by (class) (label_replace(((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or (http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval)), \"class\", \"${1}xx\", \"http_response_status_code\", \"(.)..\"))",
+          "legendFormat": "{{class}}",
           "range": true,
           "instant": false
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "short",
           "custom": {
             "spanNulls": false,
             "insertNulls": false,
             "showPoints": "auto",
             "lineWidth": 1,
-            "fillOpacity": 10
+            "fillOpacity": 60,
+            "drawStyle": "bars"
           },
           "noValue": "no data",
           "min": 0
@@ -62,6 +63,7 @@
           "sort": "none"
         }
       },
+      "interval": "1m",
       "id": 1,
       "gridPos": {
         "x": 0,
@@ -72,8 +74,8 @@
     },
     {
       "type": "timeseries",
-      "title": "request duration p50 and p99",
-      "description": "The time one API request takes, all routes (span-metric buckets from 2 ms). A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal. Quantiles are estimates, interpolated within coarse buckets (D-077).",
+      "title": "requests by route",
+      "description": "Source: the request duration histogram's count, by route template. A request that matched no route (a 404, a HEAD) has no route: `(none)`.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -85,8 +87,65 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(traces_spanmetrics_latency_bucket{service=\"voidforge-server\", span_name=\"api.request\"}[5m])))",
-          "legendFormat": "p99",
+          "expr": "sum by (http_route) (((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or (http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval)))",
+          "legendFormat": "{{http_route}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "id": 2,
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "request duration p50 and p99 by route (estimate)",
+      "description": "Source: the request duration histogram's buckets (1 ms to 30 s). An estimate, interpolated within the bucket; it needs steady traffic, so it uses rate() over 5 minutes and a short burst barely moves it. Quantiles are estimates, interpolated within coarse buckets (D-077).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
+          "legendFormat": "p99 {{http_route}}",
           "range": true,
           "instant": false
         },
@@ -96,8 +155,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(traces_spanmetrics_latency_bucket{service=\"voidforge-server\", span_name=\"api.request\"}[5m])))",
-          "legendFormat": "p50",
+          "expr": "histogram_quantile(0.5, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
+          "legendFormat": "p50 {{http_route}}",
           "range": true,
           "instant": false
         }
@@ -128,10 +187,124 @@
           "sort": "none"
         }
       },
-      "id": 2,
+      "id": 3,
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "5xx by status and cause",
+      "description": "Source: the request duration histogram's count, 5xx only, by status and `error_type` (the closed cause: panic, dex_timeout, fenced, catching_up, ...). The rule vf-api-5xx counts these except 503: a 503 is designed backpressure or a stopping serve, shown here, not in the rule (D-081).\n\nEmpty until: a dex pause during registrations (dex_timeout), or a write during catching-up (503)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) or (http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval)))",
+          "legendFormat": "{{http_response_status_code}} {{error_type}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "id": 4,
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "refusals by code (top 10)",
+      "description": "Source: `voidforge.api.refusals`, every response with an error code, by the wire's code.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "topk(10, sum by (error_code) (((voidforge_api_refusals_total{job=\"voidforge-server\"} - voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) or (voidforge_api_refusals_total{job=\"voidforge-server\"} unless voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval))))",
+          "legendFormat": "{{error_code}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 16,
         "w": 12,
         "h": 8
       }
@@ -139,7 +312,7 @@
     {
       "type": "table",
       "title": "recent 5xx requests",
-      "description": "A search for finding a request, not a rate; no alert reads it. The status is the span's attribute, matched as text.\n\nEmpty until: a 503: P7.3's held-lock probe, or a write during catching-up",
+      "description": "A search for finding a request, not a rate; no alert reads it.\n\nEmpty until: a 503: a write during catching-up, or a dex pause",
       "datasource": {
         "type": "tempo",
         "uid": "tempo"
@@ -152,7 +325,7 @@
             "uid": "tempo"
           },
           "queryType": "traceql",
-          "query": "{name=\"api.request\" && span.http.response.status_code =~ \"5..\"}",
+          "query": "{name=\"api.request\" && span.http.response.status_code >= 500}",
           "limit": 20,
           "tableType": "traces"
         }
@@ -163,10 +336,10 @@
         },
         "overrides": []
       },
-      "id": 3,
+      "id": 6,
       "gridPos": {
-        "x": 0,
-        "y": 8,
+        "x": 12,
+        "y": 16,
         "w": 12,
         "h": 8
       }
@@ -198,31 +371,64 @@
         },
         "overrides": []
       },
-      "id": 4,
+      "id": 7,
       "gridPos": {
-        "x": 12,
-        "y": 8,
+        "x": 0,
+        "y": 24,
         "w": 12,
         "h": 8
       }
     },
     {
-      "id": 5,
-      "type": "row",
-      "title": "HTTP metrics (P7.6a)",
-      "collapsed": true,
-      "gridPos": {
-        "x": 0,
-        "y": 16,
-        "w": 24,
-        "h": 1
+      "type": "table",
+      "title": "a player's refused requests",
+      "description": "Type the player's UUID in `player` above. Requests with no player: 401s (no account), the limiter's 429s and a fenced account creation (D-081).\n\nEmpty until: a player's UUID in the variable, and a refused request of theirs",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
       },
-      "panels": [],
-      "description": "Request duration by route and status, refusals by code, and the 5xx rule arrive with P7.6a."
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{name=\"api.request\" && span.player=\"$player\" && span.error.code != nil}",
+          "limit": 20,
+          "tableType": "traces"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "none in the range"
+        },
+        "overrides": []
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
     }
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "type": "textbox",
+        "name": "player",
+        "label": "player",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "A player's UUID, as /players/me shows it"
+      }
+    ]
   },
   "annotations": {
     "list": []
