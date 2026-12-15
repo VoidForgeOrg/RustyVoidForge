@@ -71,7 +71,7 @@ impl From<sqlx::Error> for DbFailure {
             other => Self {
                 sqlstate: None,
                 constraint: None,
-                other: Some(other.to_string()),
+                other: Some(crate::checked::Checked(&other).to_string()),
             },
         }
     }

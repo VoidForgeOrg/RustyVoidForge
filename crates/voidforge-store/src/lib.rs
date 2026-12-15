@@ -13,6 +13,7 @@
 
 pub mod accounts;
 pub mod canonical;
+pub mod checked;
 pub mod fence;
 pub mod golden;
 pub mod log;
@@ -71,7 +72,7 @@ pub enum BootstrapError {
     )]
     EpochOutOfRange(i64),
     /// The database could not be reached or written.
-    #[error("database: {0}")]
+    #[error("database: {}", crate::checked::Checked(.0))]
     Database(#[from] sqlx::Error),
     /// Applying the migrations failed.
     #[error("migrations failed: {0}")]
@@ -269,7 +270,7 @@ pub enum OpenError {
     #[error("the database URL is not a Postgres URL")]
     Url,
     /// The database could not be reached or read.
-    #[error("database: {0}")]
+    #[error("database: {}", crate::checked::Checked(.0))]
     Database(#[from] sqlx::Error),
     /// Applying the migrations failed.
     #[error("migrations failed: {0}")]
@@ -290,6 +291,55 @@ pub enum OpenError {
         "the recorded epoch {0} ms is outside 1970-01-01 to 2100-01-01 ({EPOCH_MIN_UNIX_MS} to {EPOCH_END_UNIX_MS} ms, exclusive)"
     )]
     EpochOutOfRange(i64),
+    /// The first connect timed out (sqlx retries a refused connect, `too many clients` and a
+    /// starting server inside its acquire timeout, then reports only the timeout), so one direct
+    /// connect said why (P7.4's G6.4, D-079).
+    #[error("{0}")]
+    Connect(ConnectFailure),
+}
+
+/// What the one direct connect after a pool timeout found.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConnectFailure {
+    /// The direct connect failed too: its cause, checked ([`checked::Checked`]).
+    #[error("the database refused the connection: {cause}")]
+    Refused {
+        /// The checked cause.
+        cause: String,
+        /// Its SQLSTATE, when the server returned one (`53300` for too many clients).
+        sqlstate: Option<String>,
+    },
+    /// The direct connect succeeded: a slot freed in the meantime. The connection was closed.
+    #[error("the pool timed out; a direct connect then succeeded")]
+    ThenConnected,
+    /// The direct connect didn't answer within [`DIRECT_CONNECT_BOUND`] either.
+    #[error("the pool timed out, and a direct connect didn't answer within 5 s")]
+    NoAnswer,
+}
+
+/// The bound on the direct connect after a pool timeout at open, so a silent server can't hold
+/// the start (R1's bar, D-079).
+pub const DIRECT_CONNECT_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// After the pool timed out at open: one direct connect, bounded, to learn why.
+async fn why_not(options: &sqlx::postgres::PgConnectOptions) -> ConnectFailure {
+    use sqlx::Connection as _;
+    match tokio::time::timeout(
+        DIRECT_CONNECT_BOUND,
+        sqlx::PgConnection::connect_with(options),
+    )
+    .await
+    {
+        Ok(Ok(connection)) => {
+            let _ = connection.close().await;
+            ConnectFailure::ThenConnected
+        }
+        Ok(Err(e)) => ConnectFailure::Refused {
+            cause: checked::Checked(&e).to_string(),
+            sqlstate: checked::sqlstate(&e),
+        },
+        Err(_) => ConnectFailure::NoAnswer,
+    }
 }
 
 /// Opens the universe at `url` for `serve` (D-050): refuses a database without a universe
@@ -300,11 +350,32 @@ pub enum OpenError {
 /// [`OpenError::NoUniverse`], [`OpenError::NoEpoch`] or [`OpenError::EpochOutOfRange`], or the
 /// connection, read or migration failure.
 pub async fn open_universe(url: &str) -> Result<i64, OpenError> {
+    open_universe_within(url, OPEN_ACQUIRE_BOUND).await
+}
+
+/// How long [`open_universe`]'s first connect retries: sqlx's default acquire timeout.
+pub const OPEN_ACQUIRE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// [`open_universe`] with its first connect bounded by `acquire`, for tests.
+///
+/// # Errors
+/// As [`open_universe`].
+#[doc(hidden)]
+pub async fn open_universe_within(
+    url: &str,
+    acquire: std::time::Duration,
+) -> Result<i64, OpenError> {
     let options: sqlx::postgres::PgConnectOptions = url.parse().map_err(|_| OpenError::Url)?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
+    let pool = match sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
-        .connect_with(options)
-        .await?;
+        .acquire_timeout(acquire)
+        .connect_with(options.clone())
+        .await
+    {
+        Ok(pool) => pool,
+        Err(sqlx::Error::PoolTimedOut) => return Err(OpenError::Connect(why_not(&options).await)),
+        Err(e) => return Err(e.into()),
+    };
     let has_snapshots =
         sqlx::query_scalar!(r#"SELECT to_regclass('snapshots') IS NOT NULL AS "exists!""#)
             .fetch_one(&pool)
@@ -349,7 +420,7 @@ pub enum LockError {
     #[error("the database URL is not a Postgres URL")]
     Url,
     /// The database could not be reached or read.
-    #[error("database: {0}")]
+    #[error("database: {}", crate::checked::Checked(.0))]
     Database(#[from] sqlx::Error),
     /// Another process holds this universe: two hosts on one log would race for its sequence.
     #[error("another serve already holds this universe; only one may run against it")]

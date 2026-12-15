@@ -222,7 +222,7 @@ impl SnapshotRow {
 #[derive(Debug, thiserror::Error)]
 pub enum LogError {
     /// The database refused or failed.
-    #[error("database: {0}")]
+    #[error("database: {}", crate::checked::Checked(.0))]
     Database(#[from] sqlx::Error),
     /// A value does not fit its column (for example a rules version above `i32::MAX`).
     #[error("record {seq}: {what}")]
