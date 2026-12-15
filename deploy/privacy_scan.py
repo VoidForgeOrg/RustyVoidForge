@@ -190,8 +190,8 @@ def scan_loki(args, known, floors):
     findings, counts = [], {}
     for ts, labels, line, metadata in entries:
         text = entry_text(labels, line, metadata)
-        if marker in text:
-            continue
+        if "privacy_scan_control" in text:
+            continue  # this run's control, or an earlier scan's in the same window
         service = labels.get("service_name", "?")
         counts[service] = counts.get(service, 0) + 1
         for what, value in hits(text, known):
@@ -351,6 +351,11 @@ def self_test():
         state.update(entries=list(lines), cap=None, drop_control=False)
         expect("a clean Loki read, paged, with the control", 0,
                loki + ["--stderr", "voidforge-server=" + clean], contains="came back")
+
+        earlier = (base + 3, "voidforge-server", "privacy scan control",
+                   {"privacy_scan_control": "p74-control-old", "canary_0": "old@example.test"})
+        state.update(entries=list(lines) + [earlier])
+        expect("an earlier scan's control in the window is not a finding", 0, loki)
 
         state.update(entries=list(lines) + [
             (base + 25 * 1000 + 1, "voidforge-web", "a login", {"email": "eve@example.test"})])
