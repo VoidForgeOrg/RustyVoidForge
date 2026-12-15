@@ -31,6 +31,8 @@ mounts in deploy/compose.yaml, it fails on:
    on(instance) ((time() - START < w + 15) or START offset w))`; a birth term without that
    guard fails, since it reads a total Prometheus missed during a gap as new (QA's F1).
    Quantiles keep rate() on the buckets.
+9. a query using a dashboard variable (`$player`) that the board's templating doesn't define:
+   Grafana leaves it literal, so the panel has no box to type into and never matches.
 
 With --promtool it also runs deploy/grafana/tests/born.test.yaml with `promtool test rules` over
 the committed vf-api-5xx A and B and vf-api's 5xx panel: a fresh burst counts; an 8-minute gap
@@ -178,6 +180,7 @@ def check(root, queries=None):
             errors.append("%s: uid %s is also %s's" % (where, uid, seen[uid]))
         seen[uid] = name
         ids = set()
+        defined = {v.get("name") for v in (board.get("templating") or {}).get("list", [])}
         for p in panels(board):
             here = "%s panel %r" % (where, p.get("title"))
             if p.get("id") in ids:
@@ -198,6 +201,11 @@ def check(root, queries=None):
                     errors.append("%s: target %s datasource %r isn't a built-in one"
                                   % (here, t.get("refId"), tds))
                 q = (t.get("expr") or t.get("query") or "").strip()
+                for var in sorted(set(re.findall(r"\$\{?([A-Za-z_]\w*)", q)) - defined):
+                    if not var.startswith("__"):
+                        errors.append("%s target %s: variable $%s isn't in the dashboard's "
+                                      "templating, so Grafana leaves it literal"
+                                      % (here, t.get("refId"), var))
                 if not q:
                     errors.append("%s: target %s has an empty query" % (here, t.get("refId")))
                 elif tds == "prometheus":
@@ -440,6 +448,8 @@ def self_test():
         ("increase() over a born counter in a rule", "reads a new series' first burst as 0",
          lambda d: edit_yaml(rules(d), lambda r: errors_rule(r)["data"][0]["model"].update(
              expr='sum(increase(http_server_request_duration_seconds_count[5m]))'))),
+        ("a dashboard variable that isn't defined", "isn't in the dashboard's templating",
+         lambda d: edit_json(board(d, "vf-api.json"), lambda b: b["templating"].update(list=[]))),
         ("a birth term without the process guard", "without the process guard",
          lambda d: edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
              expr=unguard(api_5xx(b)["targets"][0]["expr"])))),

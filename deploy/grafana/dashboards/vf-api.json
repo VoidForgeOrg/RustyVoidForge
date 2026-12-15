@@ -417,7 +417,19 @@
     }
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "type": "textbox",
+        "name": "player",
+        "label": "player",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "A player's UUID, as /players/me shows it"
+      }
+    ]
   },
   "annotations": {
     "list": []
