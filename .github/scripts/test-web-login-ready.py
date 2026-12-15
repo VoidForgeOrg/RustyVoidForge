@@ -40,7 +40,7 @@ try:
     server = http.server.HTTPServer((host, int(port)), type("H", (http.server.BaseHTTPRequestHandler,), {
         "do_GET": get, "log_message": lambda self, *a: None}))
 except OSError as e:
-    print("voidforge-web: listening on %s: %s" % (bind, e), file=sys.stderr)
+    print("ERROR voidforge_web: web stopped cause=\"bind_failed\" error=listening on %s: %s" % (bind, e), file=sys.stderr)
     sys.exit(1)
 print(receipt.replace("BIND", bind), flush=True)
 if mode == "exit":
