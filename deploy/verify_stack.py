@@ -35,6 +35,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -403,6 +404,34 @@ def check_otel():
         ok("otel-lgtm: OTLP/gRPC answers HTTP/2 on 127.0.0.1:4317")
     else:
         fail("otel-lgtm: no HTTP/2 server answers OTLP/gRPC on 127.0.0.1:4317 (%s)" % why)
+    check_grafana_provisioning()
+
+
+def check_grafana_provisioning():
+    """Voidforge's dashboards and absence rules are provisioned, from the mounted files (P7.5,
+    D-080): a missing mount fails `just up` instead of leaving an empty folder."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    want = sorted(f[:-5] for f in os.listdir(os.path.join(here, "grafana", "dashboards"))
+                  if f.endswith(".json"))
+    for _ in range(20):  # the provider's first scan can trail Grafana's health by a few seconds
+        status, body, _ = http("http://localhost:3000/api/search?type=dash-db&folderUIDs=voidforge")
+        have = sorted(d["uid"] for d in json.loads(body)) if status == 200 else []
+        if have == want:
+            break
+        time.sleep(1)
+    if have == want:
+        ok("otel-lgtm: the Voidforge dashboards are provisioned (%s)" % ", ".join(want))
+    else:
+        fail("otel-lgtm: folder Voidforge has dashboards %s, the repo %s (status %s): are "
+             "deploy/grafana's mounts in place?" % (have, want, status))
+    status, body, _ = http("http://localhost:3000/api/v1/provisioning/alert-rules")
+    rules = sorted(r["uid"] for r in json.loads(body)) if status == 200 else []
+    if {"vf-serve-absent", "vf-pipeline-absent"} <= set(rules):
+        ok("otel-lgtm: the absence rules are provisioned (vf-serve-absent, vf-pipeline-absent); "
+           "they notify no one")
+    else:
+        fail("otel-lgtm: the absence rules aren't provisioned (rules: %s, status %s)"
+             % (rules, status))
 
 
 def main():
