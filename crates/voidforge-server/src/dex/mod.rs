@@ -224,7 +224,7 @@ impl DexClient {
             Ok(reply) if reply.get_ref().already_exists => Err(CreateLoginError::Taken),
             Ok(_) => {
                 // No user ID: it is the subject's content (D-047, R1-1 on P6.3).
-                tracing::info!("dex created a login");
+                tracing::debug!("dex created a login");
                 Ok(Created {
                     user_id,
                     subject: subject_for(&user_id.to_string(), LOCAL_CONNECTOR),
@@ -314,11 +314,11 @@ fn endpoint(address: &str) -> Result<Endpoint, ConfigError> {
     Endpoint::from_shared(address.to_owned()).map_err(|e| error(&e.to_string()))
 }
 
-/// The error for dex's refusal, logged at WARN. Only the classified error is logged: dex's status
+/// The error for dex's refusal, logged at debug (P7.4's D9: `registration failed` is the line). Only the classified error is logged: dex's status
 /// text is read here and dropped.
 fn refused(status: &Status) -> CreateLoginError {
     let error = classify(status);
-    tracing::warn!(%error, "dex did not create a login");
+    tracing::debug!(%error, "dex did not create a login");
     error
 }
 

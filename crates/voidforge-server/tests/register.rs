@@ -306,6 +306,7 @@ async fn harness(setup: Setup) -> Harness {
         logins: Arc::new(Dex(dex.clone(), passwords.clone())),
         create_bound: setup.create_bound,
         grace: setup.grace,
+        refusals: voidforge_server::register::refusals(),
     });
     let app = voidforge_server::api::layered(
         axum::Router::new().route("/register", method_router::<Arc<Registrar>>()),
@@ -1147,4 +1148,113 @@ fn no_secret_reaches_a_log_a_span_or_a_response() {
             "{needle:?} in a response:\n{bodies}"
         );
     }
+}
+
+/// P7.4 (D-079): registration's lines at INFO and above. 20 wrong invites are one WARN with the
+/// code and the first count (the window's held count is said by `Tally`'s timer, tested there); a
+/// user's own mistakes say nothing above debug; a created login is one INFO; dex's failures are
+/// one ERROR each with their outcome, and dex's own line stays at debug; over the cap is one WARN.
+///
+/// Needs a process per test (nextest), like the test above.
+#[test]
+fn registration_says_each_event_once_at_its_level() {
+    let capture = Arc::new(Mutex::new(Vec::new()));
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(move || Writer(writer.clone()))
+        .finish();
+    let pw = "PWmarker-Zq81x";
+    tracing::subscriber::with_default(subscriber, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let h = harness(Setup {
+                per_minute: 1,
+                burst: 5,
+                create_bound: Duration::from_millis(100),
+                ..Setup::default()
+            })
+            .await;
+            for _ in 0..20 {
+                assert_eq!(
+                    h.post("INVmarker-wrong-Kp22", "Flood1", "f@example.com", pw)
+                        .await
+                        .status,
+                    403
+                );
+            }
+            assert_eq!(
+                h.post(INVITE, "Alice1", "a@example.com", pw).await.status,
+                201
+            );
+            assert_eq!(
+                h.post(INVITE, "alice1", "b@example.com", pw).await.status,
+                409
+            );
+            h.dex.set(Mode::NoAnswer);
+            assert_eq!(
+                h.post(INVITE, "Bob1", "bob@example.com", pw).await.status,
+                500
+            );
+            h.dex.set(Mode::Other);
+            assert_eq!(
+                h.post(INVITE, "Carol1", "c@example.com", pw).await.status,
+                500
+            );
+            h.dex.set(Mode::Normal);
+            // The burst of 5 is spent (4 above; a 403 spends nothing): two over the cap.
+            assert_eq!(
+                h.post(INVITE, "Dave1", "d@example.com", pw).await.status,
+                201
+            );
+            assert_eq!(
+                h.post(INVITE, "Erin1", "e@example.com", pw).await.status,
+                429
+            );
+            assert_eq!(
+                h.post(INVITE, "Finn1", "g@example.com", pw).await.status,
+                429
+            );
+        });
+    });
+    let logged = String::from_utf8(capture.lock().unwrap().clone()).unwrap();
+    let lines = |text: &str| logged.lines().filter(|l| l.contains(text)).count();
+    assert_eq!(
+        lines("registrations were refused code=\"invalid_invite\" count=1"),
+        1,
+        "{logged}"
+    );
+    assert_eq!(lines("registrations were refused"), 1, "{logged}");
+    assert_eq!(
+        lines("registration created a login outcome=\"created\""),
+        2,
+        "{logged}"
+    );
+    assert_eq!(
+        lines("registration failed outcome=\"dex_timeout\" error=\"dex did not answer in time\""),
+        1,
+        "{logged}"
+    );
+    assert_eq!(
+        lines("registration failed outcome=\"dex_unknown\" error=\"Unknown error\""),
+        1,
+        "{logged}"
+    );
+    assert_eq!(lines(" ERROR "), 2, "{logged}");
+    assert_eq!(
+        lines("registration over the global cap count=1"),
+        1,
+        "{logged}"
+    );
+    assert_eq!(
+        lines(" WARN "),
+        2,
+        "the flood and the cap, nothing else: {logged}"
+    );
+    assert_eq!(lines("dex did not create a login"), 0, "{logged}");
+    assert!(!logged.contains("INVmarker"), "{logged}");
 }

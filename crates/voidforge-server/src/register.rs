@@ -48,6 +48,7 @@ use zeroize::Zeroizing;
 use crate::api::error::ApiError;
 use crate::dex::{CreateLoginError, DexClient, LOCAL_CONNECTOR, Password, subject_for};
 use crate::limit::Now;
+use voidforge_telemetry::tally::Tally;
 
 /// The largest `/register` body; a valid one is under 1 KiB.
 pub const MAX_BODY_BYTES: usize = 4 * 1024;
@@ -87,9 +88,6 @@ pub const MAX_PER_MINUTE: u32 = 60;
 
 /// The highest `--register-burst`.
 pub const MAX_BURST: u32 = 20;
-
-/// How often a cap refusal logs at WARN at most (like D-054's limiter).
-pub const WARN_EVERY: Duration = Duration::from_secs(60);
 
 /// Usernames that the pages already use as owner labels (phase4-ux §3).
 pub const RESERVED_USERNAMES: [&str; 2] = ["you", "unowned"];
@@ -252,12 +250,13 @@ pub struct Cap {
     tau: Duration,
     now: Now,
     state: Mutex<CapState>,
+    /// The WARN when over the cap: once a minute, the last minute's count always said (P7.4,
+    /// D-079).
+    over: Arc<Tally>,
 }
 
 struct CapState {
     tat: Option<Instant>,
-    warned: Option<Instant>,
-    quiet: u64,
 }
 
 impl Cap {
@@ -269,10 +268,9 @@ impl Cap {
             period,
             tau: period * (burst.max(1) - 1),
             now,
-            state: Mutex::new(CapState {
-                tat: None,
-                warned: None,
-                quiet: 0,
+            state: Mutex::new(CapState { tat: None }),
+            over: Tally::new(|_, count| {
+                tracing::warn!(count, "registration over the global cap");
             }),
         }
     }
@@ -292,17 +290,9 @@ impl Cap {
         }
         let wait = ahead - self.tau;
         let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        if s.warned.is_none_or(|w| now.duration_since(w) >= WARN_EVERY) {
-            tracing::warn!(
-                refused_since_last_warning = s.quiet,
-                "registration over the global cap"
-            );
-            s.warned = Some(now);
-            s.quiet = 0;
-        } else {
-            s.quiet += 1;
-            tracing::debug!("registration over the global cap");
-        }
+        drop(s);
+        tracing::debug!("registration over the global cap");
+        self.over.record_at("over_cap", now);
         Err(secs.max(1))
     }
 }
@@ -419,6 +409,16 @@ pub struct Registrar {
     pub create_bound: Duration,
     /// [`GRACE`] in `serve`; shorter in tests.
     pub grace: Duration,
+    /// The WARN for wrong invites ([`refusals`]).
+    pub refusals: Arc<Tally>,
+}
+
+/// The invite flood's WARN (P7.4's N1′, D-079): wrong invites only, once a minute with the count,
+/// the last minute's always said. Never the invite. A user's own mistakes (a taken name, a bad
+/// form) stay at debug.
+#[must_use]
+pub fn refusals() -> Arc<Tally> {
+    Tally::new(|code, count| tracing::warn!(code, count, "registrations were refused"))
 }
 
 /// The `serve` registrar: Postgres rows and the real dex.
@@ -438,6 +438,7 @@ pub fn for_serve(
         logins: Arc::new(dex),
         create_bound: CREATE_BOUND,
         grace: GRACE,
+        refusals: refusals(),
     }
 }
 
@@ -475,9 +476,10 @@ fn whole_secs(d: Duration) -> u64 {
     (d.as_secs() + u64::from(d.subsec_nanos() > 0)).max(1)
 }
 
-/// 500 with the cause logged; the cause never holds a secret or personal data.
-fn internal(cause: &'static str) -> ApiError {
-    tracing::error!(cause, "registration failed");
+/// 500 with the failure logged once (P7.4's D9, D-079): a closed `outcome`, and an `error` that
+/// never holds a secret, personal data or dex's own text.
+fn internal(outcome: &'static str, error: &'static str) -> ApiError {
+    tracing::error!(outcome, error, "registration failed");
     ApiError::new(
         ErrorCode::Internal,
         "something failed, possibly after the login was created; try logging in first",
@@ -485,7 +487,7 @@ fn internal(cause: &'static str) -> ApiError {
 }
 
 fn store_failed(e: &UsernameError) -> ApiError {
-    tracing::error!(error = %e, "registration failed: the usernames database");
+    tracing::error!(outcome = "usernames_database", error = %e, "registration failed");
     ApiError::new(
         ErrorCode::Internal,
         "something failed, possibly after the login was created; try logging in first",
@@ -521,6 +523,7 @@ impl Registrar {
             ));
         };
         if !configured.matches(&invite) {
+            self.refusals.record(ErrorCode::InvalidInvite.as_str());
             return Err(refuse(ErrorCode::InvalidInvite, "the invite doesn't match"));
         }
         let valid = validate(&username, &email, password.as_str().to_owned()).map_err(|code| {
@@ -592,7 +595,7 @@ impl Registrar {
         match created {
             Ok(Ok(())) => match self.usernames.confirm(login).await {
                 Ok(true) => {
-                    tracing::info!("registration created a login");
+                    tracing::info!(outcome = "created", "registration created a login");
                     Ok(RegisterAccepted {
                         username: valid.username.clone(),
                     })
@@ -601,7 +604,10 @@ impl Registrar {
                 // first is fine (QA's F1). False means the row is gone, and only a reclaim deletes
                 // a pending row, only after GRACE, well past CREATE_BOUND: unreachable unless the
                 // bounds are broken.
-                Ok(false) => Err(internal("the pending row was gone when dex confirmed")),
+                Ok(false) => Err(internal(
+                    "pending_row_gone",
+                    "the pending row was gone when dex confirmed",
+                )),
                 Err(e) => Err(store_failed(&e)),
             },
             Ok(Err(CreateLoginError::Taken)) => {
@@ -618,12 +624,19 @@ impl Registrar {
             Ok(Err(CreateLoginError::Unavailable)) => Err(unavailable_held(
                 self.grace.saturating_sub(reserved.elapsed()),
             )),
-            Ok(Err(CreateLoginError::NoAnswer)) => Err(internal("dex did not answer in time")),
-            Err(_) => Err(internal("hashing and dex took longer than the bound")),
-            Ok(Err(CreateLoginError::TooLong)) => {
-                Err(internal("dex refused a password validation passed"))
+            Ok(Err(CreateLoginError::NoAnswer)) => {
+                Err(internal("dex_timeout", "dex did not answer in time"))
             }
-            Ok(Err(CreateLoginError::Other(_))) => Err(internal("dex did not create the login")),
+            Err(_) => Err(internal(
+                "dex_timeout",
+                "hashing and dex took longer than the bound",
+            )),
+            Ok(Err(CreateLoginError::TooLong)) => Err(internal(
+                "dex_refused_valid",
+                "dex refused a password validation passed",
+            )),
+            // tonic's fixed text for the gRPC code ("Unknown error"), never dex's message.
+            Ok(Err(CreateLoginError::Other(code))) => Err(internal("dex_unknown", code)),
         }
     }
 
@@ -636,7 +649,10 @@ impl Registrar {
             )));
         }
         let Ok(user_id) = Uuid::parse_str(&holder.login.dex_user_id) else {
-            return Resolved::Answer(Err(internal("a stored dex user ID isn't a UUID")));
+            return Resolved::Answer(Err(internal(
+                "bad_dex_id",
+                "a stored dex user ID isn't a UUID",
+            )));
         };
         let found = match tokio::time::timeout(LOOKUP_BOUND, self.logins.email_of(user_id)).await {
             Ok(Ok(found)) => found,

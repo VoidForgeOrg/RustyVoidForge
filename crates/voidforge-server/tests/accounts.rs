@@ -1063,3 +1063,41 @@ fn an_internal_account_failure_is_the_generic_500() {
     assert_eq!(e.code, ErrorCode::Internal);
     assert_eq!(e.message, "something unexpected failed on the server");
 }
+
+/// P7.4 (N2′, G4.3, D-079): a full universe is an operator's action, so it's a WARN: one for a run
+/// of refused first sights, with the first count (the window's held count is said by `Tally`'s
+/// timer, tested there). Needs a process per test (nextest), for the global subscriber.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_full_universe_is_one_warning(pool: PgPool) {
+    let capture = Capture::default();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .finish(),
+    )
+    .unwrap();
+    let url = url(&pool);
+    universe(&url, 1).await;
+    let s = start(&url, Faults::default(), HostConfig::new(EPOCH, build())).await;
+    s.player(&principal(ISSUER, "alice")).await.unwrap();
+    for name in ["carol", "dave", "erin", "carol"] {
+        assert!(matches!(
+            s.player(&principal(ISSUER, name)).await.unwrap_err(),
+            PlayerError::Refused(Rejection::NoFreeHomeworld)
+        ));
+    }
+    s.stop().await.unwrap();
+    let logged = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    let full: Vec<&str> = logged
+        .lines()
+        .filter(|l| l.contains("a join found no free homeworld"))
+        .collect();
+    assert_eq!(full.len(), 1, "{logged}");
+    assert!(
+        full[0].contains(" WARN ") && full[0].contains("count=1"),
+        "{logged}"
+    );
+}

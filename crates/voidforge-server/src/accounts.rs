@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use voidforge_api_types::error::ErrorCode;
 use voidforge_host::{Action, Command, HostError, HostHandle, PlayerId, Rejection};
 use voidforge_store::accounts::{AccountError, AccountStore, PgAccounts};
+use voidforge_telemetry::tally::Tally;
 
 use crate::api::error::{ApiError, host_error};
 pub use crate::api::error::{BUSY_RETRY_AFTER_SECS, UNAVAILABLE_RETRY_AFTER_SECS};
@@ -78,12 +79,20 @@ impl PlayerError {
 pub struct Players<A> {
     accounts: A,
     host: HostHandle,
+    /// The full universe's WARN (P7.4's N2′, G4.3, D-079): an operator's action.
+    full: Arc<Tally>,
 }
 
 impl<A: AccountStore> Players<A> {
     /// Players over `accounts` and `host`.
     pub fn new(accounts: A, host: HostHandle) -> Self {
-        Self { accounts, host }
+        Self {
+            accounts,
+            host,
+            full: Tally::new(|_, count| {
+                tracing::warn!(count, "a join found no free homeworld");
+            }),
+        }
     }
 
     /// The principal's player, creating the account and joining the game on first sight.
@@ -116,6 +125,7 @@ impl<A: AccountStore> Players<A> {
             return Ok(player);
         }
         if read.world.free_homeworld().is_none() {
+            self.full.record(Rejection::NoFreeHomeworld.code());
             return Err(PlayerError::Refused(Rejection::NoFreeHomeworld));
         }
         let receipt = self
