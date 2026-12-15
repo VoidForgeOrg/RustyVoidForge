@@ -367,7 +367,9 @@ pub async fn open_universe_within(
     acquire: std::time::Duration,
 ) -> Result<i64, OpenError> {
     let options: sqlx::postgres::PgConnectOptions = url.parse().map_err(|_| OpenError::Url)?;
-    let pool = match sqlx::postgres::PgPoolOptions::new()
+    // sqlx's slow-statement and slow-acquire lines at debug (P7.4's D5 and D6, D-079).
+    let options = timing::quiet_slow_logs(options);
+    let pool = match timing::pool_options()
         .max_connections(1)
         .acquire_timeout(acquire)
         .connect_with(options.clone())
