@@ -1082,7 +1082,7 @@ async fn start(
     let store_url = url.clone();
     // One fence for every write to the universe (D-078): the host's log, a new account, and the
     // API's gate on writing requests.
-    let (accounts_fence, gate) = (fence.clone(), fence.clone());
+    let (accounts_fence, gate, board_fence) = (fence.clone(), fence.clone(), fence.clone());
     let config = HostConfig::new(epoch, build);
     // `spawn` waits for the host to start: a blocking wait, kept off the async workers.
     let (host, task) = tokio::task::block_in_place(|| {
@@ -1168,6 +1168,7 @@ async fn start(
         epoch,
         leaderboard_every,
         publish,
+        board_fence,
     ));
     let state = AppState {
         verifier,

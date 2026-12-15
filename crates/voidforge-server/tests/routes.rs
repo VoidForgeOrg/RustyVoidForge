@@ -1771,6 +1771,7 @@ async fn the_job_rebuilds_on_its_interval(pool: PgPool) {
         EPOCH,
         Duration::from_millis(50),
         api.board.clone(),
+        voidforge_store::fence::WriteFence::new(),
     ));
     let mut seen = vec![api.board().await.as_of];
     for step in 1..=3 {
@@ -1828,6 +1829,7 @@ async fn the_job_retries_every_second_until_the_first_board(pool: PgPool) {
         EPOCH,
         Duration::from_secs(3_600),
         api.board.clone(),
+        voidforge_store::fence::WriteFence::new(),
     ));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -1862,6 +1864,7 @@ async fn the_job_keeps_the_previous_board_when_its_builds_fail(pool: PgPool) {
         EPOCH,
         Duration::from_millis(50),
         api.board.clone(),
+        voidforge_store::fence::WriteFence::new(),
     ));
     api.faults.hold.store(true, Ordering::SeqCst);
     api.clock.set(EPOCH + BOB_ARRIVES + 1);
@@ -1882,6 +1885,98 @@ async fn the_job_keeps_the_previous_board_when_its_builds_fail(pool: PgPool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     job.abort();
+}
+
+/// Captured log output, for the board's lines.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The job's lines over 2.5 s of stale builds (the test above's hold), with `fence` open or closed.
+async fn stale_board_lines(pool: &PgPool, closed: bool) -> String {
+    let lines = Lines::default();
+    let sink = lines.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish(),
+    );
+    let api = api(pool, world(0, 0), |_| {}).await;
+    assert_eq!(api.get("/players/me", ALICE_SUB).await.status, 200);
+    api.build_board().await.unwrap();
+    let fence = voidforge_store::fence::WriteFence::new();
+    if closed {
+        fence.close_now();
+    }
+    let c = api.clock.clone();
+    let job = tokio::spawn(voidforge_server::leaderboard::run(
+        api.host.clone(),
+        Arc::new(move || voidforge_host::Clock::now_unix_ms(&c)),
+        EPOCH,
+        Duration::from_millis(50),
+        api.board.clone(),
+        fence,
+    ));
+    api.faults.hold.store(true, Ordering::SeqCst);
+    api.clock.set(EPOCH + BOB_ARRIVES + 1);
+    api.faults.entered(1).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    job.abort();
+    api.faults.release();
+    String::from_utf8(lines.0.lock().unwrap().clone()).unwrap()
+}
+
+/// P7.4 (D10, D-079): a board merely behind is one WARN `behind`, never an ERROR; while the write
+/// fence is closed (serve is exiting after a lost lock, carry (a)), the job says nothing above
+/// debug.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_board_behind_is_one_warning_and_silent_while_fenced(pool: PgPool) {
+    let open = stale_board_lines(&pool, false).await;
+    let board = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| {
+                l.contains("leaderboard") && (l.contains(" WARN ") || l.contains(" ERROR "))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let loud = board(&open);
+    assert_eq!(loud.len(), 1, "{open}");
+    assert!(
+        loud[0].contains(" WARN ")
+            && loud[0].contains("the leaderboard is behind outcome=\"behind\""),
+        "{open}"
+    );
+}
+
+/// The same hold with the fence closed: nothing at WARN or above from the board.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_board_says_nothing_above_debug_while_writes_are_fenced(pool: PgPool) {
+    let closed = stale_board_lines(&pool, true).await;
+    assert!(
+        closed.contains("the leaderboard skips a build: writes are fenced"),
+        "the job ran: {closed}"
+    );
+    assert!(
+        !closed
+            .lines()
+            .any(|l| l.contains("leaderboard") && (l.contains(" WARN ") || l.contains(" ERROR "))),
+        "{closed}"
+    );
 }
 
 // --- Rate limits (P3.8, D-054) ---

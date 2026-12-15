@@ -97,9 +97,17 @@ impl<A: AccountStore> Players<A> {
             .accounts
             .lookup_or_create(&principal.issuer, &principal.subject, fresh)
             .await
-            .inspect_err(
-                |e| tracing::warn!(issuer = %principal.issuer, error = %e, "account lookup failed"),
-            )?;
+            .inspect_err(|e| match e {
+                // The fence refused a first sight's account (D-078): serve is stopping, and the
+                // 503 says so. Not a fault (P7.4's carry (c), D-079).
+                AccountError::Fenced(_) => tracing::info!(
+                    outcome = "fenced",
+                    "account not created: the server is stopping"
+                ),
+                e => {
+                    tracing::warn!(issuer = %principal.issuer, error = %e, "account lookup failed")
+                }
+            })?;
         let player = Player { id };
         // One snapshot for both checks: a second read could see this player's own join land
         // between them, and answer a joined player with `no_free_homeworld` (dev-qa's I1).

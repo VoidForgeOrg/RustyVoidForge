@@ -2011,7 +2011,13 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
     let (url, dex) = seeded(&pool).await;
     let token = dex.token(ALICE_SUB);
     let collector = Collector::start();
-    let s = serve_exporting(&url, &dex.issuer, &["--drain-secs", "60"], collector.base());
+    // The board rebuilds every second, so it runs during the hold (P7.4's carry (a)).
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--drain-secs", "60", "--leaderboard-secs", "1"],
+        collector.base(),
+    );
     assert_eq!(
         call("GET", s.url("/players/me"), Some(token.clone()), None).status,
         200
@@ -2051,6 +2057,19 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
         200,
         "a known player's read still answers"
     );
+    // A first sight meets the fenced account store (D-078).
+    let first_sight = request(
+        "GET",
+        s.url("/players/me"),
+        Some(dex.token("CgNib2ISBWxvY2Fs")),
+        None,
+    )
+    .join()
+    .unwrap()
+    .expect("the API still answers during the flush");
+    stopping(&first_sight);
+    // At least one board build falls in the hold.
+    std::thread::sleep(Duration::from_millis(1_500));
     assert_eq!(
         written(&pool).await,
         before,
@@ -2060,6 +2079,22 @@ async fn losing_the_lock_fences_writes_before_a_bounded_flush(pool: PgPool) {
     let (code, stderr) = s.exit(PATIENCE);
     assert_eq!(code, 6, "{stderr}");
     assert_eq!(written(&pool).await, before, "nothing written after");
+    // R1's bar (P7.4, D-079): a fenced write is part of the exit, not a fault. The leaderboard,
+    // the host's snapshot and the account store say nothing at WARN or above; the one WARN-or-
+    // ERROR line is the exit's.
+    let loud: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains(" WARN ") || l.contains(" ERROR "))
+        .collect();
+    assert_eq!(loud.len(), 1, "only the exit's line: {loud:#?}");
+    assert!(
+        loud[0].contains("serve stopped exit=\"unclean\" cause=\"lock_lost\""),
+        "{loud:#?}"
+    );
+    assert!(
+        stderr.contains("account not created: the server is stopping outcome=\"fenced\""),
+        "{stderr}"
+    );
     let serve = serve_span(&collector);
     failed_with(&serve, "lock_lost", "lock connection failed");
     // The ERROR reached the collector as a log line too, under `serve`.
@@ -2129,15 +2164,17 @@ async fn an_append_in_flight_at_the_lock_loss_rolls_back_and_the_flush_runs(pool
         before,
         "the append in flight rolled back"
     );
-    // The host's stop line says why: the fence, not a database fault (the lead's ruling).
+    // The host's stop line says why: the fence, not a database fault (the lead's ruling), and
+    // at INFO, as part of the exit (P7.4's carries, D-079).
     let stopped = stderr
         .lines()
-        .find(|l| l.contains("append failed; the host stops"))
+        .find(|l| l.contains("append refused: writes are fenced; the host stops"))
         .unwrap_or_else(|| panic!("no host stop line:\n{stderr}"));
     assert!(
-        stopped.contains("error=fenced: the universe's lock was lost"),
+        stopped.contains(" INFO ") && stopped.contains("outcome=\"fenced\""),
         "{stopped}"
     );
+    assert!(!stderr.contains("append failed"), "{stderr}");
 }
 
 /// The gate's answer (R2's M2): 503 `unavailable`, the server stopping, retry shortly.
@@ -2724,6 +2761,12 @@ async fn losing_the_lock_during_a_short_shutdown_snapshot_rolls_it_back(pool: Pg
         ],
     );
     assert_eq!(written(&pool).await, before, "the snapshot rolled back");
+    // P7.4's carry (b): the refused snapshot is part of the exit, at INFO, never "failed".
+    assert!(
+        stderr.contains("snapshot skipped: writes are fenced"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("snapshot failed"), "{stderr}");
     let serve = serve_span(&collector);
     failed_with(&serve, "lock_lost", "lock connection failed");
 }

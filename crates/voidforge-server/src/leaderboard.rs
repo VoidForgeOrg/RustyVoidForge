@@ -14,6 +14,8 @@ use voidforge_api_types::view as api;
 use voidforge_host::view::{Query, View, ViewError};
 use voidforge_host::{HostHandle, PlayerId, ReadModel};
 
+use voidforge_store::fence::WriteFence;
+
 use crate::api::{STALE_WAIT, time, wire};
 
 /// How often the board is rebuilt by default (Game Design: "refreshes every 60 seconds").
@@ -90,6 +92,7 @@ pub async fn run(
     epoch_unix_ms: i64,
     every: Duration,
     publish: Publish,
+    fence: Arc<WriteFence>,
 ) {
     // Failed builds in a row: the first is logged at error level, a reminder at most once a
     // minute, the rest at debug, and the recovery at info, so a host stuck for minutes neither
@@ -118,21 +121,59 @@ pub async fn run(
                 tracing::debug!(t = built.t, bytes = built.json.len(), "leaderboard built");
                 publish.send_replace(Some(Arc::new(built)));
             }
+            // serve has lost its lock and is exiting (D-078): the host is stopped, so every board
+            // is behind. That's the exit's line to say, not the board's (P7.4's carry (a)).
+            Err(error) if fence.is_closed() => {
+                tracing::debug!(%error, "the leaderboard skips a build: writes are fenced");
+            }
             Err(error) => {
                 failing = failing.saturating_add(1);
                 failures.add(1, &[]);
                 let now = tokio::time::Instant::now();
-                if failing == 1 {
-                    warned = Some(now);
-                    tracing::error!(%error, "the leaderboard build failed; the previous board stays");
-                } else if remind(warned, now) {
-                    warned = Some(now);
-                    tracing::warn!(%error, failing, "the leaderboard build still fails");
-                } else {
-                    tracing::debug!(%error, failing, "the leaderboard build failed again");
+                let due = remind(warned, now);
+                match said(&error, failing, due) {
+                    Said::Behind => {
+                        warned = Some(now);
+                        tracing::warn!(outcome = "behind", "the leaderboard is behind");
+                    }
+                    Said::Failed => {
+                        warned = Some(now);
+                        tracing::error!(%error, "the leaderboard build failed; the previous board stays");
+                    }
+                    Said::StillFailing => {
+                        warned = Some(now);
+                        tracing::warn!(%error, failing, "the leaderboard build still fails");
+                    }
+                    Said::Debug => {
+                        tracing::debug!(%error, failing, "the leaderboard build failed again");
+                    }
                 }
             }
         }
+    }
+}
+
+/// How a failed build is logged (P7.4's D10, D-079).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// The first failure of a run, and the read model is only behind a due event: a WARN.
+    Behind,
+    /// The first failure of a run, a real one: an ERROR.
+    Failed,
+    /// A reminder, at most once every [`STILL_FAILING_EVERY`]: a WARN with the count.
+    StillFailing,
+    /// The rest.
+    Debug,
+}
+
+/// How the `failing`th failure in a row is logged; `remind_due` once a reminder is due.
+#[must_use]
+pub fn said(error: &BuildError, failing: u64, remind_due: bool) -> Said {
+    match (failing, error) {
+        (1, BuildError::Stale) => Said::Behind,
+        (1, _) => Said::Failed,
+        _ if remind_due => Said::StillFailing,
+        _ => Said::Debug,
     }
 }
 
@@ -229,6 +270,19 @@ pub fn rank(mut scores: Vec<(i64, PlayerId)>) -> Result<Vec<(u32, PlayerId, i64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D10: a board merely behind is a WARN `behind`; a real failure stays an ERROR; the rest of a
+    /// run is a reminder at most once a minute, else debug.
+    #[test]
+    fn a_board_behind_is_a_warning_and_a_real_failure_an_error() {
+        let failed = BuildError::NotAPlayerView;
+        assert_eq!(said(&BuildError::Stale, 1, true), Said::Behind);
+        assert_eq!(said(&failed, 1, true), Said::Failed);
+        for error in [&BuildError::Stale, &failed] {
+            assert_eq!(said(error, 2, true), Said::StillFailing);
+            assert_eq!(said(error, 2, false), Said::Debug);
+        }
+    }
 
     /// I3: a build failing every 10 s logs ERROR once, then a WARN every minute, never silent and
     /// never one per failure.
