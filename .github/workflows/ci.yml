@@ -81,6 +81,8 @@ jobs:
         run: .github/scripts/test-check-dex-proto.sh
       - name: The web walk starts only its own voidforge-web (regression cases)
         run: python3 .github/scripts/test-web-login-ready.py
+      - name: The stack check's HTTP/2 probe, for dex's gRPC and OTLP/gRPC (P7.3's G0.3, D-078)
+        run: python3 .github/scripts/test-verify-stack-h2.py
       - name: The images' pins and their compose project (P5.2, D-065), and the built check's cleanup (R2's D1)
         run: |
           python3 .github/scripts/check-images.py --static

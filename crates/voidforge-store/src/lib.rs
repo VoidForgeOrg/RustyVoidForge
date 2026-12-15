@@ -8,10 +8,12 @@
 //! the host and the replay tool share (D-038). P2.6 and P2.7 add the golden format ([`golden`]) and
 //! offline verification ([`verify`]), which the host's tests and the replay tool share (D-040,
 //! D-041). P3.4s adds the universe's durable epoch: [`bootstrap`] records it and
-//! [`open_universe`] reads it for `serve` (D-050).
+//! [`open_universe`] reads it for `serve` (D-050). P7.3 adds the write [`fence`] `serve` closes when
+//! it loses the universe's lock (D-078).
 
 pub mod accounts;
 pub mod canonical;
+pub mod fence;
 pub mod golden;
 pub mod log;
 pub mod replay;

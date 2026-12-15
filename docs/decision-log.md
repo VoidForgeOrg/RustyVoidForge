@@ -1985,8 +1985,8 @@ Each entry records its date, the package that made it, the decision, the reasons
     - **A slow recovery reads "starting", never "unhealthy"** (P3.4s QA's I2): `start_period: 300s` with `start_interval: 1s`.
   - **Serve as PID 1** (the Phase 3 gate's R1-G4, the P3.4s QA's I6; D-050 amended):
     - **Startup is selected against signals.** A signal while opening, locking or recovering exits **0** at once: the host hasn't started, so the log and the snapshots hold exactly what they did (T4a). Migrations only add, each in its own transaction (D-034). Recovery only reads, so it is aborted. A signal after recovery, while the host starts and the listener binds, is taken at the select after `ready:`: the clean shutdown, with its snapshot at the head, or a non-zero exit.
-    - **The lock outlives the host.** `serve` releases the universe's lock only once the host is joined. On every other path (a second signal, the join's bound, a start failure after the host spawned) the watched connection is forgotten, so it closes, and the lock goes, only when the process ends.
-    - **A lost lock stops serve at once** (T4b). The lock's connection always has a `pg_sleep(2)` in flight, bounded at 5 s, so a terminated backend fails it at once and a silent network within the bound. Serve then exits **6** immediately (`std::process::exit`): no drain, no snapshot, no further append, and no telemetry flush, which could hold the host's thread alive for seconds.
+    - **The lock outlives the host.** `serve` releases the universe's lock only once the host is joined. On every other path (a second signal, the join's bound, a start failure after the host spawned) the watched connection is forgotten, so it closes, and the lock goes, only when the process ends. **Amended by D-078:** the watch is a task on the control runtime, left running on those paths, to the same effect.
+    - **A lost lock stops serve at once** (T4b). The lock's connection always has a `pg_sleep(2)` in flight, bounded at 5 s, so a terminated backend fails it at once and a silent network within the bound. Serve then exits **6** immediately (`std::process::exit`): no drain, no snapshot, no further append, and no telemetry flush, which could hold the host's thread alive for seconds. **Amended by D-078:** the exit is no longer the fence. The host's write fence is: it closes first, and the bounded flush runs only once no write is in flight; otherwise the exit is immediate, as here.
     - **The lock's backend checks for a closed client every 10 ms** (`client_connection_check_interval`, a startup parameter of that connection). Without it, the backend sleeping in the watch noticed a dead serve only when its sleep ended, and a restart within 2 s was refused (exit 3). The first database-stage run of this package caught it.
   - **The smoke test against the images** (`e2e.sh --images [--smoke]`, `just smoke-images`): seed runs from the server image, serve runs under compose as the run's own project (`voidforge-images-e2e-<pid>`), and the walk starts the web image as its own child. Step 6 is `docker compose stop`, which must end in exit 0. The serve container is checked to run the server image's ID, and the web runs by ID.
     - **The walk's child is `docker run --rm -i`** (T1). Measured: on SIGTERM, `docker compose run` exits 130 and leaves its container running, and `docker compose up` attached stops it but returns 130 too. Only `docker run` attached relays the signal and returns the container's own code. `web-login.py --web-cmd` takes the command prefix.
@@ -2348,3 +2348,78 @@ Each entry records its date, the package that made it, the decision, the reasons
     - R1-1: no registration correlator now; route plus time suffice at this traffic.
     - N1: dex's logs are never shipped as they are.
 - Where it's recorded: `docs/Telemetry Evaluation.md`, `docs/telemetry-evaluation/staging/`, the plan's Phase 7 rows. The raw evidence stays in the slice's `proof/`.
+
+### D-078: logs over OTLP, every exit in Grafana, and the write fence
+
+- Date and package: 2026-12-14, P7.3 (iteration 2, Phase 7; slice 64). Built by dev-build to the lead's ruling (slices/64-p7-3-logs-otlp/RULING.md) on the proposal beside it, which answered the SPEC's questions and R2's seven pre-build concerns (prebuild-r2.md). Gaps G0.1, G0.3, G1.1, G2.3 and G7.1 of the telemetry evaluation (D-077).
+- Decision:
+  - **Logs over OTLP** (`opentelemetry-appender-tracing` =0.33.1, the one new crate) to `<endpoint>/v1/logs`, beside traces and metrics, on the same resource. The OTLP logs carry exactly the events stderr shows (the same `Quieting` filter), minus the exporters' own crates (`opentelemetry*`, `tracing_opentelemetry`, `hyper*`, `h2`, `reqwest`). Each record has the trace and span ID of the span it is logged in, by tracing-opentelemetry's context activation. Outside every span it has none. stderr is unchanged. Nothing ships dex's logs (P7.6d). The batch uses the SDK's defaults: a queue of 2,048 that drops when full, so recording never waits. Queue drops aren't counted (a known limit).
+    - Where a line lands: a request's lines are in its `api.request` trace. The host's own lines are in its `host.turn`, a trace of its own that links to each command it carried (D-064). Grafana's Loki `trace_id` field opens the trace, and Tempo's traces-to-logs opens the lines: otel-lgtm 0.36.0 provisions both, so nothing under `deploy/` changes.
+  - **G1.1:** `service.instance.id` is one v7 UUID per process, generated once, on the one resource all three providers share. It names a start and nothing else.
+  - **G0.1:** every exporter is wrapped, and its export results, never the SDK's diagnostics (`internal-logs` stays off), decide per signal:
+    - the first failure after a success logs WARN `telemetry export failed` (`signal`, `count`, `error`) at once;
+    - while it keeps failing, at most one WARN a minute, `count` being the failures since the last line;
+    - the first success logs INFO `telemetry export recovered` (`signal`, `failed`, `outage_ms`). Inside the minute it is held, never dropped: **a timer of its own reports it when the window ends** (R2's M1, the lead's RULING-3), unless an export after the window or the exit's flush does first. Before the timer, a signal gone quiet after its recovery, as a logs signal with no new lines, never reported it. The timer is one sleeping thread per signal at most, started only while a recovery is held. It ends once the recovery is said, or when a new failure takes it back. The window is injectable for tests.
+
+    A line is decided on the exporter's thread and logged on a thread of our own. The SDK suppresses telemetry on its export threads, so a line logged there would reach stderr and never Loki. Logging only enqueues, so nothing recurses. **While a collector is stopped, its WARN reaches stderr live and Loki only if its batch survives**; the recovery INFO, with the outage's count and length, always reaches Loki.
+  - **Every exit of `serve` (G2.3, G7.1; the lead's Q-A to Q-D):** `serve::run` owns the exit. It closes the `serve` span, flushes traces, metrics and logs (`Telemetry::flush_for_exit`: `force_flush` per signal on its own thread, never `shutdown`), and calls `std::process::exit` with serve's own code.
+    - **`EXIT_BOUND` (3 s)** bounds all of it, from the moment the exit is decided (for a lost lock, from its detection, the fence's wait included). A flush still running then is abandoned: `telemetry not delivered within 3 s; exiting <code>`. A refused export fails fast with the delivery error. Neither changes the code (D-064).
+    - A signal during the flush ends it at once (tokio keeps the signals for the process, so the wait is selected on the control runtime).
+    - Exit 0 goes the same way (Q-B) and still delivers its last batch.
+    - The exit flush logs what G0.1's window held back, flushes, then logs what the flush itself showed (an outage's first success) and flushes the logs again, inside the bound.
+  - **The `serve` span's lifetime (G7.1):** the lock watch is now a task on the control runtime. sqlx wraps each query in the span current when it starts. A watch polled inside `serve` held a clone of it in the query left in flight, and `Held::drop` forgot that, so `serve` was never exported after any exit that didn't release the lock. Entering `Span::none()` doesn't help: it is a no-op, so the current span stays `serve`. A task is polled outside every span. Dropped without `release`, the task keeps running, so the lock stays until the process ends (D-065). `recover_universe` and `start` run under `serve`, so their errors are its events and their lines carry its trace.
+  - **The write fence (D-065 amended; R2-1):** `voidforge_store::fence::WriteFence`, passed to the host's `PgLog` (`PgLog::fenced`).
+    - Both of the host's writes, `append` and `write_snapshot` (now a transaction), hold a guard from before their first statement to their end, and check the fence again just before `COMMIT`. A write that finds it closed rolls back with `LogError::Fenced`, whose text starts `fenced:`, so the host's stop line isn't read as a database fault.
+    - On a lost lock, `serve`:
+      1. closes the fence at once;
+      2. logs the ERROR;
+      3. waits at most **`FENCE_BOUND` (1 s)** for writes in flight, then logs `writes fenced: no append or snapshot in flight` and runs the bounded flush.
+    - If a write is still in flight after the bound, it logs `writes not fenced within 1 s …; exiting without the telemetry flush` and exits 6 at once, as before. The flush itself makes no Postgres call: the telemetry crate has no database dependency.
+    - The phases that can lose the lock: recovery (no host yet), **start (now selected against the lock too)**, serving, the drain, the host's join and the final check.
+    - **Known limits** (the lead's ruling):
+      - **The residual window:** a write whose pre-commit check passed just before the fence closed still commits while the fence waits. Before P7.3 the same commit raced the exit. The fence narrows that, since a write not yet at its check rolls back, and widens nothing.
+      - **The API stays up until the exit, for reads only** after a lock lost while serving (Q-C): the runtime and the drain's sender are kept. Reads answer from memory for at most 3 s, no staler than the up to 5 s before the watch notices.
+      - **R2's M2 (the lead's RULING-3):** before this repair only the host's log was fenced, so a `POST /register` during the held flush could reserve a username and create a dex login, and a first sight could create an account. Now:
+        - **The gate:** `api::fenced`, the outermost layer of the router, answers every request but GET, HEAD and OPTIONS with 503 `unavailable` ("the server is stopping; …", Retry-After 5) once the fence is closed. No route escapes it.
+        - **The account store is fenced too** (`PgAccounts::fenced`, beyond the ruling's gate, which by itself couldn't meet its own probe): every authenticated request, a GET included, creates its principal's account on first sight. The insert holds a guard and checks the fence before its commit, so after the fence closes a known player still reads while a new one gets the same 503.
+        - **Registration and account writes already in flight** when the fence closes aren't waited on. An exit in the middle of one is a crash, and D-073's half-done states recover it: the pending username row is reclaimed or confirmed on retry. An accepted limit.
+  - **The plan's P7.3 done-when was amended** (QA's Q1, the lead's RULING-2): it said scenario 0's stop shows the export WARN in Loki. A collector that is down can't receive the WARN live, and its batch dies with the outage, as restaged. It now reads: the WARN on stderr at once, and its recovery in Loki with the outage's signal, count and length, which carries what the WARN would have.
+  - **G0.3:** `verify_stack.py`'s OTLP/gRPC check sends HTTP/2's preface and needs a SETTINGS frame back (type 0x4, stream 0, a length that's a multiple of 6), bounded, the same probe as dex's gRPC. A paused collector's port still accepts a bare connect.
+- Tests and proof:
+  - The store's fence: unit tests, plus against Postgres a closed fence refusing both writes and a write blocked mid-INSERT rolling back. The mutant without the pre-commit check fails.
+  - `serve`, against Postgres and `voidforge_telemetry::testing::collector`, a fake collector that decodes the three signals and can answer, hold, hang or refuse:
+    - a recovery failure's error `serve` names the record;
+    - a bind failure's error `serve`, with the lock kept through the held flush and `serve` closed before it;
+    - the fence at a held flush (the order of ERROR, fence and flush; a command during the hold gets a 5xx and nothing is written; the ERROR as a log record under `serve`);
+    - an append in flight rolling back;
+    - a fence not established in time exiting at once without a flush;
+    - a lock lost while recovering;
+    - hung and refused collectors bounding exit 4 and exit 6;
+    - a signal ending the flush;
+    - the clean exit still delivering;
+    - a request's line in its trace and the host's on its linked turn;
+    - an outage warning per signal on stderr, its recoveries reaching the collector;
+    - two processes, two instance IDs.
+  - The telemetry crate: the watch's rules, log correlation, the OTLP filter, a 100,000-line flood at a hung collector, and the resource on all three signals.
+  - R2's M1 and M2: a held recovery reported by its timer with no later export, and a renewed failure cancelling it; during a held lock-loss flush, `POST /register` and a first-sight GET get 503, with accounts, usernames and dex (a listener counting connections) untouched while a known player still reads; a closed fence refusing a new account and still finding an old one. The host's "fenced" stop line is now proven by the in-flight append test, since the gate keeps `/commands` from the host.
+  - Each of these mutants was run and fails its test:
+    - the store without its pre-commit check;
+    - the host's log unfenced;
+    - no fence before the flush;
+    - a flush despite an unestablished fence;
+    - the watch polled under `serve`;
+    - recovery not under `serve`;
+    - an unbounded flush wait;
+    - no signal during the flush;
+    - context activation off;
+    - the OTLP logs' filter dropped;
+    - no rate limit;
+    - a constant instance ID;
+    - a bare-connect h2 probe;
+    - no recovery timer (M1);
+    - no gate, and the account store unfenced (M2).
+
+    The h2 probe's test is `test-verify-stack-h2.py`, in the lint job.
+  - **Start's lock loss isn't staged by a test:** its reads can't be told apart from recovery's from outside.
+  - The restaging on a scratch compose project is in the slice's PROOF.md.
+- Where it's recorded: `crates/voidforge-telemetry/src/{lib,watch,testing}.rs`, `crates/voidforge-store/src/fence.rs`, `crates/voidforge-server/src/serve.rs`, `deploy/verify_stack.py`, `deploy/README.md` (Telemetry), `deploy/RUNBOOK.md` (When serve stops).

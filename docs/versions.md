@@ -95,9 +95,10 @@ The first external crates arrived with P0.6. `deny.toml` allowlists every crate 
 | --- | --- | --- | --- | --- |
 | tracing | =0.1.44 | telemetry, all four binaries | P0.6 | D-017 |
 | tracing-subscriber | =0.3.23 (std, fmt, registry) | telemetry; server, dev-dependency only (the privacy test's capture, D-047); web, dev-dependency only: the login's leak test (D-057) | P0.6 | D-017 |
-| opentelemetry | =0.33.1 (trace, metrics) | telemetry | P0.6 | D-017, D-064 |
-| opentelemetry_sdk | =0.33.1 (trace, metrics; testing behind telemetry's dev-only `testing` feature) | telemetry | P0.6 | D-017, D-064 |
-| opentelemetry-otlp | =0.33.1 (http-proto, reqwest-blocking-client, trace, metrics) | telemetry | P0.6 | D-017, D-064 |
+| opentelemetry | =0.33.1 (trace, metrics, logs) | telemetry | P0.6 | D-017, D-064, D-078 |
+| opentelemetry_sdk | =0.33.1 (trace, metrics, logs; testing behind telemetry's dev-only `testing` feature) | telemetry | P0.6 | D-017, D-064, D-078 |
+| opentelemetry-otlp | =0.33.1 (http-proto, reqwest-blocking-client, trace, metrics, logs) | telemetry | P0.6 | D-017, D-064, D-078 |
+| opentelemetry-appender-tracing | =0.33.1 (no default features; Apache-2.0) | telemetry: logs over OTLP, each with its span's trace context. Its dependencies (opentelemetry, tracing, tracing-core, tracing-subscriber) were already in the tree | P7.3 | D-078 |
 | tracing-opentelemetry | =0.34.0 (no default features) | telemetry | P0.6 | D-017 |
 | thiserror | =2.0.21 | telemetry; core from P1.1; rules from P1.2 | P0.6 | D-017, D-018, D-020 |
 | proptest | =1.12.0 (std only, no fork or timeout) | core and testkit, dev-dependency only | P1.1 | D-019, D-024 |
@@ -116,7 +117,7 @@ The first external crates arrived with P0.6. `deny.toml` allowlists every crate 
 | reqwest | =0.13.5 (json; default features off, no TLS until P5) | server, dex's discovery document and keys; already in the tree through telemetry's OTLP exporter. The bots' HTTP client from P3.6: dex's token endpoint and the API. The web app's, with `form` for the token POST, from P4.1 (D-057) | P3.2 | D-046, D-052 |
 | aws-lc-rs | =1.18.2 | server, dev-dependency only: generates the token tests' RSA keys (also jsonwebtoken's backend). A normal dependency of the web app from P4.1: its CSPRNG and SHA-256 (D-057) | P3.2 | D-046 |
 | jsonschema | =0.59.0 (default features off: no HTTP or TLS) | api-types, dev-dependency only: validates examples against the OpenAPI schemas (draft 2020-12), with exact integer bounds | P3.1 | D-045 |
-| uuid | =1.28.0 (std, v7; default features off) | server: draws each new player's UUIDv7 | P3.3 | D-047 |
+| uuid | =1.28.0 (std, v7; default features off) | server: draws each new player's UUIDv7; telemetry: the process's `service.instance.id` (P7.3, D-078) | P3.3 | D-047, D-078 |
 | insta | =1.46.1 (json; default features off) | server and web, dev-dependency only: the routes' contract snapshots, and the web pages' HTML snapshots (P4.3, D-060) | P3.4 | D-049, D-060 |
 | log | =0.4.34 (std; default features off) | server, dev-dependency only: the privacy test captures sqlx's `log` events | P3.3 | D-047 |
 | tower-sessions | =0.15.0 (axum-core; default features off: our own bounded store replaces its memory-store) | web, the session and its cookie; brings tower-cookies, cookie and the time crates | P4.1 | D-057 |
@@ -130,4 +131,4 @@ The first external crates arrived with P0.6. `deny.toml` allowlists every crate 
 | zeroize | =1.9.1 (alloc; default features off) | server, the password wiped on drop; already in the tree through aws-lc-rs, jsonwebtoken and bcrypt, so no new crate | P6.2 | D-072 |
 | sha2 | =0.11.1 (default features off) | server, the invite compare: both sides hashed to 32 bytes before a constant-time compare, so the secret's length doesn't show; already in the tree through sqlx-postgres, so no new crate | P6.3 | D-073 |
 | subtle | =2.6.1 (default features off) | server, the invite's constant-time compare (`ConstantTimeEq`); already in the tree through bcrypt, so no new crate | P6.3 | D-073 |
-| opentelemetry-proto | =0.33.1 (gen-tonic-messages, trace, metrics; default features off) | telemetry, dev-dependency only: its test decodes the OTLP export it actually sent and checks the resource; already in the tree through opentelemetry-otlp with these features, so no new crate. With `prost` (above) as telemetry's dev-dependency too | P7.1 | D-076 |
+| opentelemetry-proto | =0.33.1 (gen-tonic-messages, trace, metrics, logs; default features off) | telemetry, dev-dependency, and optional behind telemetry's test-only `testing` feature (P7.3's fake collector, D-078): decodes the OTLP exports a binary actually sent; already in the tree through opentelemetry-otlp with these features, so no new crate. With `prost` (above) beside it | P7.1 | D-076, D-078 |

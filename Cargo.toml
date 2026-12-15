@@ -24,9 +24,11 @@ voidforge-worldgen = { path = "crates/voidforge-worldgen", version = "0.1.0" }
 # version-table row, and passes the deny.toml allowlist.
 blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
 clap = { version = "=4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env"] }
-opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
-opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics"] }
-opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics", "logs"] }
+# Logs over OTLP, with the trace context of the span each is logged in (P7.3, D-078).
+opentelemetry-appender-tracing = { version = "=0.33.1", default-features = false }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand_chacha = { version = "=0.9.0", default-features = false }
 postcard = { version = "=1.1.3", default-features = false, features = ["alloc"] }
@@ -40,7 +42,7 @@ tracing = "=0.1.44"
 tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 # The OTLP messages, for voidforge-telemetry's test that decodes what it actually exported (P7.1,
 # D-076). Already in the lock through opentelemetry-otlp, at this version and with these features.
-opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics"] }
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "registry"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
 jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["aws_lc_rs"] }

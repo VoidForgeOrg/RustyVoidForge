@@ -177,6 +177,34 @@ async fn traced(
     response
 }
 
+/// The answer to a write once the universe's lock is lost (P7.3, D-078; R2's M2).
+pub const STOPPING: &str = "the server is stopping; nothing can be written now, retry shortly";
+
+/// `router` behind the write fence (P7.3, D-078; R2's M2): once `fence` closes, every request
+/// that may write (any method but GET, HEAD and OPTIONS) is answered 503 `unavailable` before it
+/// reaches a route, so the API stays up for reads alone until the exit. The outermost layer, so
+/// no route escapes it. An account created on first sight, by any method, meets the same fence
+/// in the account store.
+pub fn fenced(router: Router, fence: Arc<voidforge_store::fence::WriteFence>) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let fence = fence.clone();
+            async move {
+                let reads = matches!(
+                    *request.method(),
+                    Method::GET | Method::HEAD | Method::OPTIONS
+                );
+                if fence.is_closed() && !reads {
+                    return ApiError::new(ErrorCode::Unavailable, STOPPING)
+                        .retry_after(error::UNAVAILABLE_RETRY_AFTER_SECS)
+                        .into_response();
+                }
+                next.run(request).await
+            }
+        },
+    ))
+}
+
 /// The layers every route sits behind: `not_found` for an unknown route or method, HEAD
 /// included, the body limit, and a panic answered 500. Public so a test can put a panicking
 /// route behind exactly these.

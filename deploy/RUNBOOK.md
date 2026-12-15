@@ -109,3 +109,11 @@ Where to read it:
 
   `org.opencontainers.image.revision` is the commit `/version` reports, and `org.opencontainers.image.version` is the build.
 - Every trace and metric: see [README, Telemetry](README.md#telemetry).
+
+## When serve stops
+
+`voidforge-server serve` exits with a code that says why (`voidforge-server serve --help` lists them): 0 stopped cleanly, 2 a usage error, 3 refused, 4 an input or database error, recovery or the bind, 6 stopped uncleanly (a second signal, a drain or join timeout, the lost lock). Its stderr's last ERROR names the cause, and with telemetry on, `trace_id=<hex>` names its `serve` trace.
+
+- **Every exit that can send its telemetry is in Grafana** ([D-078](../docs/decision-log.md#d-078-logs-over-otlp-every-exit-in-grafana-and-the-write-fence)). The exceptions send nothing, or only part, so read their stderr: writes not fenced within 1 s after a lost lock, a signal during the send, a collector still down at the bound, and SIGKILL. In Tempo, `{ name = "serve" && status = error }` finds the failed starts and stops, with the error as an event. In Loki, the same ERROR line is under that trace.
+- **A dead collector can't hold the exit:** sending the telemetry takes at most `EXIT_BOUND`, 3 s. When the lock is lost, at most `FENCE_BOUND` (1 s) of that waits for the database writes in flight to end. If that fails, serve exits at once without sending (stderr: `writes not fenced within 1 s`). A signal during the send ends it at once.
+- **A lost lock (exit 6)** means another serve could take the universe. From the ERROR on, this process writes nothing: `writes fenced: no append or snapshot in flight` on stderr says so. Its API may still answer reads for up to those 3 s. Every request that could write (`POST /commands`, `POST /register`, a new player's first request) gets 503 `unavailable`, "the server is stopping". A registration already in flight at that moment may be cut off when the process exits, which is the same as a crash: retrying it finishes or reclaims it ([D-073](../docs/decision-log.md#d-073-post-register-the-invite-the-cap-the-username-table-and-the-half-done-states)). Restart it: recovery replays the log.

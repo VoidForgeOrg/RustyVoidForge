@@ -9,12 +9,17 @@ repository.workspace = true
 
 [dependencies]
 opentelemetry.workspace = true
+opentelemetry-appender-tracing.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
+opentelemetry-proto = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
+# service.instance.id (G1.1, D-078).
+uuid.workspace = true
 
 [dev-dependencies]
 opentelemetry-proto.workspace = true
@@ -22,7 +27,8 @@ prost.workspace = true
 
 [features]
 # In-memory span and metric capture for other crates' tests (P5.1, D-064); never in a binary.
-testing = ["opentelemetry_sdk/testing"]
+# With it, a fake OTLP collector that decodes what a binary exported (P7.3, D-078).
+testing = ["opentelemetry_sdk/testing", "dep:opentelemetry-proto", "dep:prost"]
 
 [lints]
 workspace = true

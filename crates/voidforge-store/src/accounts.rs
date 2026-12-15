@@ -7,10 +7,12 @@
 //! error here carries it.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use sqlx::PgPool;
 use voidforge_core::state::PlayerId;
 
+use crate::fence::WriteFence;
 use crate::log::{parse_player_uuid, player_uuid};
 
 /// Why an account could not be found or created.
@@ -31,6 +33,10 @@ pub enum AccountError {
     /// A stored player ID is not a UUID: the table's check makes this unreachable.
     #[error("a stored player ID is not a UUID: {0:?}")]
     Corrupt(String),
+    /// The universe's lock was lost, so no account may be created (P7.3, D-078). Finding an
+    /// existing account still works.
+    #[error(transparent)]
+    Fenced(#[from] crate::fence::Fenced),
 }
 
 impl From<sqlx::Error> for AccountError {
@@ -105,13 +111,25 @@ pub trait AccountStore: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct PgAccounts {
     pool: PgPool,
+    fence: Option<Arc<WriteFence>>,
 }
 
 impl PgAccounts {
     /// Accounts over `pool`.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, fence: None }
+    }
+
+    /// These accounts with every insert behind `fence` (P7.3, D-078): `serve`'s, so a first
+    /// sight after the universe's lock is lost creates no account. The insert holds a guard and
+    /// checks the fence again before its commit, as the host's log does.
+    #[must_use]
+    pub fn fenced(self, fence: Arc<WriteFence>) -> Self {
+        Self {
+            fence: Some(fence),
+            ..self
+        }
     }
 
     /// Accounts over a pool that connects on first use, on the runtime that uses it (`serve`,
@@ -139,8 +157,10 @@ impl AccountStore for PgAccounts {
         if let Some(stored) = self.find(issuer, subject).await? {
             return parse(stored);
         }
+        let writing = self.fence.as_ref().map(WriteFence::enter).transpose()?;
         // At READ COMMITTED a concurrent insert of the same pair waits for the first one's
         // transaction: if it commits, this does nothing and the read below sees its row.
+        let mut tx = self.pool.begin().await?;
         let inserted = sqlx::query_scalar!(
             r#"INSERT INTO accounts (player_id, issuer, subject) VALUES ($1::text::uuid, $2, $3)
                ON CONFLICT (issuer, subject) DO NOTHING
@@ -149,8 +169,14 @@ impl AccountStore for PgAccounts {
             issuer,
             subject,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        if let Some(Err(fenced)) = writing.as_ref().map(crate::fence::Writing::check) {
+            tx.rollback().await?;
+            return Err(fenced.into());
+        }
+        tx.commit().await?;
+        drop(writing);
         let stored = match inserted {
             Some(id) => id,
             None => self

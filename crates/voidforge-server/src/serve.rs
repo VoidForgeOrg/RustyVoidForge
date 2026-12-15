@@ -44,21 +44,28 @@
 //!   host may still append.
 //! - **A lost lock stops serve at once.** The lock's connection always has a watch in flight
 //!   ([`UniverseLock::watch`]); if it fails, another serve may take the universe, so this one
-//!   exits 6 immediately: no drain, no snapshot, no further append. Recovery replays the log.
+//!   exits 6: no drain, no snapshot, no further append. Recovery replays the log. P7.3 (D-078):
+//!   the host's write fence closes first ([`voidforge_store::fence`]), and only once no write is
+//!   in flight may the telemetry flush run; if one still is after [`FENCE_BOUND`], the exit is
+//!   immediate, as before.
+//!
+//! Every exit (P7.3, D-078) closes the `serve` span, flushes traces, metrics and logs within
+//! [`EXIT_BOUND`] (a signal ends the flush at once) and calls [`std::process::exit`] with
+//! `serve`'s own code: a collector that is down holds no exit longer.
 
-use std::future::Future;
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
+use tracing::Instrument as _;
 use voidforge_host::{
     Clock, HostConfig, HostHandle, HostTask, RecoverError, Recovered, Rules, SystemClock,
 };
 use voidforge_store::accounts::PgAccounts;
+use voidforge_store::fence::{Closed, WriteFence};
 use voidforge_store::log::{LogStore, PgLog};
 use voidforge_store::replay::ReplayError;
 use voidforge_store::snapshot::{ENGINE_BUILD, EngineBuild, SnapshotError};
@@ -99,6 +106,21 @@ pub const LOCK_WATCH_SECS: f64 = 2.0;
 /// How long a watch may take to come back before the lock counts as lost: a silent network never
 /// fails the sleep, so the bound does (D-065).
 pub const LOCK_WATCH_BOUND: Duration = Duration::from_secs(5);
+
+/// The longest any exit of `serve` takes once it is decided (P7.3, D-078): the write fence's wait
+/// after a lock loss, closing the `serve` span, and flushing traces, metrics and logs. A collector
+/// that doesn't answer can't hold the exit longer.
+pub const EXIT_BOUND: Duration = Duration::from_secs(3);
+
+/// How long, inside [`EXIT_BOUND`], a lost lock's exit waits for writes in flight to end before
+/// giving up on the flush and exiting at once (D-078).
+pub const FENCE_BOUND: Duration = Duration::from_secs(1);
+
+/// The binary, on the `serve` span.
+const BINARY: &str = "voidforge-server";
+
+/// When `serve` found its lock lost: the exit's bound counts from there, the fence's wait included.
+static LOCK_LOST_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 /// `POST /register`'s settings, checked before anything starts.
 struct Registration {
@@ -242,9 +264,12 @@ enum Stop {
     ServerEnded,
 }
 
-/// Runs `serve` to the end.
-#[must_use]
-pub fn run(args: &ServeArgs, version: &voidforge_telemetry::Version) -> ServeExit {
+/// Runs `serve` to the end, then exits the process (P7.3, D-078): every exit closes the `serve`
+/// span, flushes traces, metrics and logs within [`EXIT_BOUND`], and calls
+/// [`std::process::exit`], so no exporter's drop can hold it. A signal during the flush ends it at
+/// once. The exit code is always `serve`'s own.
+pub fn run(args: &ServeArgs, telemetry: &voidforge_telemetry::Telemetry) -> ! {
+    let span = tracing::info_span!("serve", binary = BINARY);
     // The control runtime lives for the whole process: it owns the one signal stream, the
     // universe's lock, and every step of the shutdown, so no signal ever falls between phases.
     let control = match tokio::runtime::Builder::new_current_thread()
@@ -252,11 +277,76 @@ pub fn run(args: &ServeArgs, version: &voidforge_telemetry::Version) -> ServeExi
         .build()
     {
         Ok(runtime) => runtime,
-        Err(e) => return fail(ServeExit::Input, &format!("runtime: {e}")),
+        Err(e) => {
+            let exit = span.in_scope(|| fail(ServeExit::Input, &format!("runtime: {e}")));
+            end(span, telemetry, exit, None, None)
+        }
     };
-    let exit = control.block_on(serve(args, api::version_body(version)));
-    control.shutdown_timeout(Duration::ZERO);
-    exit
+    let version = api::version_body(telemetry.version());
+    let mut signals = match control.block_on(async { Signals::new() }) {
+        Ok(signals) => signals,
+        Err(e) => {
+            let exit = span.in_scope(|| fail(ServeExit::Input, &format!("signal handlers: {e}")));
+            end(span, telemetry, exit, None, None)
+        }
+    };
+    let fence = WriteFence::new();
+    let exit =
+        control.block_on(serve(args, version, &mut signals, &fence).instrument(span.clone()));
+    end(span, telemetry, exit, Some(&control), Some(&mut signals))
+}
+
+/// The end of every `serve`: report the trace, close the `serve` span, flush within the bound (or
+/// until a signal), exit with `exit`'s code.
+fn end(
+    span: tracing::Span,
+    telemetry: &voidforge_telemetry::Telemetry,
+    exit: ServeExit,
+    control: Option<&tokio::runtime::Runtime>,
+    signals: Option<&mut Signals>,
+) -> ! {
+    let decided = LOCK_LOST_AT.get().copied().unwrap_or_else(Instant::now);
+    let deadline = decided + EXIT_BOUND;
+    if let Some(trace_id) = voidforge_telemetry::trace_id(&span) {
+        eprintln!("trace_id={trace_id}");
+    }
+    // The last handle: `serve` ends here, before the flush, so the flush carries it.
+    drop(span);
+    let code = exit as i32;
+    if telemetry.exports() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        eprintln!(
+            "voidforge-server serve: flushing telemetry before exit {code} (at most {} ms)",
+            left.as_millis()
+        );
+    }
+    let flushing = telemetry.flush_for_exit();
+    let flushed = match (control, signals) {
+        (Some(control), Some(signals)) => control.block_on(async {
+            let waiting = tokio::task::spawn_blocking(move || flushing.wait_until(deadline));
+            tokio::select! {
+                flushed = waiting => flushed.ok(),
+                name = signals.next() => {
+                    eprintln!("voidforge-server serve: {name} during the telemetry flush: exiting {code} at once");
+                    None
+                }
+            }
+        }),
+        _ => Some(flushing.wait_until(deadline)),
+    };
+    match flushed {
+        Some(voidforge_telemetry::Flushed::Failed(error)) => {
+            eprintln!(
+                "voidforge-server: ERROR: {error}; the exit code still reports the command (D-064)"
+            );
+        }
+        Some(voidforge_telemetry::Flushed::TimedOut) => eprintln!(
+            "voidforge-server serve: telemetry not delivered within {} s; exiting {code}",
+            EXIT_BOUND.as_secs()
+        ),
+        Some(voidforge_telemetry::Flushed::Delivered) | None => {}
+    }
+    std::process::exit(code)
 }
 
 /// The server's runtime: the API, its connections and the key refresher. Shutting it down drops
@@ -344,35 +434,37 @@ fn stopped_before_serving(name: &str, during: &str) -> ServeExit {
     ServeExit::Clean
 }
 
-/// The universe's lock, watched: a future that holds it and resolves only once it is lost (I6,
-/// D-065). Dropped without [`Held::release`], the future is forgotten instead, so the connection,
-/// and the lock, stay until the process ends: on those paths the host may still be running, and no
-/// other serve may take the universe while it can append.
-struct Held(Option<Pin<Box<dyn Future<Output = String>>>>);
+/// The universe's lock, watched: a task on the control runtime that holds it and ends only once it
+/// is lost (I6, D-065). Dropped without [`Held::release`], the task keeps running, so the
+/// connection, and the lock, stay until the process ends: on those paths the host may still be
+/// running, and no other serve may take the universe while it can append.
+///
+/// A spawned task, not a future polled inside `serve` (G7.1, D-078): sqlx wraps each query in the
+/// span current when it starts, so a watch polled inside `serve` held a clone of it in the query
+/// left in flight, and `serve` was never exported. A task is polled outside every span.
+struct Held(Option<tokio::task::JoinHandle<String>>);
 
 impl Held {
+    /// Starts watching `lock`. Call it on the control runtime.
     fn new(lock: UniverseLock) -> Self {
-        Self(Some(Box::pin(watch_lock(lock))))
+        Self(Some(tokio::spawn(watch_lock(lock))))
     }
 
     /// Resolves once the lock is lost, with why.
     async fn lost(&mut self) -> String {
         match self.0.as_mut() {
-            Some(watch) => watch.await,
+            Some(watch) => watch
+                .await
+                .unwrap_or_else(|e| format!("the universe's lock watch ended: {e}")),
             None => std::future::pending().await,
         }
     }
 
-    /// Releases the lock: only once the host is known to have stopped.
+    /// Releases the lock: only once the host is known to have stopped. The connection closes when
+    /// the runtime drops the aborted task, at the latest when the process exits.
     fn release(mut self) {
-        drop(self.0.take());
-    }
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
         if let Some(watch) = self.0.take() {
-            std::mem::forget(watch);
+            watch.abort();
         }
     }
 }
@@ -393,26 +485,47 @@ async fn watch_lock(mut lock: UniverseLock) -> String {
     }
 }
 
-/// The lock is lost (I6, D-065): another serve may hold the universe now, so this process exits at
-/// once with 6, never appending, draining or snapshotting again. It doesn't return to `main`,
-/// where the telemetry flush could hold the process, and the host thread with it, for seconds.
-fn lock_lost(reason: &str) -> ! {
+/// The lock is lost (I6, D-065): another serve may hold the universe now, so this process never
+/// appends, drains or snapshots again. P7.3 (D-078): the write fence closes first, so no write
+/// starts or commits from here; then the ERROR; then a bounded wait for the writes in flight. Only
+/// once none is left may the telemetry flush run (exit 6 through [`end`]); otherwise the process
+/// exits 6 at once, as before P7.3.
+fn lock_lost(reason: &str, fence: &WriteFence) -> ServeExit {
+    let _ = LOCK_LOST_AT.set(Instant::now());
+    fence.close_now();
     fail(
         ServeExit::Unclean,
         &format!(
             "{reason}: another serve may take the universe now, so this one stops at once, without draining or a snapshot; recovery replays the log"
         ),
     );
-    std::process::exit(ServeExit::Unclean as i32)
+    match fence.close(FENCE_BOUND) {
+        Closed::Established => {
+            tracing::info!("writes fenced: no append or snapshot in flight");
+            eprintln!("voidforge-server serve: writes fenced: no append or snapshot in flight");
+            ServeExit::Unclean
+        }
+        Closed::StillInFlight(writes) => {
+            fail(
+                ServeExit::Unclean,
+                &format!(
+                    "writes not fenced within {} s ({writes} still in flight); exiting without the telemetry flush",
+                    FENCE_BOUND.as_secs()
+                ),
+            );
+            std::process::exit(ServeExit::Unclean as i32)
+        }
+    }
 }
 
 /// The whole life of `serve`, on the control runtime.
-async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
-    // Signals first: one that arrives while starting is handled once serving starts.
-    let mut signals = match Signals::new() {
-        Ok(signals) => signals,
-        Err(e) => return fail(ServeExit::Input, &format!("signal handlers: {e}")),
-    };
+async fn serve(
+    args: &ServeArgs,
+    version: axum::body::Bytes,
+    signals: &mut Signals,
+    fence: &Arc<WriteFence>,
+) -> ServeExit {
+    // `signals` came first: one that arrives while starting is handled once serving starts.
     let auth = match args.auth.config() {
         Ok(auth) => auth,
         Err(e) => return fail(ServeExit::Usage, &e.to_string()),
@@ -482,9 +595,10 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
         Err(e) => return fail(ServeExit::Input, &format!("runtime: {e}")),
     };
     // Recovery only reads (D-038). A signal during it aborts it: the host never starts.
+    // Recovery and start keep `serve` as their parent on the server runtime (G7.1).
     let mut recovering = runtime
         .handle()
-        .spawn(recover_universe(url.to_owned(), rules));
+        .spawn(recover_universe(url.to_owned(), rules).instrument(tracing::Span::current()));
     let (rules, recovered) = tokio::select! {
         recovered = &mut recovering => match recovered {
             Ok(Ok(recovered)) => recovered,
@@ -495,23 +609,40 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
             recovering.abort();
             return stopped_before_serving(name, "while recovering");
         }
-        reason = held.lost() => lock_lost(&reason),
+        reason = held.lost() => {
+            recovering.abort();
+            return lock_lost(&reason, fence);
+        }
     };
     // From here the host runs. A signal while it starts and the listener binds is remembered by
     // the stream and taken at the select after `ready:`: the clean shutdown, with its snapshot.
-    let start = runtime.handle().spawn(start(
-        url.to_owned(),
-        args.bind,
-        rules,
-        recovered,
-        auth,
-        epoch,
-        Duration::from_secs(args.leaderboard_secs),
-        args.limits(),
-        args.dex_grpc.clone(),
-        registration,
-        version,
-    ));
+    let mut start = runtime.handle().spawn(
+        start(
+            url.to_owned(),
+            args.bind,
+            rules,
+            recovered,
+            auth,
+            epoch,
+            Duration::from_secs(args.leaderboard_secs),
+            args.limits(),
+            args.dex_grpc.clone(),
+            registration,
+            version,
+            fence.clone(),
+        )
+        .instrument(tracing::Span::current()),
+    );
+    // Selected against the lock too (D-078): the host may already run inside `start`.
+    let started = tokio::select! {
+        started = &mut start => started,
+        reason = held.lost() => {
+            start.abort();
+            // Kept until the exit: the host, behind the fence, and the API with it.
+            std::mem::forget(runtime);
+            return lock_lost(&reason, fence);
+        }
+    };
     let Started {
         task,
         mut watch,
@@ -519,7 +650,7 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
         drain,
         addr,
         seq,
-    } = match start.await {
+    } = match started {
         Ok(Ok(started)) => started,
         Ok(Err(exit)) => return exit,
         Err(e) => return fail(ServeExit::Input, &format!("starting: {e}")),
@@ -537,7 +668,15 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
         name = signals.next() => Stop::Signal(name),
         () = host_stopped(&mut watch) => Stop::HostStopped,
         _ = &mut server => Stop::ServerEnded,
-        reason = held.lost() => lock_lost(&reason),
+        reason = held.lost() => {
+            // The API stays up until the exit (the lead's Q-C, D-078): reads answer from memory,
+            // a writing request meets the gate (`api::fenced`, 503), and a first sight's account
+            // the fenced account store. Dropping the drain's sender would start the graceful
+            // shutdown, so it is kept too.
+            std::mem::forget(drain);
+            std::mem::forget(runtime);
+            return lock_lost(&reason, fence);
+        }
     };
     drop(watch);
     match stop {
@@ -555,7 +694,7 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
     let drained = tokio::select! {
         ended = tokio::time::timeout(drain_for, &mut server) => ended.is_ok(),
         name = signals.next() => return second_signal(name, "while draining"),
-        reason = held.lost() => lock_lost(&reason),
+        reason = held.lost() => return lock_lost(&reason, fence),
     };
     if !drained {
         tracing::error!(
@@ -588,7 +727,7 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
             }
         },
         name = signals.next() => return second_signal(name, "while the host stops"),
-        reason = held.lost() => lock_lost(&reason),
+        reason = held.lost() => return lock_lost(&reason, fence),
     };
     // 4. Postgres says whether the final snapshot is durable.
     let stopped = match stopped {
@@ -597,7 +736,7 @@ async fn serve(args: &ServeArgs, version: axum::body::Bytes) -> ServeExit {
                 fail(ServeExit::Unclean, "the final snapshot check did not finish within 5 s")
             }),
             name = signals.next() => return second_signal(name, "while checking the snapshot"),
-            reason = held.lost() => lock_lost(&reason),
+            reason = held.lost() => return lock_lost(&reason, fence),
         },
         exit => exit,
     };
@@ -670,6 +809,7 @@ async fn start(
     dex_grpc: String,
     registration: Registration,
     version: axum::body::Bytes,
+    fence: Arc<WriteFence>,
 ) -> Result<Started, ServeExit> {
     let build =
         EngineBuild::new(ENGINE_BUILD).map_err(|e| fail(ServeExit::Input, &e.to_string()))?;
@@ -677,6 +817,9 @@ async fn start(
     // `GET /rules` answers the rules just verified against the universe, built once (D-058).
     let rules_body = crate::rules_view::body(&rules);
     let store_url = url.clone();
+    // One fence for every write to the universe (D-078): the host's log, a new account, and the
+    // API's gate on writing requests.
+    let (accounts_fence, gate) = (fence.clone(), fence.clone());
     let config = HostConfig::new(epoch, build);
     // `spawn` waits for the host to start: a blocking wait, kept off the async workers.
     let (host, task) = tokio::task::block_in_place(|| {
@@ -684,13 +827,20 @@ async fn start(
             recovered.world,
             rules,
             // The URL parsed above, so this can't fail.
-            move || PgLog::lazy_url(&store_url).expect("the URL is a Postgres URL"),
+            // Every write the host makes passes the fence (D-078).
+            move || {
+                PgLog::lazy_url(&store_url)
+                    .expect("the URL is a Postgres URL")
+                    .fenced(fence)
+            },
             SystemClock,
             config,
         )
     })
     .map_err(|e| fail(ServeExit::Input, &format!("the host could not start: {e}")))?;
-    let accounts = PgAccounts::lazy_url(&url).expect("the URL is a Postgres URL");
+    let accounts = PgAccounts::lazy_url(&url)
+        .expect("the URL is a Postgres URL")
+        .fenced(accounts_fence);
     let verifier = Arc::new(
         TokenVerifier::new(auth.clone())
             .map_err(|e| fail(ServeExit::Input, &format!("token checks: {e}")))?,
@@ -774,7 +924,7 @@ async fn start(
         .map_err(|e| fail(ServeExit::Input, &format!("bind {bind}: {e}")))?;
     let (drain, drain_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        axum::serve(listener, api::router(state))
+        axum::serve(listener, api::fenced(api::router(state), gate))
             .with_graceful_shutdown(async {
                 let _ = drain_rx.await;
             })

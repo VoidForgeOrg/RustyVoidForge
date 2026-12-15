@@ -52,6 +52,7 @@ allow = [
     { crate = "voidforge-worldgen" },
     # voidforge-telemetry (P0.6, decision log D-017): its direct dependencies
     { crate = "opentelemetry" },
+    { crate = "opentelemetry-appender-tracing" },
     { crate = "opentelemetry-otlp" },
     { crate = "opentelemetry_sdk" },
     { crate = "thiserror" },

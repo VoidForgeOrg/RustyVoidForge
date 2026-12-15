@@ -20,7 +20,9 @@ Checks:
              nothing behind it; the proof of real gRPC calls and of the loopback-only publish is
              P6.1's, D-071)
   container  a host-network container sees the same discovery issuer and JWKS key IDs
-  otel-lgtm  Grafana's health API, an OTLP/HTTP trace export accepted, and OTLP/gRPC listening
+  otel-lgtm  Grafana's health API, an OTLP/HTTP trace export accepted, and OTLP/gRPC answering
+             HTTP/2 on 127.0.0.1:4317 (the same SETTINGS check as dex's gRPC: a bare connect
+             succeeds against a paused collector, P7.3's G0.3, D-078)
 
 Usage: verify_stack.py   (run from the repository root)
 Exit codes: 0 all checks passed, 1 a check failed, 2 could not check (docker or compose missing).
@@ -189,21 +191,50 @@ def check_dex_store(kids):
              "dex isn't running on its Postgres storage" % (sorted(kids), stored))
 
 
-def check_dex_grpc():
-    # A bare TCP connect isn't enough: Docker's userland proxy accepts on 127.0.0.1:5557 even when
-    # nothing listens behind it. A gRPC server answers HTTP/2's client preface with a SETTINGS frame.
+# HTTP/2's client preface, then an empty SETTINGS frame (RFC 9113, 3.4 and 6.5).
+H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + b"\x00\x00\x00\x04\x00\x00\x00\x00\x00"
+
+
+def h2_answers(host, port, timeout=5.0):
+    """Whether an HTTP/2 server answers on host:port: (True, None), or (False, why).
+
+    A bare TCP connect isn't enough: Docker's userland proxy accepts on a published port with
+    nothing behind it, and a paused container's port still accepts. A gRPC server answers the
+    client preface with a SETTINGS frame: a 9-byte header of type 0x4 on stream 0, its length a
+    multiple of 6. The whole exchange is bounded by `timeout`.
+    """
+    import time
+    deadline = time.monotonic() + timeout
     try:
-        with socket.create_connection(("127.0.0.1", 5557), timeout=5) as sock:
-            sock.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-            sock.settimeout(5)
-            header = sock.recv(9)
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.sendall(H2_PREFACE)
+            header = b""
+            while len(header) < 9:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False, "no answer within %.0f s" % timeout
+                sock.settimeout(left)
+                chunk = sock.recv(9 - len(header))
+                if not chunk:
+                    return False, "closed after %d bytes: %r" % (len(header), header)
+                header += chunk
+    except socket.timeout:
+        return False, "no answer within %.0f s" % timeout
     except OSError as exc:
-        fail("dex: gRPC API not answering on 127.0.0.1:5557 (%s)" % exc)
-        return
-    if len(header) == 9 and header[3] == 0x4:
+        return False, str(exc)
+    length = int.from_bytes(header[0:3], "big")
+    stream = int.from_bytes(header[5:9], "big") & 0x7FFFFFFF
+    if header[3] != 0x4 or stream != 0 or length % 6 != 0:
+        return False, "not an HTTP/2 SETTINGS frame: %r" % header
+    return True, None
+
+
+def check_dex_grpc():
+    answers, why = h2_answers("127.0.0.1", 5557)
+    if answers:
         ok("dex: gRPC API answers HTTP/2 on 127.0.0.1:5557")
     else:
-        fail("dex: 127.0.0.1:5557 accepts connections but no HTTP/2 server answers (got %r)" % header)
+        fail("dex: no HTTP/2 server answers on 127.0.0.1:5557 (%s)" % why)
 
 
 def check_dex():
@@ -367,11 +398,11 @@ def check_otel():
         ok("otel-lgtm: OTLP/HTTP trace export accepted on localhost:4318")
     else:
         fail("otel-lgtm: OTLP/HTTP export returned %s: %s" % (status, body[:200]))
-    try:
-        socket.create_connection(("127.0.0.1", 4317), timeout=5).close()
-        ok("otel-lgtm: OTLP/gRPC listening on 127.0.0.1:4317")
-    except OSError as exc:
-        fail("otel-lgtm: OTLP/gRPC not listening on 127.0.0.1:4317 (%s)" % exc)
+    answers, why = h2_answers("127.0.0.1", 4317)
+    if answers:
+        ok("otel-lgtm: OTLP/gRPC answers HTTP/2 on 127.0.0.1:4317")
+    else:
+        fail("otel-lgtm: no HTTP/2 server answers OTLP/gRPC on 127.0.0.1:4317 (%s)" % why)
 
 
 def main():

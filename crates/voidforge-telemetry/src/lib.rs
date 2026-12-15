@@ -17,6 +17,15 @@
 //! Every exported span and metric carries the binary's [`Version`] on its resource (Decision 9,
 //! D-076): `service.version` is the release when [`RELEASE_VAR`] is set, else the build, beside
 //! `voidforge.build`, `voidforge.commit` and, when set, `voidforge.release`.
+//!
+//! P7.3 (D-078) adds:
+//! - **logs over OTLP** to `<endpoint>/v1/logs`: exactly the events stderr shows (the same filter,
+//!   [`Quieting`]), each with the trace and span ID of the span it is logged in, on the same
+//!   resource. Nothing from the exporters' own crates is exported, and stderr is unchanged;
+//! - **`service.instance.id`**: one fresh UUID per process on every signal's resource (G1.1);
+//! - **G0.1**: a rate-limited WARN when a signal's export fails, and an INFO when it recovers
+//!   (`watch`);
+//! - [`Telemetry::flush_for_exit`], for a process that exits with `std::process::exit`.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -25,6 +34,7 @@ use opentelemetry::propagation::{Extractor, TextMapPropagator as _};
 use opentelemetry::trace::{TraceContextExt as _, TracerProvider as _};
 use opentelemetry_otlp::WithExportConfig as _;
 use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -34,6 +44,7 @@ use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 mod version;
+mod watch;
 pub use version::{
     BUILD, BUILD_DISPLAY, BuildInfo, InvalidRelease, MAX_RELEASE_LEN, RELEASE_VAR, Version,
 };
@@ -44,6 +55,8 @@ pub const BUILD_KEY: &str = "voidforge.build";
 pub const COMMIT_KEY: &str = "voidforge.commit";
 /// The resource key for the release, present only when one is set.
 pub const RELEASE_KEY: &str = "voidforge.release";
+/// The resource key for this process (G1.1, D-078): one fresh UUID per process.
+pub const INSTANCE_KEY: &str = "service.instance.id";
 
 /// The standard OpenTelemetry variable naming the OTLP base URL; `/v1/traces` is appended.
 pub const ENDPOINT_VAR: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -92,6 +105,9 @@ struct Exporter {
     endpoint: String,
     provider: SdkTracerProvider,
     meters: SdkMeterProvider,
+    logs: SdkLoggerProvider,
+    /// Each signal's export results (G0.1).
+    watches: Vec<std::sync::Arc<watch::Watch>>,
 }
 
 /// Initializes telemetry for the binary named `service_name`, which becomes the OpenTelemetry
@@ -161,8 +177,16 @@ impl Exporter {
     /// that doesn't answer costs about one export timeout, not four (P5.1 M7). A span failure is
     /// reported first.
     fn shutdown(self) -> Result<(), Error> {
-        let (spans, metrics) = std::thread::scope(|scope| {
+        for line in self
+            .watches
+            .iter()
+            .filter_map(|w| w.pending(std::time::Instant::now()))
+        {
+            line.emit();
+        }
+        let (spans, metrics, logs) = std::thread::scope(|scope| {
             let metrics = scope.spawn(|| self.meters.shutdown());
+            let logs = scope.spawn(|| self.logs.shutdown());
             let spans = match self.provider.force_flush() {
                 Ok(()) => self.provider.shutdown(),
                 Err(e) => {
@@ -170,17 +194,131 @@ impl Exporter {
                     Err(e)
                 }
             };
-            (spans, metrics.join())
+            (spans, metrics.join(), logs.join())
         });
-        let metrics = metrics.unwrap_or_else(|_| {
+        let panicked = |what: &str| {
             Err(opentelemetry_sdk::error::OTelSdkError::InternalFailure(
-                "the metrics shutdown panicked".to_owned(),
+                format!("the {what} shutdown panicked"),
             ))
+        };
+        let metrics = metrics.unwrap_or_else(|_| panicked("metrics"));
+        let logs = logs.unwrap_or_else(|_| panicked("logs"));
+        spans
+            .and(metrics)
+            .and(logs)
+            .map_err(|source| Error::Delivery {
+                endpoint: self.endpoint,
+                source,
+            })
+    }
+}
+
+/// A flush for the process's exit, started by [`Telemetry::flush_for_exit`].
+#[derive(Debug)]
+#[must_use = "wait for the flush, or it may not finish before the exit"]
+pub struct Flushing {
+    results: std::sync::mpsc::Receiver<Result<(), opentelemetry_sdk::error::OTelSdkError>>,
+    pending: usize,
+    endpoint: Option<String>,
+}
+
+/// How a [`Flushing`] ended.
+#[derive(Debug)]
+pub enum Flushed {
+    /// Everything buffered was delivered (or nothing is exported).
+    Delivered,
+    /// A signal's flush failed.
+    Failed(Error),
+    /// The time ran out with a flush still running.
+    TimedOut,
+}
+
+impl Flushing {
+    /// Waits until every signal's flush has ended or `deadline` passes, whichever is first. The
+    /// flush threads aren't joined: on a timeout they keep running until the process exits, which
+    /// is what bounds the exit.
+    pub fn wait_until(self, deadline: std::time::Instant) -> Flushed {
+        let mut failure = None;
+        for _ in 0..self.pending {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.results.recv_timeout(left) {
+                Ok(Ok(())) => {}
+                Ok(Err(source)) => {
+                    failure.get_or_insert(source);
+                }
+                Err(_) => return Flushed::TimedOut,
+            }
+        }
+        match failure {
+            None => Flushed::Delivered,
+            Some(source) => Flushed::Failed(Error::Delivery {
+                endpoint: self.endpoint.unwrap_or_default(),
+                source,
+            }),
+        }
+    }
+}
+
+impl Telemetry {
+    /// Starts flushing every buffered span, metric and log record, each signal on its own thread,
+    /// for a process that is about to exit with [`std::process::exit`] (P7.3, D-078: `serve`'s
+    /// every exit). Nothing is shut down: the exit ends the exporters, so no drop can block it.
+    /// Against a healthy collector this delivers what [`Telemetry::shutdown`] does.
+    pub fn flush_for_exit(&self) -> Flushing {
+        let (sender, results) = std::sync::mpsc::channel();
+        let Some(exporter) = &self.exporter else {
+            return Flushing {
+                results,
+                pending: 0,
+                endpoint: None,
+            };
+        };
+        // What G0.1's rate limit held back goes out first, so the flush carries it.
+        for line in exporter
+            .watches
+            .iter()
+            .filter_map(|w| w.pending(std::time::Instant::now()))
+        {
+            line.emit();
+        }
+        let spans = exporter.provider.clone();
+        let meters = exporter.meters.clone();
+        let logs = exporter.logs.clone();
+        let watches = exporter.watches.clone();
+        let pending = 1;
+        std::thread::spawn(move || {
+            let result = std::thread::scope(|scope| {
+                let spans = scope.spawn(|| spans.force_flush());
+                let meters = scope.spawn(|| meters.force_flush());
+                let first = logs.force_flush();
+                let joined = |handle: std::thread::ScopedJoinHandle<'_, _>| {
+                    handle.join().unwrap_or_else(|_| {
+                        Err(opentelemetry_sdk::error::OTelSdkError::InternalFailure(
+                            "a flush panicked".to_owned(),
+                        ))
+                    })
+                };
+                let (spans, meters) = (joined(spans), joined(meters));
+                // What this flush itself showed (an outage's first success, or a failure), logged
+                // now and carried by one more logs flush (G0.1: a recovery is never dropped).
+                let mut again = false;
+                for line in watches
+                    .iter()
+                    .filter_map(|w| w.pending(std::time::Instant::now()))
+                {
+                    line.emit();
+                    again = true;
+                }
+                let second = if again { logs.force_flush() } else { Ok(()) };
+                spans.and(meters).and(first).and(second)
+            });
+            let _ = sender.send(result);
         });
-        spans.and(metrics).map_err(|source| Error::Delivery {
-            endpoint: self.endpoint,
-            source,
-        })
+        Flushing {
+            results,
+            pending,
+            endpoint: Some(exporter.endpoint.clone()),
+        }
     }
 }
 
@@ -317,6 +455,44 @@ impl tracing::field::Visit for FieldText {
     }
 }
 
+/// The OTLP logs' filter: stderr's ([`Quieting`]), minus the exporters' own crates, so exporting
+/// never logs about itself into its own queue (R2-4, D-078). At INFO they log nothing today; this
+/// keeps it that way.
+#[derive(Debug, Clone, Copy)]
+struct ForOtlpLogs(Quieting);
+
+/// Targets the OTLP logs never carry: the telemetry pipeline and its HTTP client.
+fn exporter_internal(target: &str) -> bool {
+    let crate_name = target.split("::").next().unwrap_or(target);
+    crate_name.starts_with("opentelemetry")
+        || matches!(
+            crate_name,
+            "tracing_opentelemetry" | "hyper" | "hyper_util" | "h2" | "reqwest"
+        )
+}
+
+impl<S> tracing_subscriber::layer::Filter<S> for ForOtlpLogs {
+    fn enabled(
+        &self,
+        meta: &tracing::Metadata<'_>,
+        cx: &tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        !exporter_internal(meta.target()) && self.0.enabled(meta, cx)
+    }
+
+    fn event_enabled(
+        &self,
+        event: &tracing::Event<'_>,
+        cx: &tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        self.0.event_enabled(event, cx)
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(LevelFilter::INFO)
+    }
+}
+
 /// Builds the subscriber without installing it, so tests can scope it to one thread.
 fn build(
     version: Version,
@@ -328,13 +504,18 @@ fn build(
     let otel_layer = exporter.as_ref().map(|exporter| {
         span_layer(exporter.provider.tracer(service_name)).with_filter(Quieting(quiet))
     });
+    let logs_layer = exporter.as_ref().map(|exporter| {
+        opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&exporter.logs)
+            .with_filter(ForOtlpLogs(Quieting(quiet)))
+    });
     let subscriber = tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
                 .with_writer(std::io::stderr)
                 .with_filter(Quieting(quiet)),
         )
-        .with(otel_layer);
+        .with(otel_layer)
+        .with(logs_layer);
     Ok((subscriber, Telemetry { exporter, version }))
 }
 
@@ -360,6 +541,7 @@ const METRICS_EVERY: Duration = Duration::from_secs(10);
 /// win over the same keys from the environment.
 fn resource(version: &Version) -> Resource {
     let mut attributes = vec![
+        KeyValue::new(INSTANCE_KEY, instance_id().to_owned()),
         KeyValue::new("service.version", version.service_version().to_owned()),
         KeyValue::new(BUILD_KEY, version.build.build),
         KeyValue::new(COMMIT_KEY, version.build.commit),
@@ -371,6 +553,14 @@ fn resource(version: &Version) -> Resource {
         .with_service_name(version.service)
         .with_attributes(attributes)
         .build()
+}
+
+/// This process's `service.instance.id`: a fresh UUID (v7), the same on every signal and every
+/// provider of the process (G1.1, D-078). It names a start, nothing else.
+pub fn instance_id() -> &'static str {
+    static INSTANCE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| uuid::Uuid::now_v7().to_string());
+    &INSTANCE
 }
 
 fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
@@ -395,23 +585,43 @@ fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
             endpoint: metrics_endpoint,
             source,
         })?;
+    let logs_endpoint = format!("{base}/v1/logs");
+    let log_exporter = opentelemetry_otlp::LogExporter::builder()
+        .with_http()
+        .with_endpoint(logs_endpoint.clone())
+        .with_timeout(EXPORT_TIMEOUT)
+        .build()
+        .map_err(|source| Error::Exporter {
+            endpoint: logs_endpoint,
+            source,
+        })?;
+    let report = watch::reporter();
+    let watches =
+        ["traces", "metrics", "logs"].map(|signal| watch::Watch::new(signal, report.clone()));
     let resource = resource(version);
     let provider = SdkTracerProvider::builder()
         .with_resource(resource.clone())
-        .with_batch_exporter(span_exporter)
+        .with_batch_exporter(watch::Watched::new(span_exporter, watches[0].clone()))
         .build();
     let meters = SdkMeterProvider::builder()
-        .with_resource(resource)
+        .with_resource(resource.clone())
         .with_reader(
-            PeriodicReader::builder(metric_exporter)
+            PeriodicReader::builder(watch::Watched::new(metric_exporter, watches[1].clone()))
                 .with_interval(METRICS_EVERY)
                 .build(),
         )
+        .build();
+    // The SDK's batch defaults: a queue of 2,048 that drops when full, so recording never waits.
+    let logs = SdkLoggerProvider::builder()
+        .with_resource(resource)
+        .with_batch_exporter(watch::Watched::new(log_exporter, watches[2].clone()))
         .build();
     Ok(Exporter {
         endpoint,
         provider,
         meters,
+        logs,
+        watches: watches.into(),
     })
 }
 
@@ -531,6 +741,7 @@ mod tests {
     #[test]
     fn the_exported_resource_carries_the_version() {
         use opentelemetry::metrics::MeterProvider as _;
+        use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
         use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
         use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
         use prost::Message as _;
@@ -554,7 +765,7 @@ mod tests {
             telemetry.shutdown().expect("delivered");
             let got: Vec<Request> =
                 std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(10)).ok())
-                    .take(2)
+                    .take(3)
                     .collect();
             let body = |line: &str| {
                 &got.iter()
@@ -568,11 +779,16 @@ mod tests {
             let metrics =
                 ExportMetricsServiceRequest::decode(body("POST /v1/metrics HTTP/1.1").as_slice())
                     .expect("a metrics export");
+            let logs = ExportLogsServiceRequest::decode(body("POST /v1/logs HTTP/1.1").as_slice())
+                .expect("a logs export");
             let exported = [
                 resource_of(traces.resource_spans[0].resource.as_ref()),
                 resource_of(metrics.resource_metrics[0].resource.as_ref()),
+                resource_of(logs.resource_logs[0].resource.as_ref()),
             ];
             for attrs in exported {
+                // G1.1 (D-078): one instance ID, the same on every signal of the process.
+                assert_eq!(attrs[INSTANCE_KEY], instance_id());
                 assert_eq!(attrs["service.name"], "telemetry-test");
                 assert_eq!(
                     attrs["service.version"],
@@ -772,10 +988,9 @@ mod tests {
 
         telemetry.shutdown().expect("the span is delivered");
 
-        let request = requests
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a request arrives");
-        assert_eq!(request.line, "POST /v1/traces HTTP/1.1");
+        let request = std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(10)).ok())
+            .find(|r| r.line == "POST /v1/traces HTTP/1.1")
+            .expect("a trace export arrives");
         assert_eq!(
             request.header("content-type"),
             Some("application/x-protobuf")
@@ -829,10 +1044,14 @@ mod tests {
             matches!(result, Err(Error::Delivery { .. })),
             "the rejected flush is reported"
         );
-        let first = requests
-            .recv_timeout(Duration::from_secs(10))
+        // The shutdown's exports: the spans, and the logs beside them.
+        let flushed: Vec<Request> =
+            std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(2)).ok()).collect();
+        let spans = flushed
+            .iter()
+            .find(|r| r.line == "POST /v1/traces HTTP/1.1")
             .expect("the flush reaches the collector");
-        assert!(contains(&first.body, "before_shutdown"));
+        assert!(contains(&spans.body, "before_shutdown"));
         // The batch worker exports every 5 seconds; a live exporter would send after_shutdown.
         let later = requests.recv_timeout(Duration::from_secs(7));
         assert!(
@@ -840,6 +1059,154 @@ mod tests {
             "no export after shutdown, but got {}",
             later.map(|r| r.line).unwrap_or_default()
         );
+    }
+
+    /// Every exported log record: (its body text, trace ID bytes, span ID bytes, target).
+    fn exported_logs(requests: &[Request]) -> Vec<(String, Vec<u8>, Vec<u8>, String)> {
+        use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+        use opentelemetry_proto::tonic::common::v1::any_value::Value;
+        use prost::Message as _;
+        requests
+            .iter()
+            .filter(|r| r.line == "POST /v1/logs HTTP/1.1")
+            .flat_map(|r| {
+                ExportLogsServiceRequest::decode(r.body.as_slice())
+                    .expect("a logs export")
+                    .resource_logs
+            })
+            .flat_map(|r| r.scope_logs)
+            .flat_map(|s| s.log_records)
+            .map(|l| {
+                let body = match l.body.and_then(|b| b.value) {
+                    Some(Value::StringValue(text)) => text,
+                    other => format!("{other:?}"),
+                };
+                (body, l.trace_id, l.span_id, l.event_name)
+            })
+            .collect()
+    }
+
+    /// R2-4 (D-078): a line logged inside a span carries that span's trace and span ID; one
+    /// outside every span carries none. Without the span layer's context activation (the mutant)
+    /// the IDs are missing.
+    #[test]
+    fn a_log_record_carries_the_trace_and_span_of_the_span_it_is_logged_in() {
+        use opentelemetry::trace::TraceContextExt as _;
+        let (base, requests) = collector("200 OK");
+        let (subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
+        let (trace, span_id) = tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("marker outside any span");
+            let span = tracing::info_span!("correlated");
+            let inner = tracing::info_span!(parent: &span, "inner");
+            inner.in_scope(|| tracing::info!("marker inside the inner span"));
+            let context = inner.context();
+            let ids = context.span().span_context().clone();
+            (
+                ids.trace_id().to_bytes().to_vec(),
+                ids.span_id().to_bytes().to_vec(),
+            )
+        });
+        telemetry.shutdown().expect("delivered");
+        let got: Vec<Request> =
+            std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(2)).ok()).collect();
+        let logs = exported_logs(&got);
+        let inside = logs
+            .iter()
+            .find(|(body, ..)| body == "marker inside the inner span")
+            .unwrap_or_else(|| panic!("the marker reached the collector: {logs:?}"));
+        assert_eq!(inside.1, trace, "the inner span's trace");
+        assert_eq!(inside.2, span_id, "the inner span itself, not its parent");
+        let outside = logs
+            .iter()
+            .find(|(body, ..)| body == "marker outside any span")
+            .expect("the outside marker reached the collector");
+        assert!(
+            outside.1.iter().all(|b| *b == 0) && outside.2.iter().all(|b| *b == 0),
+            "no trace context outside a span: {outside:?}"
+        );
+    }
+
+    /// R2-4 and D-047: the OTLP logs pass exactly stderr's events (the same `Quieting`), minus the
+    /// exporters' own crates, which stderr still shows.
+    #[test]
+    fn otlp_logs_pass_what_stderr_passes_minus_the_exporters_own_crates() {
+        static QUIET: &[Quiet] = &[Quiet {
+            target: "tower_sessions_core",
+            level: tracing::Level::ERROR,
+            contains: "store is full",
+        }];
+        let (base, requests) = collector("200 OK");
+        let (subscriber, telemetry) = build(test_version(), Some(&base), QUIET).expect("build");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(target: "tower_sessions_core::session", error = "the session store is full", "quieted");
+            tracing::error!(target: "tower_sessions_core::session", "kept from tower_sessions");
+            tracing::info!(target: "opentelemetry_sdk::logs", "internal to the exporter");
+            tracing::info!(target: "reqwest::connect", "internal to the client");
+            tracing::debug!("below INFO");
+            tracing::info!("an ordinary line");
+        });
+        telemetry.shutdown().expect("delivered");
+        let got: Vec<Request> =
+            std::iter::from_fn(|| requests.recv_timeout(Duration::from_secs(2)).ok()).collect();
+        let bodies: Vec<String> = exported_logs(&got).into_iter().map(|l| l.0).collect();
+        assert!(
+            bodies.contains(&"an ordinary line".to_owned()),
+            "{bodies:?}"
+        );
+        assert!(
+            bodies.contains(&"kept from tower_sessions".to_owned()),
+            "a crate merely named like tower still exports: {bodies:?}"
+        );
+        for gone in [
+            "quieted",
+            "internal to the exporter",
+            "internal to the client",
+            "below INFO",
+        ] {
+            assert!(!bodies.contains(&gone.to_owned()), "{gone}: {bodies:?}");
+        }
+        assert!(exporter_internal("opentelemetry_otlp::exporter"));
+        assert!(exporter_internal("hyper_util::client"));
+        assert!(!exporter_internal("voidforge_telemetry"));
+        assert!(!exporter_internal("tower_http::trace"));
+    }
+
+    /// R2-7: under a flood of lines, at a collector that never answers, recording never waits:
+    /// the log batch's queue is bounded and drops.
+    #[test]
+    fn a_flood_of_lines_at_a_hung_collector_never_slows_recording() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+        let base = format!("http://{}", listener.local_addr().expect("local address"));
+        let held = thread::spawn(move || {
+            let streams: Vec<_> = listener.incoming().take(8).filter_map(Result::ok).collect();
+            thread::sleep(Duration::from_secs(60));
+            drop(streams);
+        });
+        let (_stderr_and_all, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
+        // stderr isn't what this measures: only the OTLP logs layer records.
+        let otlp_only = build_logs_only(&telemetry);
+        let started = Instant::now();
+        tracing::subscriber::with_default(otlp_only, || {
+            for i in 0..100_000u64 {
+                tracing::info!(i, "flood");
+            }
+        });
+        let recording = started.elapsed();
+        assert!(
+            recording < Duration::from_secs(2),
+            "100,000 lines took {recording:?}"
+        );
+        drop(telemetry);
+        drop(held);
+    }
+
+    /// Only the OTLP logs layer, on `telemetry`'s provider: what a flood costs the caller.
+    fn build_logs_only(telemetry: &Telemetry) -> impl tracing::Subscriber + Send + Sync {
+        let logs = &telemetry.exporter.as_ref().expect("exports").logs;
+        tracing_subscriber::registry().with(
+            opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(logs)
+                .with_filter(ForOtlpLogs(Quieting(&[]))),
+        )
     }
 
     #[test]

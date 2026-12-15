@@ -62,7 +62,11 @@ dex needs this stack's Postgres, so a dex no longer runs alone (D-071). For a de
 
 ## Telemetry
 
-Binaries export traces and metrics when `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` is set, and only log locally without it ([D-016](../docs/decision-log.md#d-016-telemetry-bootstrap), [D-064](../docs/decision-log.md#d-064-telemetry-a-commands-trace-the-hosts-metrics-and-trace-context-across-http)). Grafana at `http://localhost:3000` shows them in **Explore**, with no dashboard to set up. Undelivered telemetry is an ERROR on stderr and never changes an exit code (only `telemetry-check` fails on it).
+Binaries export traces, metrics and logs when `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` is set, and only log locally without it ([D-016](../docs/decision-log.md#d-016-telemetry-bootstrap), [D-064](../docs/decision-log.md#d-064-telemetry-a-commands-trace-the-hosts-metrics-and-trace-context-across-http), [D-078](../docs/decision-log.md#d-078-logs-over-otlp-every-exit-in-grafana-and-the-write-fence)). Grafana at `http://localhost:3000` shows them in **Explore**, with no dashboard to set up. Undelivered telemetry is an ERROR on stderr and never changes an exit code (only `telemetry-check` fails on it).
+
+- **Logs** (Explore > Loki): the lines stderr shows, nothing more. `{service_name="voidforge-server"}` lists the server's. A line logged inside a span has its `trace_id`, and the link beside it opens the trace in Tempo. From a trace, **Logs for this span** goes the other way. A request's lines are in its `api.request` trace. The host's own lines (an append that failed, the engine stopping) are in its `host.turn` trace, which links to each command it carried.
+- **When export fails** (P7.3): stderr says `telemetry export failed` with the `signal` (traces, metrics or logs) at once, then at most once a minute with a `count`. When export works again, `telemetry export recovered` gives the outage's `failed` count and `outage_ms`, at most a minute after the last line even if nothing else is exported, and that line always reaches Loki. The warnings themselves reach Loki only if their batch outlived the outage.
+- **Which process sent it:** `service.instance.id` is a fresh UUID per start. In Prometheus it is the `instance` label, so each start is its own series.
 
 - **A command's trace** (Explore > Tempo, query type TraceQL):
   - `{ name = "web.act" } && { name = "host.append" }` finds a browser form's trace;
@@ -80,7 +84,7 @@ Binaries export traces and metrics when `OTEL_EXPORTER_OTLP_ENDPOINT=http://loca
   | Leaderboard builds failing | `rate(voidforge_leaderboard_failures_total[5m])` (exported once a build fails; the name follows the collector's counter rule, not yet seen live) |
 
   Event lag and snapshot age are game time, which is wall time while the game clock never pauses.
-- **Which build sent it** (P7.1, [D-076](../docs/decision-log.md#d-076-version-info-the-build-identity-version-and-the-trace-resource)): every span and metric's resource carries `service.version` (the release when `VOIDFORGE_RELEASE` is set, else the build), `voidforge.build`, `voidforge.commit` and, with a release, `voidforge.release`. In Tempo they're under the span's **Resource** attributes; TraceQL `{ resource.voidforge.commit = "<full commit>" }` finds one build's traces.
+- **Which build sent it** (P7.1, [D-076](../docs/decision-log.md#d-076-version-info-the-build-identity-version-and-the-trace-resource)): every span, metric and log line's resource carries `service.version` (the release when `VOIDFORGE_RELEASE` is set, else the build), `voidforge.build`, `voidforge.commit` and, with a release, `voidforge.release`. In Tempo they're under the span's **Resource** attributes; TraceQL `{ resource.voidforge.commit = "<full commit>" }` finds one build's traces.
 - `just trace-check` runs each binary's hidden `telemetry-check`, finds its span in Tempo, and checks the span's resource names the build that binary's `--version` reports.
 
 ```sh

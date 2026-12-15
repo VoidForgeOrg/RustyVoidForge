@@ -44,6 +44,7 @@ lint:
     .github/scripts/check-dex-proto.sh
     .github/scripts/test-check-dex-proto.sh
     python3 .github/scripts/test-web-login-ready.py
+    python3 .github/scripts/test-verify-stack-h2.py
     python3 .github/scripts/check-images.py --static
     python3 .github/scripts/test-check-images.py
     python3 .github/scripts/check-nightly.py
