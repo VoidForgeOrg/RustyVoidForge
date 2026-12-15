@@ -9,6 +9,11 @@
 //! - TLS: the TLS error;
 //! - the connect options: fixed text, since sqlx's may quote them;
 //! - anything else: sqlx's text, which holds no URL.
+//!
+//! The message itself can quote a value for a few SQLSTATEs: 22P02 says `invalid input syntax for
+//! type uuid: "…"`, quoting the text it was given. No path reaches one today, since every bind is
+//! typed on the Rust side; a future bind of user text into a typed column would need its own
+//! check (R1's N2).
 
 use std::fmt;
 

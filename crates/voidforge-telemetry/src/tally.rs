@@ -1,4 +1,4 @@
-//! [`Tally`] (P7.4, D-079): one WARN a window per key, and the window's count always said.
+//! [`Tally`] (P7.4, D-079): one WARN a window per key, and the window's count said when it ends (a window cut short by the process's exit loses it).
 //!
 //! D-054's pattern (log the first, count the rest, put the count on the next line) never reports
 //! the last window of a burst that stops: nothing comes after it to carry the count. P7.3's M1 fixed
@@ -111,9 +111,12 @@ impl Tally {
     /// Starts `key`'s timer.
     fn arm(self: &Arc<Self>, key: &'static str) {
         let tally = Arc::clone(self);
+        // The timer's line goes where the recording thread's would: its dispatcher, the global
+        // one unless a scoped one is set (a test's).
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let spawned = std::thread::Builder::new()
             .name("voidforge-tally".to_owned())
-            .spawn(move || tally.wake(key));
+            .spawn(move || tracing::dispatcher::with_default(&dispatch, || tally.wake(key)));
         if spawned.is_err() {
             // Without a thread, say the held count now rather than lose it.
             let held = {

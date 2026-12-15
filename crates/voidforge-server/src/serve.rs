@@ -597,7 +597,7 @@ pub enum Watched {
     /// The timer fired late by `late`: the watch wasn't polled, so the process was paused or its
     /// runtime blocked. What Postgres did in that time is unknown.
     Late {
-        /// How far past the bound and its margin.
+        /// How far past the bound (elapsed minus the bound; the margin only decides lateness).
         late: Duration,
     },
 }

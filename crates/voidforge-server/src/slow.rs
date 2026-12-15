@@ -6,10 +6,12 @@
 //! connections are slow to acquire`, each with its fixed `operation` and `elapsed_ms`, logged
 //! inline so it lands in the call's span (`host.keys`, `host.append`, `host.snapshot`,
 //! `api.request`). At most one a minute per operation ([`Tally`]); the window's count is said when
-//! it ends. Like sqlx's, the line comes once the call returns: a call still stuck says nothing
-//! yet (live detection is P7.6b's `world.behind`).
+//! it ends, with
+//! `max_ms`, the longest of the waits it counted (R1's N1). Like sqlx's, the line comes once the
+//! call returns: a call still stuck says nothing yet (live detection is P7.6b's `world.behind`).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use voidforge_store::timing::{Observe, Wait};
@@ -27,25 +29,53 @@ pub fn observe() -> Observe {
 /// [`observe`] with its threshold, for tests.
 #[must_use]
 pub fn observe_over(slow: Duration) -> Observe {
-    let calls = Tally::new(|operation, count| {
-        tracing::warn!(operation, count, "a database call was slow");
-    });
-    let acquires = Tally::new(|operation, count| {
-        tracing::warn!(operation, count, "database connections are slow to acquire");
-    });
+    observe_within(slow, voidforge_telemetry::tally::EVERY)
+}
+
+/// [`observe_over`] with its window, for tests.
+#[must_use]
+pub fn observe_within(slow: Duration, window: Duration) -> Observe {
+    // The longest held wait per operation in the current window, said with the window's count.
+    let call_max = Held::default();
+    let acquire_max = Held::default();
+    let calls = {
+        let max = call_max.clone();
+        Tally::with_window(window, move |operation, count| {
+            let max_ms = max.take(operation);
+            tracing::warn!(operation, count, max_ms, "a database call was slow");
+        })
+    };
+    let acquires = {
+        let max = acquire_max.clone();
+        Tally::with_window(window, move |operation, count| {
+            let max_ms = max.take(operation);
+            tracing::warn!(
+                operation,
+                count,
+                max_ms,
+                "database connections are slow to acquire"
+            );
+        })
+    };
     Observe(Arc::new(move |wait, operation, elapsed| {
         if elapsed < slow {
             return;
         }
         let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         match wait {
+            // Held before the count, so the window that counts it also says it; a wait that opens
+            // a window is said on its own line, and leaves nothing held.
             Wait::Call => {
+                call_max.hold(operation, elapsed_ms);
                 if calls.first(operation) {
+                    call_max.take(operation);
                     tracing::warn!(operation, elapsed_ms, count = 1, "a database call was slow");
                 }
             }
             Wait::Acquire => {
+                acquire_max.hold(operation, elapsed_ms);
                 if acquires.first(operation) {
+                    acquire_max.take(operation);
                     tracing::warn!(
                         operation,
                         elapsed_ms,
@@ -56,6 +86,23 @@ pub fn observe_over(slow: Duration) -> Observe {
             }
         }
     }))
+}
+
+/// The longest wait held per operation, until the window's line takes it.
+#[derive(Clone, Default)]
+struct Held(Arc<Mutex<HashMap<&'static str, u64>>>);
+
+impl Held {
+    fn hold(&self, operation: &'static str, elapsed_ms: u64) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let max = held.entry(operation).or_default();
+        *max = (*max).max(elapsed_ms);
+    }
+
+    fn take(&self, operation: &'static str) -> u64 {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.remove(operation).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -118,6 +165,49 @@ mod tests {
             count(" WARN "),
             3,
             "under the threshold and the window's rest: {logged}"
+        );
+    }
+
+    /// R1's N1: the window's line says its count and the longest of the waits it counted.
+    #[test]
+    fn the_window_s_line_says_the_longest_wait_it_counted() {
+        let lines = Lines::default();
+        let sink = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let window = Duration::from_millis(200);
+        tracing::subscriber::with_default(subscriber, || {
+            let observe = observe_within(Duration::from_secs(1), window);
+            let at = |ms| Duration::from_millis(ms);
+            (observe.0)(Wait::Call, "append", at(5_000)); // the first: its own line
+            (observe.0)(Wait::Call, "append", at(1_100));
+            (observe.0)(Wait::Call, "append", at(2_700));
+            (observe.0)(Wait::Call, "append", at(1_300));
+            (observe.0)(Wait::Acquire, "keys", at(1_400));
+            (observe.0)(Wait::Acquire, "keys", at(3_100));
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let logged = loop {
+            let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            if logged.lines().count() >= 4 || std::time::Instant::now() > deadline {
+                break logged;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let count = |text: &str| logged.lines().filter(|l| l.contains(text)).count();
+        assert_eq!(
+            count("a database call was slow operation=\"append\" count=3 max_ms=2700"),
+            1,
+            "{logged}"
+        );
+        assert_eq!(
+            count(
+                "database connections are slow to acquire operation=\"keys\" count=1 max_ms=3100"
+            ),
+            1,
+            "{logged}"
         );
     }
 }

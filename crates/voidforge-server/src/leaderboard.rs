@@ -98,6 +98,8 @@ pub async fn run(
     // minute, the rest at debug, and the recovery at info, so a host stuck for minutes neither
     // floods the log (dev-qa's I2) nor goes silent (I3).
     let mut failing: u64 = 0;
+    // Whether this run of failures has said a real (not merely behind) failure (R1-1).
+    let mut real_said = false;
     let mut warned: Option<tokio::time::Instant> = None;
     let failures = voidforge_telemetry::meter("voidforge-server")
         .u64_counter("voidforge.leaderboard.failures")
@@ -118,6 +120,7 @@ pub async fn run(
                     tracing::info!(failed = failing, "the leaderboard builds again");
                 }
                 failing = 0;
+                real_said = false;
                 tracing::debug!(t = built.t, bytes = built.json.len(), "leaderboard built");
                 publish.send_replace(Some(Arc::new(built)));
             }
@@ -131,14 +134,23 @@ pub async fn run(
                 failures.add(1, &[]);
                 let now = tokio::time::Instant::now();
                 let due = remind(warned, now);
-                match said(&error, failing, due) {
+                match said(&error, failing, real_said, due) {
                     Said::Behind => {
                         warned = Some(now);
                         tracing::warn!(outcome = "behind", "the leaderboard is behind");
                     }
                     Said::Failed => {
                         warned = Some(now);
+                        real_said = true;
                         tracing::error!(%error, "the leaderboard build failed; the previous board stays");
+                    }
+                    Said::StillBehind => {
+                        warned = Some(now);
+                        tracing::warn!(
+                            outcome = "behind",
+                            failing,
+                            "the leaderboard is still behind"
+                        );
                     }
                     Said::StillFailing => {
                         warned = Some(now);
@@ -158,20 +170,26 @@ pub async fn run(
 pub enum Said {
     /// The first failure of a run, and the read model is only behind a due event: a WARN.
     Behind,
-    /// The first failure of a run, a real one: an ERROR.
+    /// The first real failure of a run, even after a board behind (R1-1): an ERROR.
     Failed,
-    /// A reminder, at most once every [`STILL_FAILING_EVERY`]: a WARN with the count.
+    /// A reminder for a board still behind, at most once every [`STILL_FAILING_EVERY`]: a WARN.
+    StillBehind,
+    /// A reminder for a real failure, at most once every [`STILL_FAILING_EVERY`]: a WARN with
+    /// the count.
     StillFailing,
     /// The rest.
     Debug,
 }
 
-/// How the `failing`th failure in a row is logged; `remind_due` once a reminder is due.
+/// How the `failing`th failure in a row is logged: `real_said` once this run has said a real
+/// failure, `remind_due` once a reminder is due.
 #[must_use]
-pub fn said(error: &BuildError, failing: u64, remind_due: bool) -> Said {
-    match (failing, error) {
-        (1, BuildError::Stale) => Said::Behind,
-        (1, _) => Said::Failed,
+pub fn said(error: &BuildError, failing: u64, real_said: bool, remind_due: bool) -> Said {
+    match error {
+        BuildError::Stale if failing == 1 => Said::Behind,
+        BuildError::Stale if remind_due => Said::StillBehind,
+        BuildError::Stale => Said::Debug,
+        _ if !real_said => Said::Failed,
         _ if remind_due => Said::StillFailing,
         _ => Said::Debug,
     }
@@ -276,12 +294,24 @@ mod tests {
     #[test]
     fn a_board_behind_is_a_warning_and_a_real_failure_an_error() {
         let failed = BuildError::NotAPlayerView;
-        assert_eq!(said(&BuildError::Stale, 1, true), Said::Behind);
-        assert_eq!(said(&failed, 1, true), Said::Failed);
-        for error in [&BuildError::Stale, &failed] {
-            assert_eq!(said(error, 2, true), Said::StillFailing);
-            assert_eq!(said(error, 2, false), Said::Debug);
-        }
+        assert_eq!(said(&BuildError::Stale, 1, false, true), Said::Behind);
+        assert_eq!(said(&failed, 1, false, true), Said::Failed);
+        // A board still behind is reminded as behind, never as a failing build (R1-1's nit).
+        assert_eq!(said(&BuildError::Stale, 2, false, true), Said::StillBehind);
+        assert_eq!(said(&BuildError::Stale, 2, true, true), Said::StillBehind);
+        assert_eq!(said(&BuildError::Stale, 2, false, false), Said::Debug);
+        assert_eq!(said(&failed, 2, true, true), Said::StillFailing);
+        assert_eq!(said(&failed, 2, true, false), Said::Debug);
+    }
+
+    /// R1-1: a run that starts behind and then fails for real says the real failure as an
+    /// ERROR, reminder due or not.
+    #[test]
+    fn a_real_failure_after_a_board_behind_is_an_error() {
+        let failed = BuildError::NotAPlayerView;
+        assert_eq!(said(&failed, 2, false, false), Said::Failed);
+        assert_eq!(said(&failed, 2, false, true), Said::Failed);
+        assert_eq!(said(&failed, 5, false, false), Said::Failed);
     }
 
     /// I3: a build failing every 10 s logs ERROR once, then a WARN every minute, never silent and

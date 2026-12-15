@@ -17,9 +17,10 @@ It flags:
 
 Two bars keep it honest:
 - **A truncated read is never clean.** Loki is paged by time, under the page limit, until a page
-  comes back short, and each `--stderr` service's Loki total must be at least the number of
-  tracing lines in its stderr file (lines printed with no subscriber never reach Loki). Short of
-  that, there's no verdict.
+  comes back short, and each `--stderr` file's tracing lines must be matched by at least as many
+  of its service's Loki lines within the file's own first and last timestamps (1 s of slack), so
+  an earlier run's lines in the window can't cover a shortfall (lines printed with no subscriber
+  never reach Loki). Short of that, there's no verdict.
 - **The positive control goes through the same path.** Before reading Loki, the scan posts one
   OTLP/HTTP log record to the collector, as voidforge-server, holding a canary email, a JWT-shaped
   token and the invite under a run-unique marker. The Loki read must return it with each of those
@@ -57,7 +58,10 @@ PATTERNS = [
     ("a password in a URL", re.compile(r"://[^/\s:@\"']+:[^/\s@\"']+@")),
     ("Postgres's position suffix", re.compile(r" at line \d+")),
 ]
-TRACING_LINE = re.compile(r"^\S+\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s")
+TRACING_LINE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s")
+# A stderr file's span is widened by this much on each side: fmt and OTLP stamp the same event
+# a little apart.
+SPAN_SLACK_NS = 10**9
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -79,16 +83,29 @@ def hits(text, known):
 
 # --- stderr files ---
 
+def line_ns(m):
+    """A tracing line's timestamp, in Unix nanoseconds."""
+    import calendar
+    seconds = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+    fraction = (m.group(2) or ".")[1:].ljust(9, "0")[:9]
+    return seconds * 10**9 + int(fraction)
+
+
 def scan_file(path, known):
-    findings, tracing_lines = [], 0
+    """(findings, the floor: its tracing lines' count, first and last timestamps)."""
+    findings, tracing_lines, first, last = [], 0, None, None
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f, 1):
             line = ANSI.sub("", line)
-            if TRACING_LINE.match(line):
+            m = TRACING_LINE.match(line)
+            if m:
                 tracing_lines += 1
+                ns = line_ns(m)
+                first = ns if first is None else min(first, ns)
+                last = ns if last is None else max(last, ns)
             for what, value in hits(line, known):
                 findings.append("%s:%d: %s (%s)" % (path, n, what, mask(value)))
-    return findings, tracing_lines
+    return findings, (tracing_lines, first, last)
 
 
 # --- Loki, through Grafana ---
@@ -187,19 +204,26 @@ def scan_loki(args, known, floors):
     if missed:
         return [], "the positive control came back, but the scan missed %s" % \
             ", ".join(mask(v) for v in missed)
-    findings, counts = [], {}
+    findings, counts, stamps = [], {}, {}
     for ts, labels, line, metadata in entries:
         text = entry_text(labels, line, metadata)
         if "privacy_scan_control" in text:
             continue  # this run's control, or an earlier scan's in the same window
         service = labels.get("service_name", "?")
         counts[service] = counts.get(service, 0) + 1
+        stamps.setdefault(service, []).append(ts)
         for what, value in hits(text, known):
             findings.append("loki %s @%d: %s (%s)" % (service, ts, what, mask(value)))
-    for service, floor in floors.items():
-        if counts.get(service, 0) < floor:
-            return [], ("a truncated read: Loki holds %d of %s's lines in the window, its "
-                        "stderr %d" % (counts.get(service, 0), service, floor))
+    # Each stderr file is matched only by Loki's lines inside its own span, so an earlier run's
+    # lines in the window can't cover this run's shortfall (R1-2).
+    for service, path, (lines, first, last) in floors:
+        if not lines:
+            continue
+        held = sum(1 for ts in stamps.get(service, [])
+                   if first - SPAN_SLACK_NS <= ts <= last + SPAN_SLACK_NS)
+        if held < lines:
+            return [], ("a truncated read: Loki holds %d of %s's lines within %s's span, its "
+                        "stderr %d" % (held, service, path, lines))
     print("loki: %d lines read (%s); the control came back with each value flagged" %
           (sum(counts.values()), ", ".join("%s %d" % kv for kv in sorted(counts.items()))))
     return findings, None
@@ -219,7 +243,7 @@ def run(argv):
     p.add_argument("--control-wait", type=float, default=CONTROL_WAIT_S)
     args = p.parse_args(argv)
     known = [k for k in args.known if k] + ([args.invite] if args.invite else [])
-    findings, floors = [], {}
+    findings, floors = [], []
     for path in args.files:
         findings += scan_file(path, known)[0]
     for pair in args.stderr:
@@ -227,9 +251,9 @@ def run(argv):
         if not path:
             print("error: --stderr takes SERVICE=PATH", file=sys.stderr)
             return 2
-        found, lines = scan_file(path, known)
+        found, floor = scan_file(path, known)
         findings += found
-        floors[service] = floors.get(service, 0) + lines
+        floors.append((service, path, floor))
     if not (args.files or args.stderr or args.loki):
         print("error: nothing to scan", file=sys.stderr)
         return 2
@@ -331,9 +355,16 @@ def self_test():
     ]
     known = ["--known", "p74walker", "--known", "WEBSECRETxyz"]
     with tempfile.TemporaryDirectory() as tmp:
+        base = time.time_ns() - 10**9
+
+        def at(ns):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ns // 10**9))
+            return clean_line.replace("2026-12-15T10:00:00.000Z",
+                                      "%s.%06dZ" % (stamp, ns % 10**9 // 1000))
+
         clean = os.path.join(tmp, "serve.log")
         with open(clean, "w") as f:
-            f.write(clean_line * 5 + "serve: the flush failed\n")
+            f.write("".join(at(base + i * 1000) for i in range(5)) + "serve: the flush failed\n")
         expect("a clean stderr file", 0, ["--files", clean] + known)
         for name, text in planted:
             dirty = os.path.join(tmp, "dirty.log")
@@ -342,7 +373,6 @@ def self_test():
             expect("%s is flagged in a file" % name, 1, ["--files", dirty] + known,
                    contains="dirty.log:2")
 
-        base = time.time_ns() - 10**9
         lines = [(base + i * 1000, "voidforge-server", clean_line.strip(), {"player": "x"})
                  for i in range(25)]
         loki = ["--loki", "--grafana", url, "--otlp", url, "--page", "10",
@@ -365,9 +395,16 @@ def self_test():
         state.update(entries=list(lines), cap=7)
         many = os.path.join(tmp, "many.log")
         with open(many, "w") as f:
-            f.write(clean_line * 25)
+            f.write("".join(at(base + i * 1000) for i in range(25)))
         expect("a truncated read is no verdict", 3,
                loki + ["--stderr", "voidforge-server=" + many], contains="truncated")
+
+        # R1-2: an earlier run's 30 lines in the window, and only 7 of this run's 25.
+        earlier_run = [(base - 60 * 10**9 + i * 1000, "voidforge-server", clean_line.strip(), {})
+                       for i in range(30)]
+        state.update(entries=earlier_run + list(lines)[:7], cap=None)
+        expect("an earlier run's lines can't cover this run's shortfall", 3,
+               loki + ["--stderr", "voidforge-server=" + many], contains="within")
 
         state.update(entries=[(base, "voidforge-server", "x", {})] * 12, cap=None)
         expect("a full page at one instant is no verdict", 3, loki, contains="one instant")
