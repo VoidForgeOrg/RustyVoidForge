@@ -1,0 +1,374 @@
+{
+  "uid": "vf-accounts",
+  "title": "Voidforge: registration and login",
+  "description": "From the fixed log lines until P7.6a's metrics. Bots log in through dex's password grant, not the web: the login and registration panels fill from the web walk (web-login.py --invite). Rate-limited WARNs are counted as events, from their `count` field (D-079).",
+  "tags": [
+    "voidforge"
+  ],
+  "editable": false,
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "timezone": "utc",
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "players joined",
+      "description": "'player joined': a new player's first homeworld.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (count_over_time({service_name=\"voidforge-server\"} |= \"player joined\" [$__auto]))",
+          "legendFormat": "joined",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 1,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "web logins by outcome",
+      "description": "The web app's login lines: started (sent to dex), completed, callback refused, expired.\n\nEmpty until: the web walk (web-login.py); refused: its replayed and tampered callbacks",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"a login started\" [$__auto]))",
+          "legendFormat": "started",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"a login completed\" [$__auto]))",
+          "legendFormat": "completed",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"a login callback was refused\" [$__auto]))",
+          "legendFormat": "callback refused",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"the login expired\" [$__auto]))",
+          "legendFormat": "expired",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "registrations",
+      "description": "Logins created by registration, and failed registrations by outcome (D-079).\n\nEmpty until: the web walk with --invite",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (count_over_time({service_name=\"voidforge-server\"} |= \"registration created a login\" [$__auto]))",
+          "legendFormat": "created",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (outcome) (count_over_time({service_name=\"voidforge-server\"} |= \"registration failed\" [$__auto]))",
+          "legendFormat": "failed: {{outcome}}",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 3,
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "refused registrations",
+      "description": "Refused registrations by code, and those over the global cap, as events (the `count` field; the last window's count can be lost at exit, D-079).\n\nEmpty until: the web walk's wrong invite (invalid_invite)",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (code) (sum_over_time({service_name=\"voidforge-server\"} |= \"registrations were refused\" | unwrap count [$__auto]))",
+          "legendFormat": "{{code}}",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (sum_over_time({service_name=\"voidforge-server\"} |= \"registration over the global cap\" | unwrap count [$__auto]))",
+          "legendFormat": "over the global cap",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "joins refused: the universe is full",
+      "description": "'a join found no free homeworld', as events.\n\nEmpty until: a full universe",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum (sum_over_time({service_name=\"voidforge-server\"} |= \"a join found no free homeworld\" | unwrap count [$__auto]))",
+          "legendFormat": "full",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Registration and login metrics (P7.6a)",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": "Refusal counters by code and the web's logins by outcome arrive with P7.6a."
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Voidforge",
+      "type": "dashboards",
+      "tags": [
+        "voidforge"
+      ],
+      "asDropdown": true
+    }
+  ]
+}

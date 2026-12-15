@@ -1,0 +1,25 @@
+# The Prometheus series the dashboards and rules may read (P7.5, D-080), each confirmed on a live
+# stack (otel-lgtm 0.36.0, a bot run; slice 66's proof/discovery). check-grafana.py fails on a
+# query naming any other: a renamed metric would otherwise leave a silently empty panel. Add a
+# series here only after seeing it in Prometheus.
+voidforge_host_inbox_depth
+voidforge_host_event_lag_milliseconds
+voidforge_host_snapshot_age_seconds
+voidforge_host_step_duration_seconds_bucket
+voidforge_host_step_duration_seconds_count
+voidforge_host_append_duration_seconds_bucket
+voidforge_host_append_duration_seconds_count
+voidforge_leaderboard_failures_total   # seen live under a 0.3% CPU quota (slice 66 build-check)
+target_info
+otelcol_process_uptime_total
+otelcol_receiver_accepted_spans_total
+otelcol_receiver_accepted_metric_points_total
+otelcol_receiver_accepted_log_records_total
+otelcol_receiver_refused_spans_total
+otelcol_receiver_refused_metric_points_total
+otelcol_receiver_refused_log_records_total
+otelcol_receiver_failed_spans_total
+otelcol_receiver_failed_metric_points_total
+otelcol_receiver_failed_log_records_total
+traces_spanmetrics_calls_total
+traces_spanmetrics_latency_bucket

@@ -1,0 +1,97 @@
+# Voidforge's local alert rules (P7.5, D-080): absence only. They fire in Grafana and notify no
+# one: no contact point or policy is provisioned here, and otel-lgtm's default policy routes to
+# its `empty` receiver. The deployment plan routes them by adding a contact point and a policy
+# beside this file. Rules are read when Grafana starts: after a change,
+# `docker compose restart otel-lgtm` (the data is kept; a recreate loses it).
+#
+# Each query turns absence into an explicit 0 (`or vector(0)`), so absence fires through the
+# condition, not through no-data handling; a query that fails is Grafana's Error state, not
+# "absent" (R2-4).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: voidforge-absence
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-serve-absent
+        title: serve isn't reporting
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 60, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(voidforge_host_inbox_depth{job="voidforge-server"}[45s])) or vector(0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        noDataState: Alerting
+        execErrState: Error
+        for: 30s
+        dashboardUid: vf-pipeline
+        panelId: 1
+        annotations:
+          summary: >-
+            {{ if lt (index $values "A").Value 1.0 }}no voidforge-server has exported its host
+            gauges for 45 s{{ else }}{{ (index $values "A").Value }} voidforge-server process(es)
+            reporting{{ end }}
+          description: >-
+            Serve exports its host gauges every 10 s, idle or busy, so their absence means no
+            serve is running and exporting. It fires 75 to 105 s after serve's last export, and
+            also on a stack where serve was never started. While vf-pipeline-absent fires, this
+            rule can't tell a stopped serve from a stopped pipeline. It notifies no one until the
+            deployment plan routes it (D-080).
+        labels:
+          voidforge: absence
+      - uid: vf-pipeline-absent
+        title: the telemetry pipeline is absent or restarted
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 60, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(otelcol_process_uptime_total[45s])) or vector(0)
+          - refId: B
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: B
+              instant: true
+              expr: count(count by (instance) (count_over_time(otelcol_process_uptime_total[15m]))) or vector(0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: math
+              expression: $A < 1 || $B > 1
+        noDataState: Alerting
+        execErrState: Error
+        for: 30s
+        dashboardUid: vf-pipeline
+        panelId: 3
+        annotations:
+          summary: >-
+            {{ if lt (index $values "A").Value 1.0 }}the collector isn't reporting: no telemetry is
+            arriving now{{ else if gt (index $values "B").Value 1.0 }}the collector restarted
+            within the last 15 minutes: the data has a gap around the restart{{ else }}the
+            collector is reporting, with no restart in 15 minutes{{ end }}
+          description: >-
+            A: the collector inside otel-lgtm stopped while Grafana runs (a dead collector isn't
+            restarted). B: more than one collector process in 15 minutes, which is what a stop and
+            start of otel-lgtm leaves (D-077's scenario 0): this rule can't evaluate while
+            otel-lgtm itself is down, so after a restart the gap is the only trace. A recreate
+            (just down, just up) loses the history, and nothing fires. It notifies no one until
+            the deployment plan routes it (D-080).
+        labels:
+          voidforge: absence

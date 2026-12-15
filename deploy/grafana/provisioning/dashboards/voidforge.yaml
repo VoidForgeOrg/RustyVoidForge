@@ -1,0 +1,16 @@
+# Voidforge's dashboards (P7.5, D-080), mounted beside otel-lgtm's own provider file, which it
+# doesn't replace. The JSON under deploy/grafana/dashboards is read every 10 s, so an edit shows
+# without a restart; UI edits can't be saved over it (the files are the source).
+apiVersion: 1
+providers:
+  - name: voidforge
+    orgId: 1
+    folder: Voidforge
+    folderUid: voidforge
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/voidforge/dashboards
+      foldersFromFilesStructure: false
