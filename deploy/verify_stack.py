@@ -408,30 +408,46 @@ def check_otel():
 
 
 def check_grafana_provisioning():
-    """Voidforge's dashboards and absence rules are provisioned, from the mounted files (P7.5,
-    D-080): a missing mount fails `just up` instead of leaving an empty folder."""
+    """Voidforge's dashboards and absence rules are provisioned, from the mounted files, in one
+    folder titled Voidforge (P7.5, D-080; QA's F2): a missing mount fails `just up` instead of
+    leaving an empty folder. The folder's UID is generated; nothing depends on it."""
     here = os.path.dirname(os.path.abspath(__file__))
     want = sorted(f[:-5] for f in os.listdir(os.path.join(here, "grafana", "dashboards"))
                   if f.endswith(".json"))
     for _ in range(20):  # the provider's first scan can trail Grafana's health by a few seconds
-        status, body, _ = http("http://localhost:3000/api/search?type=dash-db&folderUIDs=voidforge")
-        have = sorted(d["uid"] for d in json.loads(body)) if status == 200 else []
+        status, body, _ = http("http://localhost:3000/api/folders")
+        folders = [f["uid"] for f in json.loads(body) if f.get("title") == "Voidforge"] \
+            if status == 200 else []
+        have = []
+        if len(folders) == 1:
+            status, body, _ = http("http://localhost:3000/api/search?type=dash-db&folderUIDs="
+                                   + urllib.parse.quote(folders[0]))
+            have = sorted(d["uid"] for d in json.loads(body)) if status == 200 else []
         if have == want:
             break
         time.sleep(1)
+    if len(folders) != 1:
+        fail("otel-lgtm: %d folders titled Voidforge (status %s), not one: the rules and the "
+             "dashboard provider must both name it by title only" % (len(folders), status))
+        return
     if have == want:
-        ok("otel-lgtm: the Voidforge dashboards are provisioned (%s)" % ", ".join(want))
+        ok("otel-lgtm: the Voidforge dashboards are provisioned in one folder (%s)"
+           % ", ".join(want))
     else:
         fail("otel-lgtm: folder Voidforge has dashboards %s, the repo %s (status %s): are "
              "deploy/grafana's mounts in place?" % (have, want, status))
     status, body, _ = http("http://localhost:3000/api/v1/provisioning/alert-rules")
-    rules = sorted(r["uid"] for r in json.loads(body)) if status == 200 else []
-    if {"vf-serve-absent", "vf-pipeline-absent"} <= set(rules):
-        ok("otel-lgtm: the absence rules are provisioned (vf-serve-absent, vf-pipeline-absent); "
-           "they notify no one")
-    else:
+    rules = {r["uid"]: r.get("folderUID") for r in json.loads(body)} if status == 200 else {}
+    absence = {"vf-serve-absent", "vf-pipeline-absent"}
+    if not absence <= set(rules):
         fail("otel-lgtm: the absence rules aren't provisioned (rules: %s, status %s)"
-             % (rules, status))
+             % (sorted(rules), status))
+    elif {rules[u] for u in absence} != {folders[0]}:
+        fail("otel-lgtm: the absence rules are in folder(s) %s, not the dashboards' %s"
+             % (sorted({rules[u] for u in absence}), folders[0]))
+    else:
+        ok("otel-lgtm: the absence rules are provisioned in the same folder "
+           "(vf-serve-absent, vf-pipeline-absent); they notify no one")
 
 
 def main():

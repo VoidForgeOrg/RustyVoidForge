@@ -18,7 +18,7 @@
     {
       "type": "timeseries",
       "title": "serve present",
-      "description": "voidforge-server processes that exported their host gauges in the last 30 s. Serve samples them every 10 s, idle or busy, so a gap means no serve is exporting: stopped, paused, or the pipeline is down (see the collector panel). Two during a restart's overlap. Alert: vf-serve-absent.",
+      "description": "voidforge-server processes that exported their host gauges in the last 30 s. Serve samples them every 10 s, idle or busy, so a gap means no serve is exporting: stopped, paused, or the pipeline is down (see the collector panel). A stopped process still counts for up to 30 s, so a restart reads 2 briefly. Drawn at a 15 s step: a gap needs an outage of about 45 s. Alert: vf-serve-absent.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -62,6 +62,7 @@
           "sort": "none"
         }
       },
+      "interval": "15s",
       "id": 1,
       "gridPos": {
         "x": 0,
@@ -177,6 +178,7 @@
           "sort": "none"
         }
       },
+      "interval": "15s",
       "id": 3,
       "gridPos": {
         "x": 0,
@@ -188,7 +190,7 @@
     {
       "type": "timeseries",
       "title": "collector intake",
-      "description": "Items the collector received from our apps, per second, by outcome. Refused or failed means it was overloaded or its exporters to Prometheus, Loki or Tempo failed.\n\nEmpty until: refused and failed stay empty on a healthy stack; a collector kill under load (D-077 scenario 0 variant) or nothing at all",
+      "description": "Items the collector received from our apps, per second, by outcome. Refused or failed means it was overloaded or its exporters to Prometheus, Loki or Tempo failed. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.\n\nEmpty until: refused and failed stay empty on a healthy stack; a collector kill under load (D-077 scenario 0 variant) or nothing at all",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

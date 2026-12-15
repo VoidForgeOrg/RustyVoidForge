@@ -5,17 +5,24 @@ Over deploy/grafana (the provider file, the alert rules and the dashboards) and 
 mounts in deploy/compose.yaml, it fails on:
 
 1. a file that doesn't parse (JSON or YAML);
-2. a dashboard without a `vf-` UID, a UID twice, or a provider whose folder isn't Voidforge's;
-3. a panel whose datasource isn't one of otel-lgtm's built-in UIDs (prometheus, loki, tempo),
+2. a dashboard without a `vf-` UID, or a UID twice;
+3. a dashboard provider that sets a folderUid, or a rule group whose folder title isn't the
+   provider's. Grafana's rule provisioning names its folder by title only, so both sides must
+   name the same title and neither a UID, or Grafana makes two folders (QA's F2);
+4. a panel whose datasource isn't one of otel-lgtm's built-in UIDs (prometheus, loki, tempo),
    a target with an empty query, or a PromQL query naming a metric that isn't in
    deploy/grafana/series.txt (the series confirmed on a live stack; a renamed metric would
    otherwise leave a silently empty panel);
-4. a rule group whose interval isn't a whole multiple of 10 s (Grafana's scheduler refuses it, and
-   a refused rule file stops Grafana, which stops otel-lgtm), a rule without a UID of 1 to 40 letters, digits, - or _, a UID twice, a rule without
-   `for`, `noDataState` and `execErrState`, an absence rule (`voidforge: absence`) whose queries
-   don't all end in `or vector(0)`, an execErrState other than Error, or any contact point,
-   policy or rule-level receiver: nothing here notifies anyone (the deployment plan routes);
-5. a compose mount whose source doesn't exist, or a provisioning file that isn't mounted.
+5. a Prometheus panel whose `last_over_time` window is shorter than twice its step (the panel's
+   `interval`, else the datasource's 60 s `timeInterval`). Grafana renders at that step, and an
+   outage shorter than the step plus the window draws as no gap (QA's F1);
+6. a rule group whose interval isn't a whole multiple of 10 s (Grafana's scheduler refuses it, and
+   a refused rule file stops Grafana, which stops otel-lgtm); a rule without a UID of 1 to 40
+   letters, digits, - or _, a UID twice, or a rule without `for`, `noDataState` and
+   `execErrState`; an execErrState other than Error; an absence rule (`voidforge: absence`)
+   whose queries don't all end in `or vector(0)`; or any contact point, policy or rule-level
+   receiver: nothing here notifies anyone (the deployment plan routes);
+7. a compose mount whose source doesn't exist, or a provisioning file that isn't mounted.
 
 With --promtool it also parses every PromQL query with promtool, from the Prometheus image
 otel-lgtm 0.36.0 bundles the version of (3.15.0), pinned, run with no network. LogQL and TraceQL
@@ -35,7 +42,10 @@ import tempfile
 import yaml
 
 DATASOURCES = {"prometheus", "loki", "tempo", "__expr__"}
-FOLDER = "voidforge"
+FOLDER = "Voidforge"
+# otel-lgtm 0.36.0's Prometheus datasource sets `timeInterval: 60s`: the step Grafana renders a
+# panel at, unless the panel sets a shorter `interval` (QA's F1).
+DATASOURCE_MIN_STEP = 60
 PROMTOOL = ("prom/prometheus:v3.15.0@sha256:"
             "efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e")
 RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -60,6 +70,12 @@ def metrics_in(expr):
             continue
         names.add(word)
     return names
+
+
+def seconds(text):
+    """`15s`, `1m` → seconds; None or unparsable → 0."""
+    m = re.fullmatch(r"(\d+)(s|m)", str(text or ""))
+    return int(m.group(1)) * (60 if m.group(2) == "m" else 1) if m else 0
 
 
 def targets(panel):
@@ -102,8 +118,11 @@ def check(root, queries=None):
     provider = load(os.path.join(g, "provisioning", "dashboards", "voidforge.yaml"), "yaml")
     if provider:
         for p in provider.get("providers", []):
-            if p.get("folderUid") != FOLDER:
-                errors.append("dashboard provider %s: folderUid isn't %s" % (p.get("name"), FOLDER))
+            if p.get("folder") != FOLDER:
+                errors.append("dashboard provider %s: folder isn't %s" % (p.get("name"), FOLDER))
+            if p.get("folderUid"):
+                errors.append("dashboard provider %s: sets folderUid; the rules can only name the "
+                              "folder by title, so Grafana would make two (QA's F2)" % p.get("name"))
 
     seen = {}
     ddir = os.path.join(g, "dashboards")
@@ -132,6 +151,7 @@ def check(root, queries=None):
             ds = (p.get("datasource") or {}).get("uid")
             if ds not in DATASOURCES:
                 errors.append("%s: datasource %r isn't a built-in one" % (here, ds))
+            step = seconds(p.get("interval")) or DATASOURCE_MIN_STEP
             ts = list(targets(p))
             if not ts:
                 errors.append("%s: no query" % here)
@@ -145,6 +165,12 @@ def check(root, queries=None):
                     errors.append("%s: target %s has an empty query" % (here, t.get("refId")))
                 elif tds == "prometheus":
                     promql("%s target %s" % (here, t.get("refId")), q)
+                    for w in re.findall(r"last_over_time\([^\[]*\[(\d+[sm])\]", q):
+                        if seconds(w) < 2 * step:
+                            errors.append("%s target %s: a %s window at a %d s step draws no gap "
+                                          "for a short outage: set the panel's interval to at "
+                                          "most %d s (QA's F1)" % (here, t.get("refId"), w, step,
+                                                                    seconds(w) // 2))
 
     rules = load(os.path.join(g, "provisioning", "alerting", "voidforge.yaml"), "yaml")
     if rules:
@@ -154,13 +180,12 @@ def check(root, queries=None):
                               "(D-080)" % key)
         uids = set()
         for group in rules.get("groups", []):
-            m = re.fullmatch(r"(\d+)(s|m)", str(group.get("interval", "")))
-            secs = int(m.group(1)) * (60 if m.group(2) == "m" else 1) if m else 0
+            secs = seconds(group.get("interval"))
             if secs <= 0 or secs % 10:
                 errors.append("alerting group %s: interval %r isn't a multiple of 10 s: Grafana "
                               "refuses the file and otel-lgtm stops" % (group.get("name"),
                                                                        group.get("interval")))
-            if group.get("folder") != "Voidforge":
+            if group.get("folder") != FOLDER:
                 errors.append("alerting group %s: folder isn't Voidforge" % group.get("name"))
             for r in group.get("rules", []):
                 uid = r.get("uid", "")
@@ -305,6 +330,15 @@ def self_test():
              expr="count(last_over_time(voidforge_host_inbox_depth[45s]))"))),
         ("a 15 s group interval", "isn't a multiple of 10 s",
          lambda d: edit_yaml(rules(d), lambda r: r["groups"][0].update(interval="15s"))),
+        ("a provider folderUid", "sets folderUid",
+         lambda d: edit_yaml(os.path.join(d, "deploy", "grafana", "provisioning", "dashboards",
+                                          "voidforge.yaml"),
+                             lambda c: c["providers"][0].update(folderUid="voidforge"))),
+        ("a rules folder the provider doesn't name", "folder isn't Voidforge",
+         lambda d: edit_yaml(rules(d), lambda r: r["groups"][0].update(folder="Voidforge alerts"))),
+        ("a presence panel without its 15 s interval", "draws no gap",
+         lambda d: edit_json(board(d, "vf-pipeline.json"),
+                             lambda b: b["panels"][0].pop("interval"))),
         ("a long rule UID", "1 to 40",
          lambda d: edit_yaml(rules(d), lambda r: rule0(r).update(uid="x" * 41))),
         ("a missing mount source", "doesn't exist",

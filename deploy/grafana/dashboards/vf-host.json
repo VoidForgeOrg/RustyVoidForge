@@ -62,6 +62,7 @@
           "sort": "none"
         }
       },
+      "interval": "15s",
       "id": 1,
       "gridPos": {
         "x": 0,
@@ -117,6 +118,7 @@
           "sort": "none"
         }
       },
+      "interval": "15s",
       "id": 2,
       "gridPos": {
         "x": 12,
@@ -172,6 +174,7 @@
           "sort": "none"
         }
       },
+      "interval": "15s",
       "id": 3,
       "gridPos": {
         "x": 0,
@@ -183,7 +186,7 @@
     {
       "type": "timeseries",
       "title": "steps",
-      "description": "Host steps per second by kind (a command, or an advance of the clock).",
+      "description": "Host steps per second by kind (a command, or an advance of the clock). A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -238,7 +241,7 @@
     {
       "type": "timeseries",
       "title": "step duration p50 and p99",
-      "description": "The time one host step takes, by kind. Quantiles are estimates, interpolated within coarse buckets (D-077).",
+      "description": "The time one host step takes, by kind. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal. Quantiles are estimates, interpolated within coarse buckets (D-077).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -304,7 +307,7 @@
     {
       "type": "timeseries",
       "title": "appends and their duration",
-      "description": "Event-log appends per second, and the p99 of their duration (the right axis). Quantiles are estimates, interpolated within coarse buckets (D-077).",
+      "description": "Event-log appends per second, and the p99 of their duration (the right axis). Quantiles are estimates, interpolated within coarse buckets (D-077). A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -447,63 +450,8 @@
     },
     {
       "type": "timeseries",
-      "title": "fenced writes",
-      "description": "Writes refused because another serve holds the write lock (outcome=fenced, P7.3).\n\nEmpty until: P7.3's held-lock probe",
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum(count_over_time({service_name=\"voidforge-server\"} | outcome=\"fenced\" [$__auto]))",
-          "legendFormat": "fenced",
-          "queryType": "range"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "spanNulls": false,
-            "insertNulls": false,
-            "showPoints": "auto",
-            "lineWidth": 1,
-            "fillOpacity": 60,
-            "drawStyle": "bars"
-          },
-          "noValue": "no data",
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "id": 8,
-      "gridPos": {
-        "x": 12,
-        "y": 24,
-        "w": 12,
-        "h": 8
-      }
-    },
-    {
-      "type": "timeseries",
       "title": "leaderboard failures",
-      "description": "Failed leaderboard builds per second (voidforge.leaderboard.failures).\n\nEmpty until: a failed leaderboard build: a Postgres outage long enough to fail one build",
+      "description": "Failed leaderboard builds per second (voidforge.leaderboard.failures), a board behind included. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots (slice 66's build check); a Postgres pause can't stage it (it ends serve)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -547,10 +495,10 @@
           "sort": "none"
         }
       },
-      "id": 9,
+      "id": 8,
       "gridPos": {
-        "x": 0,
-        "y": 32,
+        "x": 12,
+        "y": 24,
         "w": 12,
         "h": 8
       }
@@ -558,7 +506,7 @@
     {
       "type": "logs",
       "title": "the leaderboard's lines",
-      "description": "Behind, failing and recovered (D-079). The error is checked text.\n\nEmpty until: a slow or failed leaderboard build",
+      "description": "Behind, failing and recovered (D-079). The error is checked text.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -582,16 +530,16 @@
         "enableLogDetails": true,
         "dedupStrategy": "none"
       },
-      "id": 10,
+      "id": 9,
       "gridPos": {
-        "x": 12,
+        "x": 0,
         "y": 32,
         "w": 12,
         "h": 8
       }
     },
     {
-      "id": 11,
+      "id": 10,
       "type": "row",
       "title": "World progress (P7.6b)",
       "collapsed": true,

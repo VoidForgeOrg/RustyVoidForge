@@ -18,7 +18,7 @@
     {
       "type": "timeseries",
       "title": "requests",
-      "description": "API requests per second, all routes and statuses.",
+      "description": "API requests per second, all routes and statuses. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -73,7 +73,7 @@
     {
       "type": "timeseries",
       "title": "request duration p50 and p99",
-      "description": "The time one API request takes, all routes (span-metric buckets from 2 ms). Quantiles are estimates, interpolated within coarse buckets (D-077).",
+      "description": "The time one API request takes, all routes (span-metric buckets from 2 ms). A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal. Quantiles are estimates, interpolated within coarse buckets (D-077).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
