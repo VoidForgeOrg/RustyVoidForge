@@ -49,6 +49,8 @@ lint:
     python3 .github/scripts/test-check-images.py
     python3 .github/scripts/check-nightly.py
     python3 .github/scripts/check-nightly.py --self-test
+    python3 .github/scripts/check-log-lines.py
+    python3 .github/scripts/check-log-lines.py --self-test
     .github/scripts/test-nightly-issue.sh
     python3 .github/scripts/test-nightly-latency.py
     .github/scripts/test-scratch-db.sh
