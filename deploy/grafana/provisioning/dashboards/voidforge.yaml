@@ -1,0 +1,19 @@
+# Voidforge's dashboards (P7.5, D-080), mounted beside otel-lgtm's own provider file, which it
+# doesn't replace. The JSON under deploy/grafana/dashboards is read every 10 s, so an edit shows
+# without a restart; UI edits can't be saved over it (the files are the source). The folder is
+# named by title only, as the alert rules' group must name it (Grafana's rule provisioning has
+# no folder UID): whichever is provisioned first creates "Voidforge" and the other finds it by
+# title, so there is one folder. A folderUid here would make a second one whenever the rules
+# come first (QA's F2). Nothing depends on the folder's generated UID.
+apiVersion: 1
+providers:
+  - name: voidforge
+    orgId: 1
+    folder: Voidforge
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/voidforge/dashboards
+      foldersFromFilesStructure: false

@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Voidforge's Grafana files, checked without a Grafana (P7.5, D-080).
+
+Over deploy/grafana (the provider file, the alert rules and the dashboards) and the otel-lgtm
+mounts in deploy/compose.yaml, it fails on:
+
+1. a file that doesn't parse (JSON or YAML);
+2. a dashboard without a `vf-` UID, or a UID twice;
+3. a dashboard provider that sets a folderUid, or a rule group whose folder title isn't the
+   provider's. Grafana's rule provisioning names its folder by title only, so both sides must
+   name the same title and neither a UID, or Grafana makes two folders (QA's F2);
+4. a panel whose datasource isn't one of otel-lgtm's built-in UIDs (prometheus, loki, tempo),
+   a target with an empty query, or a PromQL query naming a metric that isn't in
+   deploy/grafana/series.txt (the series confirmed on a live stack; a renamed metric would
+   otherwise leave a silently empty panel);
+5. a Prometheus panel whose `last_over_time` window is shorter than twice its step (the panel's
+   `interval`, else the datasource's 60 s `timeInterval`). Grafana renders at that step, and an
+   outage shorter than the step plus the window draws as no gap (QA's F1);
+6. a rule group whose interval isn't a whole multiple of 10 s (Grafana's scheduler refuses it, and
+   a refused rule file stops Grafana, which stops otel-lgtm); a rule without a UID of 1 to 40
+   letters, digits, - or _, a UID twice, or a rule without `for`, `noDataState` and
+   `execErrState`; an execErrState other than Error; an absence rule (`voidforge: absence`)
+   whose queries don't all end in `or vector(0)`; or any contact point, policy or rule-level
+   receiver: nothing here notifies anyone (the deployment plan routes);
+7. a compose mount whose source doesn't exist, or a provisioning file that isn't mounted.
+
+With --promtool it also parses every PromQL query with promtool, from the Prometheus image
+otel-lgtm 0.36.0 bundles the version of (3.15.0), pinned, run with no network. LogQL and TraceQL
+have no offline parser here: deploy/verify_dashboards.py runs every query live (QA).
+
+Usage: check-grafana.py [--root DIR] [--self-test] [--promtool]
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+DATASOURCES = {"prometheus", "loki", "tempo", "__expr__"}
+FOLDER = "Voidforge"
+# otel-lgtm 0.36.0's Prometheus datasource sets `timeInterval: 60s`: the step Grafana renders a
+# panel at, unless the panel sets a shorter `interval` (QA's F1).
+DATASOURCE_MIN_STEP = 60
+PROMTOOL = ("prom/prometheus:v3.15.0@sha256:"
+            "efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e")
+RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+# PromQL functions, aggregations and keywords: an identifier followed by `(` is one of these,
+# and these words alone are operators.
+KEYWORDS = {"or", "and", "unless", "by", "without", "on", "ignoring", "group_left",
+            "group_right", "offset", "bool", "inf", "nan"}
+
+
+def metrics_in(expr):
+    """The metric names a PromQL expression reads."""
+    e = re.sub(r'"(?:[^"\\]|\\.)*"', '""', expr)          # string literals
+    e = re.sub(r"\{[^}]*\}", "{}", e)                      # label matchers
+    e = re.sub(r"\[[^\]]*\]", "[]", e)                     # ranges
+    e = re.sub(r"\b(by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)", "", e)
+    names = set()
+    for m in re.finditer(r"[A-Za-z_:][A-Za-z0-9_:]*", e):
+        word, rest = m.group(0), e[m.end():].lstrip()
+        if rest.startswith("(") or word.lower() in KEYWORDS:
+            continue
+        if re.match(r"^[0-9]", word):
+            continue
+        names.add(word)
+    return names
+
+
+def seconds(text):
+    """`15s`, `1m` → seconds; None or unparsable → 0."""
+    m = re.fullmatch(r"(\d+)(s|m)", str(text or ""))
+    return int(m.group(1)) * (60 if m.group(2) == "m" else 1) if m else 0
+
+
+def targets(panel):
+    for t in panel.get("targets", []):
+        yield t
+    for p in panel.get("panels", []):                      # a collapsed row's panels
+        yield from targets(p)
+
+
+def panels(board):
+    for p in board.get("panels", []):
+        yield p
+        yield from p.get("panels", [])
+
+
+def check(root, queries=None):
+    """The errors; with `queries` (a list), also every PromQL query, as (where, expr)."""
+    errors = []
+    g = os.path.join(root, "deploy", "grafana")
+    try:
+        with open(os.path.join(g, "series.txt")) as f:
+            series = {line.split("#")[0].strip() for line in f} - {""}
+    except OSError as e:
+        return ["series.txt: %s" % e]
+
+    def load(path, kind):
+        try:
+            with open(path) as f:
+                return json.load(f) if kind == "json" else yaml.safe_load(f)
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            errors.append("%s: doesn't parse: %s" % (os.path.relpath(path, root), e))
+            return None
+
+    def promql(where, expr):
+        if queries is not None:
+            queries.append((where, expr))
+        for name in sorted(metrics_in(expr) - series):
+            errors.append("%s: metric %s isn't in deploy/grafana/series.txt" % (where, name))
+
+    provider = load(os.path.join(g, "provisioning", "dashboards", "voidforge.yaml"), "yaml")
+    if provider:
+        for p in provider.get("providers", []):
+            if p.get("folder") != FOLDER:
+                errors.append("dashboard provider %s: folder isn't %s" % (p.get("name"), FOLDER))
+            if p.get("folderUid"):
+                errors.append("dashboard provider %s: sets folderUid; the rules can only name the "
+                              "folder by title, so Grafana would make two (QA's F2)" % p.get("name"))
+
+    seen = {}
+    ddir = os.path.join(g, "dashboards")
+    for name in sorted(os.listdir(ddir)):
+        if not name.endswith(".json"):
+            errors.append("dashboards/%s: not a .json file" % name)
+            continue
+        board = load(os.path.join(ddir, name), "json")
+        if board is None:
+            continue
+        uid = board.get("uid", "")
+        where = "dashboards/%s" % name
+        if not uid.startswith("vf-"):
+            errors.append("%s: uid %r doesn't start with vf-" % (where, uid))
+        if uid in seen:
+            errors.append("%s: uid %s is also %s's" % (where, uid, seen[uid]))
+        seen[uid] = name
+        ids = set()
+        for p in panels(board):
+            here = "%s panel %r" % (where, p.get("title"))
+            if p.get("id") in ids:
+                errors.append("%s: panel id %s twice" % (here, p.get("id")))
+            ids.add(p.get("id"))
+            if p.get("type") == "row":
+                continue
+            ds = (p.get("datasource") or {}).get("uid")
+            if ds not in DATASOURCES:
+                errors.append("%s: datasource %r isn't a built-in one" % (here, ds))
+            step = seconds(p.get("interval")) or DATASOURCE_MIN_STEP
+            ts = list(targets(p))
+            if not ts:
+                errors.append("%s: no query" % here)
+            for t in ts:
+                tds = (t.get("datasource") or p.get("datasource") or {}).get("uid")
+                if tds not in DATASOURCES:
+                    errors.append("%s: target %s datasource %r isn't a built-in one"
+                                  % (here, t.get("refId"), tds))
+                q = (t.get("expr") or t.get("query") or "").strip()
+                if not q:
+                    errors.append("%s: target %s has an empty query" % (here, t.get("refId")))
+                elif tds == "prometheus":
+                    promql("%s target %s" % (here, t.get("refId")), q)
+                    for w in re.findall(r"last_over_time\([^\[]*\[(\d+[sm])\]", q):
+                        if seconds(w) < 2 * step:
+                            errors.append("%s target %s: a %s window at a %d s step draws no gap "
+                                          "for a short outage: set the panel's interval to at "
+                                          "most %d s (QA's F1)" % (here, t.get("refId"), w, step,
+                                                                    seconds(w) // 2))
+
+    rules = load(os.path.join(g, "provisioning", "alerting", "voidforge.yaml"), "yaml")
+    if rules:
+        for key in ("contactPoints", "policies", "templates", "muteTimes"):
+            if rules.get(key):
+                errors.append("alerting: %s is provisioned: nothing here notifies anyone "
+                              "(D-080)" % key)
+        uids = set()
+        for group in rules.get("groups", []):
+            secs = seconds(group.get("interval"))
+            if secs <= 0 or secs % 10:
+                errors.append("alerting group %s: interval %r isn't a multiple of 10 s: Grafana "
+                              "refuses the file and otel-lgtm stops" % (group.get("name"),
+                                                                       group.get("interval")))
+            if group.get("folder") != FOLDER:
+                errors.append("alerting group %s: folder isn't Voidforge" % group.get("name"))
+            for r in group.get("rules", []):
+                uid = r.get("uid", "")
+                here = "rule %s" % (uid or r.get("title"))
+                if not RULE_UID.match(uid):
+                    errors.append("%s: uid isn't 1 to 40 letters, digits, - or _" % here)
+                if uid in uids:
+                    errors.append("%s: uid twice" % here)
+                uids.add(uid)
+                for key in ("for", "noDataState", "execErrState"):
+                    if key not in r:
+                        errors.append("%s: no %s" % (here, key))
+                if r.get("execErrState", "Error") != "Error":
+                    errors.append("%s: execErrState isn't Error: a failing query must not read "
+                                  "as absence (R2-4)" % here)
+                if "notification_settings" in r:
+                    errors.append("%s: notification_settings routes it: nothing here notifies "
+                                  "anyone (D-080)" % here)
+                if r.get("dashboardUid") and r["dashboardUid"] not in seen:
+                    errors.append("%s: dashboardUid %s isn't a dashboard here"
+                                  % (here, r["dashboardUid"]))
+                absence = (r.get("labels") or {}).get("voidforge") == "absence"
+                for d in r.get("data", []):
+                    if d.get("datasourceUid") not in DATASOURCES:
+                        errors.append("%s %s: datasource %r isn't a built-in one"
+                                      % (here, d.get("refId"), d.get("datasourceUid")))
+                    if d.get("datasourceUid") != "prometheus":
+                        continue
+                    expr = (d.get("model") or {}).get("expr", "").strip()
+                    promql("%s %s" % (here, d.get("refId")), expr)
+                    if absence and not re.search(r"\bor\s+vector\(0\)$", expr):
+                        errors.append("%s %s: an absence query must end in `or vector(0)`, so "
+                                      "absence fires through the condition" % (here, d.get("refId")))
+
+    compose = load(os.path.join(root, "deploy", "compose.yaml"), "yaml")
+    if compose:
+        mounts = (compose.get("services", {}).get("otel-lgtm", {}) or {}).get("volumes", [])
+        sources = set()
+        for m in mounts:
+            src = m.split(":")[0]
+            path = os.path.normpath(os.path.join(root, "deploy", src))
+            sources.add(path)
+            if not os.path.exists(path):
+                errors.append("compose: otel-lgtm mounts %s, which doesn't exist" % src)
+        for f in ("provisioning/dashboards/voidforge.yaml", "provisioning/alerting/voidforge.yaml",
+                  "dashboards"):
+            if os.path.normpath(os.path.join(g, f)) not in sources:
+                errors.append("compose: otel-lgtm doesn't mount deploy/grafana/%s" % f)
+    return errors
+
+
+def promtool(root):
+    """Parse every PromQL query with promtool, as recording rules: the errors."""
+    queries = []
+    errors = check(root, queries)
+    rules = {"groups": [{"name": "parse", "rules": [
+        {"record": "q%d" % i, "expr": expr} for i, (_, expr) in enumerate(queries)]}]}
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "rules.yaml"), "w") as f:
+            yaml.safe_dump(rules, f)
+        os.chmod(d, 0o755)
+        out = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint",
+                              "promtool", "-v", "%s:/r:ro" % d, PROMTOOL, "check", "rules",
+                              "/r/rules.yaml"], capture_output=True, text=True)
+    if out.returncode != 0:
+        text = out.stdout + out.stderr
+        bad = {int(n) for n in re.findall(r"\bq(\d+)\b", text)} or set(range(len(queries)))
+        named = [queries[n][0] for n in sorted(bad) if n < len(queries)]
+        errors.append("promtool: %s (%s)" % (text.strip().splitlines()[-1] if text.strip()
+                                             else "exit %d" % out.returncode, "; ".join(named)))
+    return errors, len(queries)
+
+
+def self_test():
+    """Plant one break of each kind in a copy and require its error."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.normpath(os.path.join(here, "..", ".."))
+    assert metrics_in('histogram_quantile(0.99, sum by (le, kind) (rate(a_b_bucket{x="y"}[5m])))'
+                      ) == {"a_b_bucket"}
+    assert metrics_in('count(last_over_time(m{job="j"}[45s])) or vector(0)') == {"m"}
+    assert metrics_in("sum(rate(a[5m])) + sum(rate(b[5m]))") == {"a", "b"}
+
+    def board(d, name):
+        return os.path.join(d, "deploy", "grafana", "dashboards", name)
+
+    def edit_json(path, fn):
+        with open(path) as f:
+            data = json.load(f)
+        fn(data)
+        with open(path, "w") as f:
+            json.dump(data, f)
+
+    def edit_yaml(path, fn):
+        with open(path) as f:
+            data = yaml.safe_load(f)
+        fn(data)
+        with open(path, "w") as f:
+            yaml.safe_dump(data, f)
+
+    def rules(d):
+        return os.path.join(d, "deploy", "grafana", "provisioning", "alerting", "voidforge.yaml")
+
+    def rule0(data):
+        return data["groups"][0]["rules"][0]
+
+    def first_prom(data):
+        for p in panels(data):
+            for t in p.get("targets", []):
+                if (t.get("datasource") or {}).get("uid") == "prometheus":
+                    return t
+        raise AssertionError("no Prometheus target")
+
+    cases = [
+        ("a dashboard that doesn't parse", "doesn't parse",
+         lambda d: open(board(d, "vf-host.json"), "a").write("}")),
+        ("a UID without vf-", "doesn't start with vf-",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: b.update(uid="host"))),
+        ("a UID twice", "is also",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: b.update(uid="vf-api"))),
+        ("an unknown datasource", "isn't a built-in one",
+         lambda d: edit_json(board(d, "vf-host.json"),
+                             lambda b: b["panels"][0].update(datasource={"uid": "mimir"}))),
+        ("an empty query", "empty query",
+         lambda d: edit_json(board(d, "vf-host.json"),
+                             lambda b: first_prom(b).update(expr=" "))),
+        ("a renamed metric", "isn't in deploy/grafana/series.txt",
+         lambda d: edit_json(board(d, "vf-host.json"),
+                             lambda b: first_prom(b).update(
+                                 expr="max(voidforge_host_inbox_size)"))),
+        ("a contact point", "contactPoints is provisioned",
+         lambda d: edit_yaml(rules(d), lambda r: r.update(
+             contactPoints=[{"orgId": 1, "name": "x", "receivers": []}]))),
+        ("a rule routed to a receiver", "notification_settings",
+         lambda d: edit_yaml(rules(d), lambda r: rule0(r).update(
+             notification_settings={"receiver": "x"}))),
+        ("a rule without for", "no for",
+         lambda d: edit_yaml(rules(d), lambda r: rule0(r).pop("for"))),
+        ("an error read as absence", "execErrState isn't Error",
+         lambda d: edit_yaml(rules(d), lambda r: rule0(r).update(execErrState="Alerting"))),
+        ("an absence query without or vector(0)", "must end in `or vector(0)`",
+         lambda d: edit_yaml(rules(d), lambda r: rule0(r)["data"][0]["model"].update(
+             expr="count(last_over_time(voidforge_host_inbox_depth[45s]))"))),
+        ("a 15 s group interval", "isn't a multiple of 10 s",
+         lambda d: edit_yaml(rules(d), lambda r: r["groups"][0].update(interval="15s"))),
+        ("a provider folderUid", "sets folderUid",
+         lambda d: edit_yaml(os.path.join(d, "deploy", "grafana", "provisioning", "dashboards",
+                                          "voidforge.yaml"),
+                             lambda c: c["providers"][0].update(folderUid="voidforge"))),
+        ("a rules folder the provider doesn't name", "folder isn't Voidforge",
+         lambda d: edit_yaml(rules(d), lambda r: r["groups"][0].update(folder="Voidforge alerts"))),
+        ("a presence panel without its 15 s interval", "draws no gap",
+         lambda d: edit_json(board(d, "vf-pipeline.json"),
+                             lambda b: b["panels"][0].pop("interval"))),
+        ("a long rule UID", "1 to 40",
+         lambda d: edit_yaml(rules(d), lambda r: rule0(r).update(uid="x" * 41))),
+        ("a missing mount source", "doesn't exist",
+         lambda d: os.remove(os.path.join(d, "deploy", "grafana", "provisioning", "dashboards",
+                                          "voidforge.yaml"))),
+        ("an unmounted rules file", "doesn't mount deploy/grafana/provisioning/alerting",
+         lambda d: edit_yaml(os.path.join(d, "deploy", "compose.yaml"),
+                             lambda c: c["services"]["otel-lgtm"]["volumes"].pop(1))),
+    ]
+    failed = 0
+    clean = check(repo)
+    if clean:
+        print("FAIL self-test: the committed files don't pass: %s" % clean)
+        return 1
+    for name, expect, plant in cases:
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(os.path.join(repo, "deploy"), os.path.join(d, "deploy"))
+            plant(d)
+            errors = check(d)
+            if any(expect in e for e in errors):
+                print("ok   planted %s: %s" % (name, next(e for e in errors if expect in e)))
+            else:
+                failed += 1
+                print("FAIL planted %s: expected %r, got %s" % (name, expect, errors))
+    if "--promtool" in sys.argv:
+        errors, n = promtool(repo)
+        if errors:
+            failed += 1
+            print("FAIL promtool on the committed files: %s" % errors)
+        else:
+            print("ok   promtool parses the committed files' %d PromQL queries" % n)
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(os.path.join(repo, "deploy"), os.path.join(d, "deploy"))
+            edit_json(board(d, "vf-host.json"), lambda b: first_prom(b).update(
+                expr="max(voidforge_host_inbox_depth{job=\"voidforge-server\"}[30s)"))
+            errors, _ = promtool(d)
+            if any(e.startswith("promtool:") for e in errors):
+                print("ok   planted a PromQL syntax error: %s" % errors[-1][:200])
+            else:
+                failed += 1
+                print("FAIL planted a PromQL syntax error: promtool passed it: %s" % errors)
+    return 1 if failed else 0
+
+
+def main():
+    args = sys.argv[1:]
+    if "--self-test" in args:
+        sys.exit(self_test())
+    root = args[args.index("--root") + 1] if "--root" in args else os.getcwd()
+    if "--promtool" in args:
+        errors, n = promtool(root)
+    else:
+        errors, n = check(root), None
+    for e in errors:
+        print("FAIL %s" % e)
+    if errors:
+        sys.exit(1)
+    print("ok   deploy/grafana: dashboards, alert rules and their mounts (P7.5, D-080)")
+    if n is not None:
+        print("ok   promtool parses all %d PromQL queries (Prometheus 3.15.0, no network)" % n)
+
+
+main()

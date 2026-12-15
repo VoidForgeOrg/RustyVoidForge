@@ -77,6 +77,13 @@ services:
       - "127.0.0.1:3000:3000"   # Grafana
       - "127.0.0.1:4317:4317"   # OTLP gRPC
       - "127.0.0.1:4318:4318"   # OTLP HTTP
+    # Voidforge's dashboards and absence rules (P7.5, D-080), beside the image's own provisioning
+    # files, which they don't replace. Dashboards reload within 10 s; rules when Grafana starts
+    # (`docker compose restart otel-lgtm` keeps the data).
+    volumes:
+      - ./grafana/provisioning/dashboards/voidforge.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/voidforge.yaml:ro
+      - ./grafana/provisioning/alerting/voidforge.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/voidforge.yaml:ro
+      - ./grafana/dashboards:/var/lib/voidforge/dashboards:ro
     healthcheck:
       # Stricter than the image's own check, which skips components that are not listening:
       # every component must answer, including the collector's health endpoint.
