@@ -1,0 +1,51 @@
+# vf-world-behind's A (P7.6b, D-082), tested offline with promtool against the committed query.
+# check-grafana.py --promtool records it as `behind_a`. The gauge is the host's peak of the last
+# 20 to 30 s; A is its newest value within 30 s, so a gone serve is empty (NoData), never 0.
+rule_files: [rules.yaml]
+evaluation_interval: 10s
+tests:
+  - name: an excursion over the threshold is read; a healthy world reads 0
+    interval: 10s
+    input_series:
+      # 0, then a 3 s peak held for three exports (the host's hold), then 0 again.
+      - series: 'voidforge_host_world_behind_milliseconds{job="voidforge-server", instance="p1"}'
+        values: '0x5 3000 3000 3000 0x5'
+    promql_expr_test:
+      - expr: behind_a
+        eval_time: 30s
+        exp_samples: [{labels: 'behind_a', value: 0}]
+      - expr: behind_a
+        eval_time: 1m
+        exp_samples: [{labels: 'behind_a', value: 3000}]
+      - expr: behind_a
+        eval_time: 1m20s
+        exp_samples: [{labels: 'behind_a', value: 3000}]
+      - expr: behind_a
+        eval_time: 1m40s
+        exp_samples: [{labels: 'behind_a', value: 0}]
+
+  - name: two hosts read as the worse one
+    interval: 10s
+    input_series:
+      - series: 'voidforge_host_world_behind_milliseconds{job="voidforge-server", instance="a"}'
+        values: '500x6'
+      - series: 'voidforge_host_world_behind_milliseconds{job="voidforge-server", instance="b"}'
+        values: '2500x6'
+    promql_expr_test:
+      - expr: behind_a
+        eval_time: 30s
+        exp_samples: [{labels: 'behind_a', value: 2500}]
+
+  - name: a gone serve is empty within 30 s, never a healthy 0 or its last value
+    interval: 10s
+    input_series:
+      # Its last export at 50 s, 4 s behind; nothing after.
+      - series: 'voidforge_host_world_behind_milliseconds{job="voidforge-server", instance="p2"}'
+        values: '0x4 4000'
+    promql_expr_test:
+      - expr: behind_a
+        eval_time: 1m10s
+        exp_samples: [{labels: 'behind_a', value: 4000}]
+      - expr: behind_a
+        eval_time: 1m30s
+        exp_samples: []

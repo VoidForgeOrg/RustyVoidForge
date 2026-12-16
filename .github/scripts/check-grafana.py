@@ -22,8 +22,9 @@ mounts in deploy/compose.yaml, it fails on:
    `execErrState`; an execErrState other than Error; an absence rule (`voidforge: absence`)
    whose queries don't all end in `or vector(0)`; or any contact point, policy or rule-level
    receiver: nothing here notifies anyone (the deployment plan routes). An errors rule
-   (`voidforge: errors`, P7.6a, D-081) is the opposite: no `or vector(0)` anywhere, and
-   `noDataState: NoData`, so no traffic is neither healthy nor firing;
+   (`voidforge: errors`, P7.6a, D-081) or a progress rule (`voidforge: progress`, P7.6b, D-082)
+   is the opposite: no `or vector(0)` anywhere, and `noDataState: NoData`, so no traffic or no
+   telemetry is neither healthy nor firing;
 7. a compose mount whose source doesn't exist, or a provisioning file that isn't mounted;
 8. rate(), irate() or increase() over one of P7.6a's counters or the request duration count
    (P-0, D-081): a series is born with its first burst already in it, which those read as 0.
@@ -66,8 +67,11 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # PromQL functions, aggregations and keywords: an identifier followed by `(` is one of these,
 # and these words alone are operators.
 # Counters a new process exports with its first burst already in them (P-0, D-081).
+# Counters born with their process: counted from birth, never rate(). The cgroup's CPU counters
+# are not on this list on purpose: a cgroup can outlive serve, so they are rate()d (D-082).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
-        "voidforge_register_refusals_total", "voidforge_web_logins_total")
+        "voidforge_register_refusals_total", "voidforge_web_logins_total",
+        "voidforge_host_turn_duration_seconds_count")
 START = "voidforge_process_start_time_seconds"
 BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
 GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<\s*[^()]*?\+\s*60\)"
@@ -257,11 +261,13 @@ def check(root, queries=None):
                                   % (here, r["dashboardUid"]))
                 kind = (r.get("labels") or {}).get("voidforge")
                 absence = kind == "absence"
-                if kind not in ("absence", "errors"):
-                    errors.append("%s: label voidforge isn't absence or errors" % here)
-                if kind == "errors" and r.get("noDataState") != "NoData":
-                    errors.append("%s: an errors rule's noDataState isn't NoData: no traffic "
-                                  "must not read as healthy or as firing (D-081)" % here)
+                symptom = kind in ("errors", "progress")
+                if kind not in ("absence", "errors", "progress"):
+                    errors.append("%s: label voidforge isn't absence, errors or progress" % here)
+                if symptom and r.get("noDataState") != "NoData":
+                    errors.append("%s: %s %s rule's noDataState isn't NoData: no traffic or "
+                                  "telemetry must not read as healthy or as firing (D-081)"
+                                  % (here, "an" if kind == "errors" else "a", kind))
                 for d in r.get("data", []):
                     if d.get("datasourceUid") not in DATASOURCES:
                         errors.append("%s %s: datasource %r isn't a built-in one"
@@ -270,9 +276,11 @@ def check(root, queries=None):
                         continue
                     expr = (d.get("model") or {}).get("expr", "").strip()
                     promql("%s %s" % (here, d.get("refId")), expr)
-                    if kind == "errors" and re.search(r"\bvector\(0\)", expr):
-                        errors.append("%s %s: an errors query has vector(0): no traffic would "
-                                      "read as healthy (D-081)" % (here, d.get("refId")))
+                    if symptom and re.search(r"\bvector\(0\)", expr):
+                        errors.append("%s %s: %s %s query has vector(0): no traffic would "
+                                      "read as healthy (D-081)"
+                                      % (here, d.get("refId"), "an" if kind == "errors" else "a",
+                                         kind))
                     if absence and not re.search(r"\bor\s+vector\(0\)$", expr):
                         errors.append("%s %s: an absence query must end in `or vector(0)`, so "
                                       "absence fires through the condition" % (here, d.get("refId")))
@@ -319,7 +327,8 @@ def promtool(root):
 
 
 def born_tests(root):
-    """Run deploy/grafana/tests/born.test.yaml over the committed queries: the errors."""
+    """Run deploy/grafana/tests/born.test.yaml and progress.test.yaml over the committed queries:
+    the errors."""
     g = os.path.join(root, "deploy", "grafana")
     with open(os.path.join(g, "provisioning", "alerting", "voidforge.yaml")) as f:
         rules = yaml.safe_load(f)
@@ -327,19 +336,28 @@ def born_tests(root):
     expr = {d["refId"]: d["model"]["expr"] for d in rule["data"] if "expr" in d.get("model", {})}
     with open(os.path.join(g, "dashboards", "vf-api.json")) as f:
         panel = next(p for p in panels(json.load(f)) if p.get("title") == "5xx by status and cause")
+    behind = next(r for grp in rules["groups"] for r in grp["rules"]
+                  if r["uid"] == "vf-world-behind")
+    behind_a = next(d["model"]["expr"] for d in behind["data"] if d["refId"] == "A")
+    with open(os.path.join(g, "dashboards", "vf-host.json")) as f:
+        turns = next(p for p in panels(json.load(f)) if p.get("title") == "turns")
     records = [("rule_a", expr["A"]), ("rule_b", expr["B"]),
-               ("panel_5xx", grafana_vars(panel["targets"][0]["expr"]))]
+               ("panel_5xx", grafana_vars(panel["targets"][0]["expr"])),
+               ("panel_turns", grafana_vars(turns["targets"][0]["expr"])),
+               ("behind_a", behind_a)]
+    files = ["born.test.yaml", "progress.test.yaml"]
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "rules.yaml"), "w") as f:
             yaml.safe_dump({"groups": [{"name": "born", "interval": "10s", "rules": [
                 {"record": n, "expr": e} for n, e in records]}]}, f)
-        shutil.copy(os.path.join(g, "tests", "born.test.yaml"), d)
+        for name in files:
+            shutil.copy(os.path.join(g, "tests", name), d)
         os.chmod(d, 0o755)
         out = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint",
                               "promtool", "-v", "%s:/r:ro" % d, "-w", "/r", PROMTOOL, "test",
-                              "rules", "born.test.yaml"], capture_output=True, text=True)
+                              "rules", *files], capture_output=True, text=True)
     if out.returncode != 0:
-        return ["born.test.yaml: promtool test rules failed (D-081):\n%s"
+        return ["born.test.yaml, progress.test.yaml: promtool test rules failed (D-081, D-082):\n%s"
                 % (out.stdout + out.stderr).strip()]
     return []
 
@@ -393,6 +411,13 @@ def self_test():
         return next(r for g in data["groups"] for r in g["rules"]
                     if (r.get("labels") or {}).get("voidforge") == "errors")
 
+    def progress_rule(data):
+        return next(r for g in data["groups"] for r in g["rules"]
+                    if (r.get("labels") or {}).get("voidforge") == "progress")
+
+    def host_turns(b):
+        return next(p for p in panels(b) if p.get("title") == "turns")
+
     def api_5xx(b):
         return next(p for p in panels(b) if p.get("title") == "5xx by status and cause")
 
@@ -444,6 +469,15 @@ def self_test():
              expr=errors_rule(r)["data"][0]["model"]["expr"] + " or vector(0)"))),
         ("an errors rule whose no traffic fires", "noDataState isn't NoData",
          lambda d: edit_yaml(rules(d), lambda r: errors_rule(r).update(noDataState="Alerting"))),
+        ("a progress rule with or vector(0)", "a progress query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: progress_rule(r)["data"][0]["model"].update(
+             expr=progress_rule(r)["data"][0]["model"]["expr"] + " or vector(0)"))),
+        ("a progress rule whose missing telemetry is healthy", "noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: progress_rule(r).update(noDataState="OK"))),
+        ("rate() over the turn count", "reads a new series' first burst as 0",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr="sum(rate(voidforge_host_turn_duration_seconds_count"
+                                          "[5m]))"))),
         ("rate() over a born counter in a panel", "reads a new series' first burst as 0",
          lambda d: edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
              expr='sum(rate(http_server_request_duration_seconds_count{job="voidforge-server"}'

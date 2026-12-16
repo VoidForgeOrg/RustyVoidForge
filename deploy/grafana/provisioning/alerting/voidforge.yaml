@@ -166,3 +166,56 @@ groups:
             (D-081).
         labels:
           voidforge: errors
+  # How far the world is behind what a read needs (P7.6b, D-082): now minus the first event the
+  # published world hasn't processed, 0 when none is due. A read waits 1 s for the host, then is
+  # refused as "catching up", so this is the symptom players see. The gauge is the peak of the
+  # last 20 to 30 s, so a short excursion between two exports still reaches two evaluations, and
+  # `for: 10s` (two of them) fires on it even when the load stops at its first 503 (the
+  # evaluation's s3). It reads the last 30 s only, so a gone serve is NoData within 30 s, not a
+  # 5-minute-old value; vf-serve-absent says why. No `or vector(0)`: missing telemetry is never a
+  # healthy 0. NoData is an active `DatasourceNoData` alert in Grafana's alertmanager, which the
+  # deployment plan routes or mutes on purpose (as D-081's). The threshold, 1000 ms, is where
+  # reads start to be refused (their 1 s wait); slice 68's baselines peaked at 0 ms idle and
+  # 11 ms under 8 bots, with no catching-up 503 in either.
+  - orgId: 1
+    name: voidforge-progress
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-world-behind
+        title: the world is behind; reads are catching up
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                max(last_over_time(voidforge_host_world_behind_milliseconds{job="voidforge-server"}[30s]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: math
+              expression: $A >= 1000
+        noDataState: NoData
+        execErrState: Error
+        for: 10s
+        dashboardUid: vf-host
+        panelId: 1
+        annotations:
+          summary: >-
+            the world is {{ printf "%.0f" (index $values "A").Value }} ms behind what a read
+            needs (peak of the last 20 to 30 s)
+          description: >-
+            Reads wait 1 s for the host, then are refused as "catching up" (503). It fires at
+            1000 ms or more held for 10 s, and resolves about 30 s after the world catches up
+            (the gauge holds its peak). Causes: serve starved of CPU (vf-host's 'CPU
+            throttled'), a turn held in the database ('current turn's age'), a slow database.
+            Before serve's first publish, or with serve gone, it is NoData, which Grafana's
+            alertmanager holds as an active DatasourceNoData alert for this rule: route or mute
+            it on purpose. It notifies no one until the deployment plan routes it (D-082).
+        labels:
+          voidforge: progress

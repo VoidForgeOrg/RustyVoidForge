@@ -1,7 +1,7 @@
 {
   "uid": "vf-host",
   "title": "Voidforge: engine and host",
-  "description": "The engine and its host (G2.4). Inbox and event lag are queued work, sampled every 10 s, in game time: they read 0 while players get catching-up 503s (the evaluation's s3), so they don't say the world is behind. That is P7.6b's world.behind. Quantiles are estimates, interpolated within coarse buckets (D-077).",
+  "description": "The engine and its host. Is the world keeping up: how far it is behind what a read needs (the catching-up 503s), the current turn's age, and the CPU it gets (P7.6b, D-082). Then the queued commands, the steps, the appends and the snapshots. Quantiles are estimates, interpolated within coarse buckets (D-077).",
   "tags": [
     "voidforge"
   ],
@@ -17,8 +17,8 @@
   "panels": [
     {
       "type": "timeseries",
-      "title": "queued work: inbox depth",
-      "description": "Commands waiting for the host. Queued work, not 'world behind'. Sampled every 10 s at export; game time; reads 0 while players get catching-up 503s (s3). How far the world is behind is P7.6b's world.behind.",
+      "title": "world behind (peak)",
+      "description": "How far the world is behind what a read needs, in game-time ms: now minus the first event the published world hasn't processed, 0 when nothing is due. Reads are refused as 'catching up' after a 1 s wait, so above about 1 s players get 503s. It is an upper bound for any one read (a read is refused only if that event touches what it shows). The value is the peak of the last 20 to 30 s, so a few-second excursion between two 10 s exports still shows, and it stays raised up to 30 s after the world catches up. It grows live while a turn is held (a database lock). The line is vf-world-behind's threshold. No data before serve's listener is bound (start-up, its catch-up included) or when serve is gone: vf-pipeline's 'serve present' says which.\n\nEmpty until: players getting catching-up 503s: serve under a 1% CPU quota with bots, or a held database lock (P7.6b's s3, s2)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -30,24 +30,40 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_inbox_depth{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_world_behind_milliseconds{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ms",
           "custom": {
             "spanNulls": false,
             "insertNulls": false,
             "showPoints": "auto",
             "lineWidth": 1,
-            "fillOpacity": 10
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
           },
           "noValue": "no data",
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -73,8 +89,8 @@
     },
     {
       "type": "timeseries",
-      "title": "queued work: event lag",
-      "description": "Game-time ms since the oldest due event. Queued work, not 'world behind'. Sampled every 10 s at export; game time; reads 0 while players get catching-up 503s (s3). How far the world is behind is P7.6b's world.behind.",
+      "title": "current turn's age",
+      "description": "How long the host's current turn has run, in seconds; 0 between turns. A turn held in the database (a lock, a slow append) shows here while it lasts, before its duration is observed. A whole-process stop (SIGSTOP) exports nothing: no data.\n\nEmpty until: a turn held over 10 s: a database lock on log_records (P7.6b's s2)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -86,15 +102,15 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_event_lag_milliseconds{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_turn_running_seconds{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ms",
+          "unit": "s",
           "custom": {
             "spanNulls": false,
             "insertNulls": false,
@@ -129,6 +145,307 @@
     },
     {
       "type": "timeseries",
+      "title": "turns",
+      "description": "Host turns per step: one per wake, a batch of commands or an advance of the clock. Counted from each series' birth, so a new process's first burst counts, but never a total Prometheus missed during a gap: `(X - X offset w) or ((X unless X offset w) and on(instance) (a process started within w, or seen w ago))`, never rate() (D-081).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(((voidforge_host_turn_duration_seconds_count{job=\"voidforge-server\"} - voidforge_host_turn_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((voidforge_host_turn_duration_seconds_count{job=\"voidforge-server\"} unless voidforge_host_turn_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "turns",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "id": 3,
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "turn duration p50 and p99",
+      "description": "One whole turn: the key lookup, the steps, the durable write and the publish (G2.1). Buckets reach 30 s (G6.2); a turn over 30 s counts above the last bucket. A turn's time is observed when it ends: a stuck one is 'current turn's age'. Quantiles are estimates, interpolated within coarse buckets (D-077).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(voidforge_host_turn_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
+          "legendFormat": "p99",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(voidforge_host_turn_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
+          "legendFormat": "p50",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU used and its limit",
+      "description": "serve's own CPU time per second (process.cpu.time: this process), and its cgroup's quota in CPUs (the whole cgroup's: the container, or the systemd scope). A rate over 1 minute. No limit line without a quota. No data where the files aren't there: a native Mac process, or no /proc (D-082).\n\nEmpty until: serve with a CPU quota: in a container with --cpus, or a systemd scope with CPUQuota (P7.6b's s3)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(sum by (instance) (rate(process_cpu_time_seconds_total{job=\"voidforge-server\"}[1m])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "used {{serve}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_process_cpu_limit{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "limit {{serve}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU throttled",
+      "description": "The share of the cgroup's quota periods in which it was throttled (held off the CPU by its quota), over 1 minute: the whole cgroup's, not a CPU percentage. A cgroup can outlive serve, so this is a rate, not counted from birth (D-082). No data without a cpu controller (a developer's terminal) or off Linux.\n\nEmpty until: serve with a CPU quota that bites: a 1% CPUQuota under bots (P7.6b's s3)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(sum by (instance) (rate(voidforge_process_cpu_throttled_periods_total{job=\"voidforge-server\"}[1m])) / sum by (instance) (rate(voidforge_process_cpu_periods_total{job=\"voidforge-server\"}[1m])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "queued work: inbox depth",
+      "description": "Commands submitted and not yet taken by the host, sampled every 10 s: queued work, not 'world behind' (a world can be behind with an empty inbox).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_inbox_depth{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 7,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
       "title": "snapshot age",
       "description": "Game-time seconds since the newest snapshot. Serve writes one every 1,000 log records and at a clean stop, so under light play it climbs for a long time; it drops at each snapshot.",
       "datasource": {
@@ -142,8 +459,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_snapshot_age_seconds{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_snapshot_age_seconds{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
@@ -175,10 +492,10 @@
         }
       },
       "interval": "15s",
-      "id": 3,
+      "id": 8,
       "gridPos": {
-        "x": 0,
-        "y": 8,
+        "x": 12,
+        "y": 24,
         "w": 12,
         "h": 8
       }
@@ -230,10 +547,10 @@
           "sort": "none"
         }
       },
-      "id": 4,
+      "id": 9,
       "gridPos": {
-        "x": 12,
-        "y": 8,
+        "x": 0,
+        "y": 32,
         "w": 12,
         "h": 8
       }
@@ -296,10 +613,10 @@
           "sort": "none"
         }
       },
-      "id": 5,
+      "id": 10,
       "gridPos": {
-        "x": 0,
-        "y": 16,
+        "x": 12,
+        "y": 32,
         "w": 12,
         "h": 8
       }
@@ -375,10 +692,10 @@
           "sort": "none"
         }
       },
-      "id": 6,
+      "id": 11,
       "gridPos": {
-        "x": 12,
-        "y": 16,
+        "x": 0,
+        "y": 40,
         "w": 12,
         "h": 8
       }
@@ -440,10 +757,10 @@
           "sort": "none"
         }
       },
-      "id": 7,
+      "id": 12,
       "gridPos": {
-        "x": 0,
-        "y": 24,
+        "x": 12,
+        "y": 40,
         "w": 12,
         "h": 8
       }
@@ -495,10 +812,10 @@
           "sort": "none"
         }
       },
-      "id": 8,
+      "id": 13,
       "gridPos": {
-        "x": 12,
-        "y": 24,
+        "x": 0,
+        "y": 48,
         "w": 12,
         "h": 8
       }
@@ -530,27 +847,13 @@
         "enableLogDetails": true,
         "dedupStrategy": "none"
       },
-      "id": 9,
+      "id": 14,
       "gridPos": {
-        "x": 0,
-        "y": 32,
+        "x": 12,
+        "y": 48,
         "w": 12,
         "h": 8
       }
-    },
-    {
-      "id": 10,
-      "type": "row",
-      "title": "World progress (P7.6b)",
-      "collapsed": true,
-      "gridPos": {
-        "x": 0,
-        "y": 40,
-        "w": 24,
-        "h": 1
-      },
-      "panels": [],
-      "description": "How far the world is behind the wall clock, the turn duration and CPU throttling arrive with P7.6b."
     }
   ],
   "templating": {

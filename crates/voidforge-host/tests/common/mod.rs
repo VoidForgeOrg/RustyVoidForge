@@ -48,6 +48,9 @@ pub struct GatedLog {
     snapshot_delay: Duration,
     /// How long each key lookup takes.
     lookup_delay: Duration,
+    /// If set, every key lookup waits here for [`GatedLog::release_lookups`].
+    lookup_gate: Option<Arc<Semaphore>>,
+    lookups_entered: Arc<watch::Sender<u64>>,
 }
 
 impl GatedLog {
@@ -59,7 +62,31 @@ impl GatedLog {
             entered: Arc::new(watch::Sender::new(0)),
             snapshot_delay: Duration::ZERO,
             lookup_delay: Duration::ZERO,
+            lookup_gate: None,
+            lookups_entered: Arc::new(watch::Sender::new(0)),
         }
+    }
+
+    /// Every key lookup waits for [`GatedLog::release_lookups`]: a turn held in the database.
+    pub fn gated_key_lookups(mut self) -> Self {
+        self.lookup_gate = Some(Arc::new(Semaphore::new(0)));
+        self
+    }
+
+    /// Lets `n` key lookups through.
+    pub fn release_lookups(&self, n: usize) {
+        if let Some(gate) = &self.lookup_gate {
+            gate.add_permits(n);
+        }
+    }
+
+    /// Waits until `n` key lookups have started.
+    pub async fn lookups_entered(&self, n: u64) {
+        let mut rx = self.lookups_entered.subscribe();
+        tokio::time::timeout(PATIENCE, rx.wait_for(|e| *e >= n))
+            .await
+            .expect("the host reached the key lookup")
+            .unwrap();
     }
 
     /// Each key lookup takes `delay`.
@@ -117,6 +144,10 @@ impl LogStore for GatedLog {
         let span = tracing::info_span!("test.store.find_keys");
         tracing::Instrument::instrument(
             async {
+                self.lookups_entered.send_modify(|e| *e += 1);
+                if let Some(gate) = &self.lookup_gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 tokio::time::sleep(self.lookup_delay).await;
                 self.inner.find_keys(keys).await
             },

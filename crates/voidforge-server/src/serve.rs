@@ -1208,6 +1208,10 @@ async fn start(
             &format_args!("bind {bind}: {e}"),
         )
     })?;
+    // Bound: connections queue from here, so reads are served from here. World behind counts
+    // from now; start-up before it (the catch-up, the leaderboard's first build) is not behind
+    // (D-082, RULING-3).
+    watch.serving();
     let (drain, drain_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         axum::serve(

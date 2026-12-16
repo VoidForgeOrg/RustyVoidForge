@@ -179,6 +179,11 @@ def main():
                 # An errors rule (P7.6a, D-081) is NoData without traffic, on purpose.
                 if not values and (r.get("labels") or {}).get("voidforge") == "errors":
                     print("         (NoData: under 20 requests in 5 minutes)")
+                # A progress rule (P7.6b, D-082) is NoData until serve publishes, and with
+                # serve gone: no value then is a failure, but not one vector(0) should hide.
+                elif not values and (r.get("labels") or {}).get("voidforge") == "progress":
+                    failures.append("%s %s: no value (is serve running and publishing?)"
+                                    % (r["uid"], d["refId"]))
                 elif not values:
                     failures.append("%s %s: no value (or vector(0) should give one)"
                                     % (r["uid"], d["refId"]))

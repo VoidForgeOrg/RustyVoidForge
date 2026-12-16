@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::Instrument;
 
-use crate::instruments::{Gauges, Instruments, NONE};
+use crate::instruments::{Gauges, Instruments, NONE, TurnRunning};
 use voidforge_core::state::EngineError;
 use voidforge_store::log::SnapshotRow;
 use voidforge_store::log::{
@@ -250,9 +250,33 @@ pub struct HostHandle {
     read: watch::Receiver<Arc<ReadModel>>,
     stats: Arc<HostStats>,
     gauges: Arc<Gauges>,
+    game_now: GameNow,
+}
+
+/// Game time now by the host's clock, for [`HostHandle::serving`].
+#[derive(Clone)]
+struct GameNow(Arc<dyn Fn() -> i64 + Send + Sync>);
+
+impl std::fmt::Debug for GameNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GameNow")
+    }
 }
 
 impl HostHandle {
+    /// Marks the moment the API starts serving reads (serve: once its listener is bound). Until
+    /// then `voidforge.host.world.behind` is absent and records nothing: start-up, however long
+    /// its catch-up, is not behind. From then on it counts from this moment at the earliest
+    /// (D-082, RULING-3). Only the first call counts.
+    pub fn serving(&self) {
+        let _ = self.gauges.started_at.compare_exchange(
+            NONE,
+            (self.game_now.0)(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
     /// Submits a command and waits until its record is durable.
     ///
     /// # Errors
@@ -391,6 +415,10 @@ pub fn spawn<S: LogStore, C: Clock>(
     let gauges = Arc::new(Gauges::default());
     let clock = Arc::new(clock);
     let instruments = Instruments::new(&gauges, &clock, config.epoch_unix_ms);
+    let game_now = {
+        let (clock, epoch) = (clock.clone(), config.epoch_unix_ms);
+        GameNow(Arc::new(move || clock.now_unix_ms().saturating_sub(epoch)))
+    };
     let (started, started_rx) = std::sync::mpsc::sync_channel(1);
     let stats_host = stats.clone();
     let gauges_host = gauges.clone();
@@ -437,6 +465,7 @@ pub fn spawn<S: LogStore, C: Clock>(
                 read,
                 stats,
                 gauges,
+                game_now,
             },
             task,
         )),
@@ -619,11 +648,18 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                 self.gauges.depth.fetch_sub(1, Ordering::Relaxed);
                 submission.inbox = tracing::Span::none();
             }
-            let span = tracing::info_span!(parent: None, "host.turn", commands = batch.len());
+            let span = tracing::info_span!(parent: None, "host.turn", commands = instruments::count(batch.len()));
             for submission in &batch {
                 voidforge_telemetry::link(&span, &submission.caller);
             }
-            self.turn(batch).instrument(span).await?;
+            // The turn's age is live while it runs (a lookup or append held in the database), and
+            // its whole time, lookup included, is one observation once it ends (G2.1, P7.6b).
+            let running = TurnRunning::start(&self.gauges, self.game_now());
+            let started = std::time::Instant::now();
+            let turned = self.turn(batch).instrument(span).await;
+            self.instruments.turn(started.elapsed());
+            drop(running);
+            turned?;
             self.due_changed();
         }
     }
@@ -645,7 +681,7 @@ impl<S: LogStore, C: Clock> Host<S, C> {
             // invisible in the turn's.
             let lookup = tracing::info_span!(
                 "host.keys",
-                misses = misses.len(),
+                misses = instruments::count(misses.len()),
                 found = tracing::field::Empty
             );
             let found = self
@@ -655,7 +691,7 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                 .await
                 .and_then(|records| records.iter().map(known).collect::<Result<Vec<_>, _>>());
             if let Ok(entries) = &found {
-                lookup.record("found", entries.len());
+                lookup.record("found", instruments::count(entries.len()));
             }
             drop(lookup);
             match found {
@@ -793,13 +829,13 @@ impl<S: LogStore, C: Clock> Host<S, C> {
             let shared: Vec<tracing::Span> = appends
                 .iter()
                 .map(|command| {
-                    tracing::info_span!(parent: command, "host.append", records = records.len(), batch.size = batch_size)
+                    tracing::info_span!(parent: command, "host.append", records = instruments::count(records.len()), batch.size = instruments::count(batch_size))
                 })
                 .collect();
             let span = tracing::info_span!(
                 "host.append",
-                records = records.len(),
-                batch.size = batch_size
+                records = instruments::count(records.len()),
+                batch.size = instruments::count(batch_size)
             );
             let started = std::time::Instant::now();
             let appended = self.store.append(&records).instrument(span).await;
@@ -899,10 +935,25 @@ impl<S: LogStore, C: Clock> Host<S, C> {
         }
     }
 
-    /// Publishes the oldest queue entry's game time for the event-lag gauge.
+    /// Publishes the oldest queue entry's game time for `world.behind` (and records the peak it is leaving).
     fn due_changed(&self) {
+        // How far behind the world was until now, kept as a peak before the first due entry
+        // moves on: the top of a short excursion that no 10 s collection would see (G3.4).
+        let now = self.game_now();
+        let was = self.gauges.oldest_due.load(Ordering::Relaxed);
+        // Before reads are served: start-up, nothing recorded (RULING-3).
+        if let Some(behind) = self.gauges.behind_since(now, was) {
+            self.gauges.record_behind(now, behind);
+        }
         let due = self.world.queue().first().map_or(NONE, |e| e.at_ms);
         self.gauges.oldest_due.store(due, Ordering::Relaxed);
+    }
+
+    /// Game time now by the host's clock (wall − epoch), as the API and the gauges count it.
+    fn game_now(&self) -> i64 {
+        self.clock
+            .now_unix_ms()
+            .saturating_sub(self.config.epoch_unix_ms)
     }
 
     /// 3. t = max(wall clock − epoch, last t): stamps never go backwards.
