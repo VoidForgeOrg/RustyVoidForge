@@ -8,6 +8,10 @@
 #
 # RULES=fast uses rules/v0-fast.toml instead of rules/v0.toml; the universe must have been seeded
 # with the same rules. The token checks use the local dex (D-046's defaults).
+#
+# It exports to the stack's collector (localhost:4318) unless OTEL_EXPORTER_OTLP_ENDPOINT says
+# otherwise; set it empty to keep telemetry local (P7.6e, D-085, as `just images-up`). With the stack
+# down, serve's exports fail loudly and its exits stay bounded (D-078).
 set -euo pipefail
 
 db=voidforge_dev
@@ -24,5 +28,6 @@ esac
 # Registration is open locally with the TEST-ONLY invite (P6.3, D-073); set
 # VOIDFORGE_REGISTER_INVITE to use another; run serve yourself without it for a closed registration.
 VOIDFORGE_REGISTER_INVITE="${VOIDFORGE_REGISTER_INVITE-test-only-invite-not-a-secret-0123456789ab}" \
+OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT-http://localhost:4318}" \
 VOIDFORGE_DATABASE_URL="postgres://voidforge:voidforge-local-test-password@localhost:5432/$db" \
     SQLX_OFFLINE=true exec cargo run -q -p voidforge-server --locked -- serve --rules "$rules"

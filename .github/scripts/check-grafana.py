@@ -71,8 +71,13 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # are not on this list on purpose: a cgroup can outlive serve, so they are rate()d (D-082).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total",
-        "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total")
+        "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total",
+        "voidforge_replay_runs_total")
 START = "voidforge_process_start_time_seconds"
+# serve's verifier's results and their fixed colours (P7.6e, D-085; RULING-3 F2): a panel split by
+# `result` draws each in its colour, never in the palette's series order (which drew verified red).
+RESULT_COLOURS = {"verified": "green", "diverged": "red", "refused": "red", "error": "orange",
+                  "none": "text"}
 BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
 GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<\s*[^()]*?\+\s*60\)"
                    % START)
@@ -200,6 +205,20 @@ def check(root, queries=None):
                 errors.append("%s: datasource %r isn't a built-in one" % (here, ds))
             step = seconds(p.get("interval")) or DATASOURCE_MIN_STEP
             ts = list(targets(p))
+            if any(re.search(r"\bby\s*\(\s*result\s*\)", t.get("expr") or "") for t in ts):
+                colours = {}
+                for o in (p.get("fieldConfig") or {}).get("overrides", []):
+                    if (o.get("matcher") or {}).get("id") == "byName":
+                        for prop in o.get("properties", []):
+                            if prop.get("id") == "color":
+                                colours[o["matcher"].get("options")] = (
+                                    prop.get("value") or {}).get("fixedColor")
+                for result, colour in RESULT_COLOURS.items():
+                    if colours.get(result) != colour:
+                        errors.append("%s: result %s is drawn %s, not %s: give each result its "
+                                      "fixed colour (RULING-3 F2)"
+                                      % (here, result, colours.get(result) or "by the palette",
+                                         colour))
             if not ts:
                 errors.append("%s: no query" % here)
             for t in ts:
@@ -261,9 +280,11 @@ def check(root, queries=None):
                                   % (here, r["dashboardUid"]))
                 kind = (r.get("labels") or {}).get("voidforge")
                 absence = kind == "absence"
-                symptom = kind in ("errors", "progress")
-                if kind not in ("absence", "errors", "progress"):
-                    errors.append("%s: label voidforge isn't absence, errors or progress" % here)
+                # replay: serve's verifier's verdict (P7.6e, D-085), a symptom rule like these.
+                symptom = kind in ("errors", "progress", "replay")
+                if kind not in ("absence", "errors", "progress", "replay"):
+                    errors.append("%s: label voidforge isn't absence, errors, progress or replay"
+                                  % here)
                 if symptom and r.get("noDataState") != "NoData":
                     errors.append("%s: %s %s rule's noDataState isn't NoData: no traffic or "
                                   "telemetry must not read as healthy or as firing (D-081)"
@@ -428,6 +449,15 @@ def self_test():
         return next(p for p in panels(b) if p.get("title") == "5xx by status and cause")
 
     cases = [
+        ("a result panel without colours", "is drawn by the palette",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: next(
+             p for p in panels(b) if p.get("title") == "verifier runs by result")[
+                 "fieldConfig"].update(overrides=[]))),
+        ("verified drawn red", "result verified is drawn red",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: next(
+             p for p in panels(b) if p.get("title") == "verifier runs by result")[
+                 "fieldConfig"]["overrides"][0]["properties"][0]["value"].update(
+                     fixedColor="red"))),
         ("a dashboard that doesn't parse", "doesn't parse",
          lambda d: open(board(d, "vf-host.json"), "a").write("}")),
         ("a UID without vf-", "doesn't start with vf-",

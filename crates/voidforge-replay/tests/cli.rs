@@ -535,3 +535,75 @@ fn help_says_what_a_pass_under_build_means() {
             .contains("Exit codes: 0 verified, 1 diverged")
     );
 }
+
+/// G7.2 (P7.6e, D-085): the replay span says the run's result, and for a finding its kind and
+/// seq, with status Error; never what the record holds or what replay found.
+#[test]
+fn the_replay_span_carries_the_result_and_the_finding_but_no_values() {
+    use voidforge_telemetry::testing::collector::{Collector, StatusCode, attribute};
+    let span_of = |dir: &Path| {
+        let collector = Collector::start();
+        let out = Command::new(BIN)
+            .args(["golden", dir.to_str().unwrap(), "--rules", &v0()])
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", collector.base())
+            .env_remove("DATABASE_URL")
+            .output()
+            .unwrap();
+        let spans: Vec<_> = collector
+            .spans()
+            .into_iter()
+            .map(|(_, s)| s)
+            .filter(|s| s.name == "replay")
+            .collect();
+        assert_eq!(spans.len(), 1, "one replay span");
+        (
+            out.status.code().unwrap(),
+            spans.into_iter().next().unwrap(),
+        )
+    };
+    let (code, ok) = span_of(&goldens().join("whole-loop"));
+    assert_eq!(code, 0);
+    assert_eq!(
+        attribute(&ok.attributes, "result").as_deref(),
+        Some("verified")
+    );
+    assert_eq!(attribute(&ok.attributes, "kind"), None);
+    assert_ne!(
+        ok.status.as_ref().map(|s| s.code),
+        Some(StatusCode::Error as i32)
+    );
+
+    let dir = copy_golden("whole-loop", "span");
+    let mut records = lines(&dir);
+    let mut ev = events(&records[9]);
+    ev.swap(0, 1);
+    records[9] = with_events(&records[9], &ev);
+    write_lines(&dir, &records);
+    let (code, bad) = span_of(&dir);
+    assert_eq!(code, 1);
+    assert_eq!(
+        attribute(&bad.attributes, "result").as_deref(),
+        Some("diverged")
+    );
+    assert_eq!(
+        attribute(&bad.attributes, "error.type").as_deref(),
+        Some("diverged")
+    );
+    assert_eq!(
+        attribute(&bad.attributes, "kind").as_deref(),
+        Some("events")
+    );
+    assert_eq!(
+        attribute(&bad.attributes, "seq").as_deref(),
+        Some("IntValue(10)")
+    );
+    assert_eq!(
+        bad.status.as_ref().map(|s| s.code),
+        Some(StatusCode::Error as i32)
+    );
+    let all = format!("{bad:?}");
+    assert!(
+        !all.contains("PlanetColonized") && !all.contains("FleetArrived"),
+        "no values: {all}"
+    );
+}

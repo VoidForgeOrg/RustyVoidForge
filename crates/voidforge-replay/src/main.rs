@@ -174,6 +174,9 @@ struct Source {
     error: Option<String>,
     #[serde(skip)]
     exit: Exit,
+    /// What the `replay` span records for this source (G7.2, D-085): closed values only.
+    #[serde(skip)]
+    telemetry: verify::Outcome,
 }
 
 #[derive(Debug, Serialize)]
@@ -200,10 +203,12 @@ impl Source {
             divergence: None,
             error: None,
             exit: Exit::Verified,
+            telemetry: verify::Outcome::VERIFIED,
         }
     }
 
     fn with(mut self, outcome: Result<Report, VerifyError>) -> Self {
+        self.telemetry = verify::Outcome::of(&outcome);
         match outcome {
             Ok(r) => {
                 self.build = Some(r.build);
@@ -306,7 +311,17 @@ fn main() -> ExitCode {
     let span = if check {
         tracing::info_span!("telemetry_check", binary = SERVICE)
     } else {
-        tracing::info_span!("replay", binary = SERVICE)
+        // Its result, and for a finding its seq and kind, recorded when the sources are printed
+        // (G7.2, D-085): never what the record holds or what replay found.
+        tracing::info_span!(
+            "replay",
+            binary = SERVICE,
+            result = tracing::field::Empty,
+            error.type = tracing::field::Empty,
+            seq = tracing::field::Empty,
+            kind = tracing::field::Empty,
+            otel.status_code = tracing::field::Empty,
+        )
     };
     let exit = span.in_scope(|| run(cli));
     if let Some(trace_id) = voidforge_telemetry::trace_id(&span) {
@@ -382,6 +397,12 @@ fn print_sources(sources: Vec<Source>, json: bool) -> Exit {
         .map(|s| s.exit)
         .find(|&e| e != Exit::Verified)
         .unwrap_or(Exit::Verified);
+    // The span says the first failing source's outcome, or verified (G7.2, D-085).
+    sources
+        .iter()
+        .find(|s| s.exit != Exit::Verified)
+        .map_or(verify::Outcome::VERIFIED, |s| s.telemetry)
+        .record(&tracing::Span::current());
     if json {
         let out = Output {
             result: exit.word(),

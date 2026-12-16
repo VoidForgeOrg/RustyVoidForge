@@ -244,6 +244,9 @@ pub enum LogError {
         /// What is wrong.
         what: String,
     },
+    /// A write through a read-only source ([`ReadSnapshot`], P7.6e): never attempted on purpose.
+    #[error("read-only log: {0} refused")]
+    ReadOnly(&'static str),
     /// The in-memory store refused, as a database would (a duplicate seq), or a test injected a
     /// failure.
     #[error("in-memory log: {0}")]
@@ -290,6 +293,23 @@ pub trait LogStore: Send + 'static {
         &mut self,
         seq: i64,
     ) -> impl Future<Output = Result<Vec<LogRecord>, LogError>> + Send;
+    /// The records after `after` up to and including `upto`, in seq order (P7.6e, D-085): a
+    /// verification of one interval reads only it. The default filters [`LogStore::records_after`];
+    /// the Postgres stores bound it in SQL.
+    fn records_between(
+        &mut self,
+        after: i64,
+        upto: i64,
+    ) -> impl Future<Output = Result<Vec<LogRecord>, LogError>> + Send {
+        async move {
+            Ok(self
+                .records_after(after)
+                .await?
+                .into_iter()
+                .filter(|r| r.seq <= upto)
+                .collect())
+        }
+    }
     /// Writes a snapshot row durably.
     fn write_snapshot(
         &mut self,
@@ -881,13 +901,7 @@ impl PgLog {
 impl LogStore for PgLog {
     async fn last(&mut self) -> Result<Option<(i64, i64)>, LogError> {
         let mut connection = self.pool.acquire("records", None).await?;
-        let row = traced(
-            statement!("store.select", "records", "SELECT", "log_records"),
-            sqlx::query!("SELECT seq, game_time FROM log_records ORDER BY seq DESC LIMIT 1")
-                .fetch_optional(&mut *connection),
-        )
-        .await?;
-        Ok(row.map(|r| (r.seq, r.game_time)))
+        reads::last(&mut connection).await
     }
 
     async fn append(&mut self, records: &[LogRecord]) -> Result<(), LogError> {
@@ -936,24 +950,12 @@ impl LogStore for PgLog {
 
     async fn records_after(&mut self, seq: i64) -> Result<Vec<LogRecord>, LogError> {
         let mut connection = self.pool.acquire("records", None).await?;
-        traced(
-            statement!("store.select", "records", "SELECT", "log_records"),
-            sqlx::query_as!(
-                Row,
-                r#"SELECT seq, kind, game_time,
-                      (extract(epoch FROM wall_time) * 1000)::bigint AS "wall_time_ms!",
-                      player_id::text AS player_id, idempotency_key,
-                      payload::text AS "payload!", outcome::text AS "outcome!",
-                      events::text AS "events!", rules_version, engine_build
-               FROM log_records WHERE seq > $1 ORDER BY seq"#,
-                seq,
-            )
-            .fetch_all(&mut *connection),
-        )
-        .await?
-        .into_iter()
-        .map(Row::into_record)
-        .collect()
+        reads::records_between(&mut connection, seq, i64::MAX).await
+    }
+
+    async fn records_between(&mut self, after: i64, upto: i64) -> Result<Vec<LogRecord>, LogError> {
+        let mut connection = self.pool.acquire("records", None).await?;
+        reads::records_between(&mut connection, after, upto).await
     }
 
     async fn write_snapshot(&mut self, row: &SnapshotRow) -> Result<(), LogError> {
@@ -996,59 +998,12 @@ impl LogStore for PgLog {
 
     async fn snapshot_index(&mut self) -> Result<Vec<SnapshotMeta>, LogError> {
         let mut connection = self.pool.acquire("snapshot", None).await?;
-        let rows = traced(
-            statement!("store.select", "snapshot", "SELECT", "snapshots"),
-            sqlx::query!(
-                r#"SELECT seq, game_time, rules_version, engine_build, state_hash
-               FROM snapshots ORDER BY seq"#
-            )
-            .fetch_all(&mut *connection),
-        )
-        .await?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(SnapshotMeta {
-                    seq: r.seq,
-                    game_time: r.game_time,
-                    rules_version: u32::try_from(r.rules_version).map_err(|_| {
-                        LogError::Corrupt {
-                            seq: r.seq,
-                            what: format!("snapshot rules version {}", r.rules_version),
-                        }
-                    })?,
-                    engine_build: r.engine_build,
-                    state_hash: r.state_hash,
-                })
-            })
-            .collect()
+        reads::snapshot_index(&mut connection).await
     }
 
     async fn snapshot_at(&mut self, seq: i64) -> Result<Option<SnapshotRow>, LogError> {
         let mut connection = self.pool.acquire("snapshot", None).await?;
-        let row = traced(
-            statement!("store.select", "snapshot", "SELECT", "snapshots"),
-            sqlx::query!(
-                r#"SELECT seq, game_time, rules_version, engine_build, state_hash, payload
-               FROM snapshots WHERE seq = $1"#,
-                seq,
-            )
-            .fetch_optional(&mut *connection),
-        )
-        .await?;
-        row.map(|r| {
-            Ok(SnapshotRow {
-                seq: r.seq,
-                game_time: r.game_time,
-                rules_version: u32::try_from(r.rules_version).map_err(|_| LogError::Corrupt {
-                    seq: r.seq,
-                    what: format!("snapshot rules version {}", r.rules_version),
-                })?,
-                engine_build: r.engine_build,
-                state_hash: r.state_hash,
-                payload: r.payload,
-            })
-        })
-        .transpose()
+        reads::snapshot_at(&mut connection, seq).await
     }
 }
 
@@ -1194,5 +1149,270 @@ impl PgLog {
         )
         .await?;
         Self::commit(tx, writing.as_ref(), "snapshot").await
+    }
+}
+
+// --- Reads on a given connection: PgLog's, and a read snapshot's (P7.6e, D-085) ---
+
+mod reads {
+    use sqlx::PgConnection;
+
+    use super::{LogError, LogRecord, Row, SnapshotMeta, SnapshotRow};
+    use crate::pool::{statement, traced};
+
+    fn rules_version(seq: i64, v: i32) -> Result<u32, LogError> {
+        u32::try_from(v).map_err(|_| LogError::Corrupt {
+            seq,
+            what: format!("snapshot rules version {v}"),
+        })
+    }
+
+    pub(super) async fn last(c: &mut PgConnection) -> Result<Option<(i64, i64)>, LogError> {
+        let row = traced(
+            statement!("store.select", "records", "SELECT", "log_records"),
+            sqlx::query!("SELECT seq, game_time FROM log_records ORDER BY seq DESC LIMIT 1")
+                .fetch_optional(&mut *c),
+        )
+        .await?;
+        Ok(row.map(|r| (r.seq, r.game_time)))
+    }
+
+    /// The records in `(after, upto]`, in seq order; `upto = i64::MAX` is every record after.
+    pub(super) async fn records_between(
+        c: &mut PgConnection,
+        after: i64,
+        upto: i64,
+    ) -> Result<Vec<LogRecord>, LogError> {
+        traced(
+            statement!("store.select", "records", "SELECT", "log_records"),
+            sqlx::query_as!(
+                Row,
+                r#"SELECT seq, kind, game_time,
+                      (extract(epoch FROM wall_time) * 1000)::bigint AS "wall_time_ms!",
+                      player_id::text AS player_id, idempotency_key,
+                      payload::text AS "payload!", outcome::text AS "outcome!",
+                      events::text AS "events!", rules_version, engine_build
+               FROM log_records WHERE seq > $1 AND seq <= $2 ORDER BY seq"#,
+                after,
+                upto,
+            )
+            .fetch_all(&mut *c),
+        )
+        .await?
+        .into_iter()
+        .map(Row::into_record)
+        .collect()
+    }
+
+    pub(super) async fn snapshot_index(
+        c: &mut PgConnection,
+    ) -> Result<Vec<SnapshotMeta>, LogError> {
+        let rows = traced(
+            statement!("store.select", "snapshot", "SELECT", "snapshots"),
+            sqlx::query!(
+                r#"SELECT seq, game_time, rules_version, engine_build, state_hash
+               FROM snapshots ORDER BY seq"#
+            )
+            .fetch_all(&mut *c),
+        )
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(SnapshotMeta {
+                    seq: r.seq,
+                    game_time: r.game_time,
+                    rules_version: rules_version(r.seq, r.rules_version)?,
+                    engine_build: r.engine_build,
+                    state_hash: r.state_hash,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) async fn snapshot_at(
+        c: &mut PgConnection,
+        seq: i64,
+    ) -> Result<Option<SnapshotRow>, LogError> {
+        let row = traced(
+            statement!("store.select", "snapshot", "SELECT", "snapshots"),
+            sqlx::query!(
+                r#"SELECT seq, game_time, rules_version, engine_build, state_hash, payload
+               FROM snapshots WHERE seq = $1"#,
+                seq,
+            )
+            .fetch_optional(&mut *c),
+        )
+        .await?;
+        row.map(|r| {
+            Ok(SnapshotRow {
+                seq: r.seq,
+                game_time: r.game_time,
+                rules_version: rules_version(r.seq, r.rules_version)?,
+                engine_build: r.engine_build,
+                state_hash: r.state_hash,
+                payload: r.payload,
+            })
+        })
+        .transpose()
+    }
+
+    /// The closed intervals `(seq, next]` between consecutive snapshots that start at or after
+    /// `from`, each with how many of its records another build than `build` wrote: the
+    /// verifier's classification (A3), read in the same read snapshot as the interval it then
+    /// verifies. Each count is a range scan of its own interval on the primary key.
+    pub(super) async fn intervals(
+        c: &mut PgConnection,
+        build: &str,
+        from: i64,
+    ) -> Result<Vec<(i64, i64, i64)>, LogError> {
+        let rows = traced(
+            statement!("store.select", "snapshot", "SELECT", "snapshots"),
+            sqlx::query!(
+                r#"WITH s AS (SELECT seq, lead(seq) OVER (ORDER BY seq) AS next FROM snapshots)
+               SELECT s.seq AS "seq!", s.next AS "next!",
+                      (SELECT count(*) FROM log_records r
+                        WHERE r.seq > s.seq AND r.seq <= s.next AND r.engine_build <> $1)
+                        AS "other!"
+               FROM s WHERE s.next IS NOT NULL AND s.seq >= $2 ORDER BY s.seq"#,
+                build,
+                from,
+            )
+            .fetch_all(&mut *c),
+        )
+        .await?;
+        Ok(rows.into_iter().map(|r| (r.seq, r.next, r.other)).collect())
+    }
+}
+
+/// serve's verifier's pool (P7.6e, D-085): one connection, opened when a run reads and closed when
+/// it ends (never idle between runs), read-only for the whole session, each statement bounded,
+/// and named [`PoolName::Replay`] in the pool metrics. Never the host's log pool.
+///
+/// # Errors
+/// [`LogError::Database`] if `url` isn't a Postgres URL.
+pub fn replay_pool(url: &str, statement_timeout: std::time::Duration) -> Result<Pool, LogError> {
+    let options: sqlx::postgres::PgConnectOptions = url.parse()?;
+    let options = options.options([
+        ("default_transaction_read_only", "on".to_owned()),
+        (
+            "statement_timeout",
+            format!("{}ms", statement_timeout.as_millis()),
+        ),
+    ]);
+    let pool = crate::timing::pool_options()
+        .max_connections(1)
+        .min_connections(0)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect_lazy_with(crate::timing::quiet_slow_logs(options));
+    Ok(Pool::named(pool, PoolName::Replay))
+}
+
+/// One consistent, read-only view of a Postgres log (P7.6e, D-085): a connection of its own in a
+/// `REPEATABLE READ, READ ONLY` transaction, so every read sees one MVCC snapshot while serve
+/// appends and snapshots, takes no lock, and blocks no writer. The connection is closed, never
+/// returned to its pool, when this is dropped: a half-finished read can't hand a connection that
+/// is still in a transaction to the next caller. Its writes are refused ([`LogError::ReadOnly`]),
+/// and the session is read-only besides (the pool's `default_transaction_read_only`).
+#[derive(Debug)]
+pub struct ReadSnapshot {
+    connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+}
+
+impl ReadSnapshot {
+    /// Takes a connection from `pool` and begins the read.
+    ///
+    /// # Errors
+    /// [`LogError::Database`]: the acquire or `BEGIN` failed.
+    pub async fn begin(pool: &Pool) -> Result<Self, LogError> {
+        let mut connection = pool.acquire("replay", None).await?;
+        connection.close_on_drop();
+        traced(
+            statement!("store.begin", "replay", "BEGIN", "log_records"),
+            sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *connection),
+        )
+        .await?;
+        Ok(Self { connection })
+    }
+
+    /// Ends the read now (so the vacuum horizon isn't held while the replay runs) by closing the
+    /// connection, which ends the transaction.
+    pub async fn finish(self) {
+        let _ = self.connection.close().await;
+    }
+
+    /// Whether this read is read-only at both layers, as Postgres says: the transaction
+    /// (`transaction_read_only`) and the session's default (`default_transaction_read_only`), so
+    /// no bug in the verifier can write into the universe (§3).
+    ///
+    /// # Errors
+    /// [`LogError::Database`].
+    pub async fn is_read_only(&mut self) -> Result<(bool, bool), LogError> {
+        let mut on = [false; 2];
+        for (i, setting) in [
+            "SHOW transaction_read_only",
+            "SHOW default_transaction_read_only",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value: String = sqlx::query_scalar(setting)
+                .fetch_one(&mut *self.connection)
+                .await?;
+            on[i] = value == "on";
+        }
+        Ok((on[0], on[1]))
+    }
+
+    /// The closed intervals between consecutive snapshots starting at or after `from`, as
+    /// (start seq, end seq, records another build than `build` wrote), in seq order.
+    ///
+    /// # Errors
+    /// [`LogError::Database`].
+    pub async fn intervals(
+        &mut self,
+        build: &str,
+        from: i64,
+    ) -> Result<Vec<(i64, i64, i64)>, LogError> {
+        reads::intervals(&mut self.connection, build, from).await
+    }
+}
+
+impl LogStore for ReadSnapshot {
+    async fn last(&mut self) -> Result<Option<(i64, i64)>, LogError> {
+        reads::last(&mut self.connection).await
+    }
+    async fn append(&mut self, _: &[LogRecord]) -> Result<(), LogError> {
+        Err(LogError::ReadOnly("append"))
+    }
+    async fn records(&mut self) -> Result<Vec<LogRecord>, LogError> {
+        reads::records_between(&mut self.connection, 0, i64::MAX).await
+    }
+    async fn find_keys(
+        &mut self,
+        _: &[(PlayerId, IdempotencyKey)],
+    ) -> Result<Vec<LogRecord>, LogError> {
+        Err(LogError::ReadOnly("find_keys"))
+    }
+    async fn keyed_since(&mut self, _: i64) -> Result<Vec<LogRecord>, LogError> {
+        Err(LogError::ReadOnly("keyed_since"))
+    }
+    async fn records_after(&mut self, seq: i64) -> Result<Vec<LogRecord>, LogError> {
+        reads::records_between(&mut self.connection, seq, i64::MAX).await
+    }
+    async fn records_between(&mut self, after: i64, upto: i64) -> Result<Vec<LogRecord>, LogError> {
+        reads::records_between(&mut self.connection, after, upto).await
+    }
+    async fn write_snapshot(&mut self, _: &SnapshotRow) -> Result<(), LogError> {
+        Err(LogError::ReadOnly("write_snapshot"))
+    }
+    async fn latest_snapshot(&mut self, _: Option<&str>) -> Result<Option<SnapshotRow>, LogError> {
+        Err(LogError::ReadOnly("latest_snapshot"))
+    }
+    async fn snapshot_index(&mut self) -> Result<Vec<SnapshotMeta>, LogError> {
+        reads::snapshot_index(&mut self.connection).await
+    }
+    async fn snapshot_at(&mut self, seq: i64) -> Result<Option<SnapshotRow>, LogError> {
+        reads::snapshot_at(&mut self.connection, seq).await
     }
 }

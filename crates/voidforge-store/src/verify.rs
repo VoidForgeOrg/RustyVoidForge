@@ -176,6 +176,107 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The `kind` label's closed list (P7.6e, D-085): every [`Finding::what`] a verifier emits. A
+/// value outside it reads `other`; a test pins it against the constructors' literals.
+pub const KINDS: &[&str] = &[
+    "events",
+    "outcome",
+    "state_hash",
+    "gap",
+    "engine",
+    "malformed",
+    "snapshot",
+    "checkpoints",
+    "end_events",
+    "end_hash",
+    "scores",
+    "build",
+    "rules_version",
+    "kind",
+];
+
+/// `what` as a label from [`KINDS`], or `other`.
+#[must_use]
+pub fn kind_label(what: &str) -> &'static str {
+    KINDS
+        .iter()
+        .find(|k| **k == what)
+        .copied()
+        .unwrap_or("other")
+}
+
+/// A verification's outcome as telemetry carries it (G7.2, P7.6e, D-085): closed lists and
+/// integers only. Never the finding's expected or found text (event JSON with player ids), and
+/// never an input error's message (it can quote a database error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    /// `verified`, `diverged`, `refused` or `error`.
+    pub result: &'static str,
+    /// For a failure: `diverged`, `refused`, `input`, or the caller's `unreachable` or `timeout`.
+    pub error_type: Option<&'static str>,
+    /// The finding's seq.
+    pub seq: Option<i64>,
+    /// The finding's [`kind_label`].
+    pub kind: Option<&'static str>,
+}
+
+impl Outcome {
+    /// A verified source.
+    pub const VERIFIED: Self = Self {
+        result: "verified",
+        error_type: None,
+        seq: None,
+        kind: None,
+    };
+
+    /// The outcome of `result`.
+    #[must_use]
+    pub fn of<T>(result: &Result<T, VerifyError>) -> Self {
+        match result {
+            Ok(_) => Self::VERIFIED,
+            Err(VerifyError::Diverged(f)) => Self::finding("diverged", f),
+            Err(VerifyError::Refused(f)) => Self::finding("refused", f),
+            Err(VerifyError::Input(_)) => Self::error("input"),
+        }
+    }
+
+    /// A run that couldn't verify, for `error_type`: `input`, `unreachable` or `timeout`.
+    #[must_use]
+    pub fn error(error_type: &'static str) -> Self {
+        Self {
+            result: "error",
+            error_type: Some(error_type),
+            seq: None,
+            kind: None,
+        }
+    }
+
+    fn finding(result: &'static str, f: &Finding) -> Self {
+        Self {
+            result,
+            error_type: Some(result),
+            seq: f.seq,
+            kind: Some(kind_label(f.what)),
+        }
+    }
+
+    /// Records this on `span`, which declares `result`, `error.type`, `seq`, `kind` and
+    /// `otel.status_code` (empty): its status is error for anything but verified.
+    pub fn record(&self, span: &tracing::Span) {
+        span.record("result", self.result);
+        if let Some(error_type) = self.error_type {
+            span.record("otel.status_code", "ERROR");
+            span.record("error.type", error_type);
+        }
+        if let Some(seq) = self.seq {
+            span.record("seq", seq);
+        }
+        if let Some(kind) = self.kind {
+            span.record("kind", kind);
+        }
+    }
+}
+
 /// What a verified source holds.
 #[derive(Debug, Clone)]
 pub struct Report {
@@ -250,10 +351,75 @@ pub async fn verify_log<S: LogStore>(
     from: Option<i64>,
     to: Option<i64>,
 ) -> Result<Report, VerifyError> {
-    let index = store.snapshot_index().await?;
+    let loaded = load(store, from, to).await?;
+    check(loaded, rules, build)
+}
+
+/// Everything one verification reads (P7.6e, D-085): read by [`load`], then checked by [`check`]
+/// with no further I/O. serve's verifier reads it inside one read snapshot and checks it on a
+/// blocking thread; [`verify_log`] does both in turn. One path, so a person's run and serve's
+/// agree.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    /// The start snapshot.
+    pub start: SnapshotRow,
+    /// Every record after it, up to `to` when given.
+    pub records: Vec<LogRecord>,
+    /// The later snapshots at or before the last of those records: the hash checkpoints.
+    pub later: Vec<SnapshotRow>,
+}
+
+/// Reads what [`check`] verifies: the snapshot at `from` (the earliest when `None`), the records
+/// after it up to `to` (the head when `None`; bounded in the store's own read, D-085), and the
+/// later snapshots among them.
+///
+/// # Errors
+/// [`VerifyError::Diverged`] for a snapshot past the log head; [`VerifyError::Input`] for an
+/// unreadable source (no snapshot at `from`, or none at all).
+pub async fn load<S: LogStore>(
+    store: &mut S,
+    from: Option<i64>,
+    to: Option<i64>,
+) -> Result<Loaded, VerifyError> {
+    load_with(store, from, to, VerifyError::from).await
+}
+
+/// A stored record that doesn't decode, as a finding: `diverged`, kind `malformed`, at its seq.
+/// serve's verifier reads a record of its own build's interval this way (P7.6e, RULING-2):
+/// damage to the history, which it must report. `voidforge-replay` keeps [`load`]'s mapping, an
+/// input error (exit 4). The finding's found value names no stored content.
+#[must_use]
+pub fn corrupt_is_malformed(e: LogError) -> VerifyError {
+    match e {
+        LogError::Corrupt { seq, .. } => VerifyError::diverged(
+            Some(seq),
+            "malformed",
+            "a well-formed record",
+            "a stored record that doesn't decode",
+        ),
+        other => VerifyError::from(other),
+    }
+}
+
+/// [`load`], with the caller's reading of a store error (`log_error`): [`VerifyError::from`]
+/// for an input error, or [`corrupt_is_malformed`].
+///
+/// # Errors
+/// As [`load`], each store error read through `log_error`.
+pub async fn load_with<S: LogStore>(
+    store: &mut S,
+    from: Option<i64>,
+    to: Option<i64>,
+    log_error: fn(LogError) -> VerifyError,
+) -> Result<Loaded, VerifyError> {
+    let index = store.snapshot_index().await.map_err(log_error)?;
     // A snapshot past the log head claims records the log does not hold (as recovery refuses,
     // D-038), wherever it is in the index.
-    let head = store.last().await?.map_or(0, |(seq, _)| seq);
+    let head = store
+        .last()
+        .await
+        .map_err(log_error)?
+        .map_or(0, |(seq, _)| seq);
     if let Some(past) = index.iter().find(|s| s.seq > head) {
         return Err(VerifyError::diverged(
             Some(past.seq),
@@ -273,33 +439,80 @@ pub async fn verify_log<S: LogStore>(
     };
     let row = store
         .snapshot_at(start.seq)
-        .await?
+        .await
+        .map_err(log_error)?
         .ok_or_else(|| VerifyError::Input(format!("the snapshot at seq {} vanished", start.seq)))?;
-    let seq = row.seq;
-    let mut world = decode_row(&row, rules)?;
-    let records: Vec<LogRecord> = store
-        .records_after(seq)
-        .await?
-        .into_iter()
-        .filter(|r| to.is_none_or(|t| r.seq <= t))
-        .collect();
+    let records = match to {
+        Some(upto) => store.records_between(row.seq, upto).await,
+        None => store.records_after(row.seq).await,
+    }
+    .map_err(log_error)?;
+    // Every later snapshot among the records is a checkpoint, read here and checked by `check`.
+    let mut later = Vec::new();
+    for meta in index.iter().filter(|s| s.seq > row.seq) {
+        if records.last().is_some_and(|r| meta.seq <= r.seq) {
+            later.push(
+                store
+                    .snapshot_at(meta.seq)
+                    .await
+                    .map_err(log_error)?
+                    .ok_or_else(|| {
+                        VerifyError::Input(format!("the snapshot at seq {} vanished", meta.seq))
+                    })?,
+            );
+        }
+    }
+    Ok(Loaded {
+        start: row,
+        records,
+        later,
+    })
+}
+
+/// Verifies what [`load`] read, under `build` and `rules`, with no I/O: the start snapshot
+/// decoded strictly and cross-checked against its row, every record replayed through the shared
+/// function, and the state hash checked at every later snapshot.
+///
+/// # Errors
+/// [`VerifyError`]: the first divergence, or a refusal (another build's record, or another rules
+/// version).
+pub fn check(loaded: Loaded, rules: &Rules, build: &EngineBuild) -> Result<Report, VerifyError> {
+    check_until(loaded, rules, build, || false)
+        .map(|report| report.expect("a check that is never stopped finishes"))
+}
+
+/// [`check`], asking `stop` before each record (P7.6e, D-085): serve's verifier, on a blocking
+/// thread, ends within one record of being cancelled, so it never holds serve's exit. `Ok(None)`
+/// when stopped: no verdict.
+///
+/// # Errors
+/// As [`check`].
+pub fn check_until(
+    loaded: Loaded,
+    rules: &Rules,
+    build: &EngineBuild,
+    stop: impl Fn() -> bool,
+) -> Result<Option<Report>, VerifyError> {
+    let Loaded {
+        start,
+        records,
+        later,
+    } = loaded;
+    let seq = start.seq;
+    let mut world = decode_row(&start, rules)?;
     // Every later snapshot is a checkpoint: decoded strictly and cross-checked like the start,
     // then compared with the replayed World brought to the snapshot's own game time. A snapshot
     // may follow unlogged eventless advances (D-036), which bringing the World there reproduces;
     // events in between would have been logged, so any is a divergence.
-    let mut later = Vec::new();
-    for meta in index.iter().filter(|s| s.seq > seq) {
-        if records.last().is_some_and(|r| meta.seq <= r.seq) {
-            let row = store.snapshot_at(meta.seq).await?.ok_or_else(|| {
-                VerifyError::Input(format!("the snapshot at seq {} vanished", meta.seq))
-            })?;
-            // Strict decoding refuses a corrupt payload; the columns must match its header.
-            decode_row(&row, rules)?;
-            later.push(row);
-        }
+    for row in &later {
+        // Strict decoding refuses a corrupt payload; the columns must match its header.
+        decode_row(row, rules)?;
     }
     let (mut last, mut checked) = (seq, 0_usize);
     for r in &records {
+        if stop() {
+            return Ok(None);
+        }
         replay::replay(&mut world, last, std::slice::from_ref(r), rules, build)?;
         last = r.seq;
         for row in later.iter().filter(|row| row.seq == r.seq) {
@@ -323,7 +536,7 @@ pub async fn verify_log<S: LogStore>(
             checked = checked.saturating_add(1);
         }
     }
-    Ok(Report {
+    Ok(Some(Report {
         build: build.as_str().to_owned(),
         rules_version: rules.version,
         start_seq: seq,
@@ -333,7 +546,7 @@ pub async fn verify_log<S: LogStore>(
         checkpoints: checked.saturating_add(1),
         end_hash: hash_hex(&world, Some(last))?,
         world,
-    })
+    }))
 }
 
 /// Decodes a snapshot row strictly, under the rules pin and the build its row names (as
@@ -390,4 +603,68 @@ fn decode_row(row: &SnapshotRow, rules: &Rules) -> Result<World, VerifyError> {
         }
     }
     Ok(decoded.world)
+}
+
+#[cfg(test)]
+mod kinds {
+    use super::{KINDS, kind_label};
+
+    /// The single-word string literals right after `marker` in `source`, up to the next comma or
+    /// parenthesis: every `what` a constructor is given.
+    fn literals_after(source: &str, marker: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (at, _) in source.match_indices(marker) {
+            let rest = &source[at + marker.len()..];
+            // `diverged(seq, "what", …)`: the literal after the first comma; `what: "events"`.
+            let rest = if marker.ends_with('(') {
+                match rest.split_once(',') {
+                    Some((_, after)) => after,
+                    None => continue,
+                }
+            } else {
+                rest
+            };
+            let rest = rest.trim_start();
+            if let Some(body) = rest.strip_prefix('"')
+                && let Some((word, _)) = body.split_once('"')
+                && !word.is_empty()
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            {
+                out.push(word.to_owned());
+            }
+        }
+        out
+    }
+
+    /// R1's §4 (P7.6e, D-085): every `what` the verifiers emit is in the closed list, so a new one
+    /// can't reach the `kind` label unlisted (it would read `other`).
+    #[test]
+    fn every_finding_kind_is_listed() {
+        let sources = [
+            include_str!("verify.rs"),
+            include_str!("replay.rs"),
+            include_str!("golden.rs"),
+        ];
+        let mut found = Vec::new();
+        for source in sources {
+            // Code only: a comment may quote a constructor (this test's own does).
+            let code: String = source
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for marker in ["diverged(", "refused(", "what: "] {
+                found.extend(literals_after(&code, marker));
+            }
+        }
+        assert!(
+            found.len() >= 10,
+            "the scan finds the constructors: {found:?}"
+        );
+        for what in &found {
+            assert!(KINDS.contains(&what.as_str()), "{what:?} is not in KINDS");
+        }
+        assert_eq!(kind_label("events"), "events");
+        assert_eq!(kind_label("something new"), "other");
+    }
 }

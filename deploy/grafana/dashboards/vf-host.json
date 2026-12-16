@@ -1169,6 +1169,488 @@
         "w": 24,
         "h": 8
       }
+    },
+    {
+      "id": 21,
+      "type": "row",
+      "title": "Replay verification",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 81,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": "serve's verifier (P7.6e, D-085): serve replays its own log in the background, one interval between two snapshots per period, whose records are all its own build's (--verify-every-secs, 60 s by default), newest first after each new snapshot, then the rest oldest first. Intervals another build wrote are skipped, never verified; the tail after the newest snapshot isn't covered (recovery checks it at start). Report only: a finding never changes what serve does. Run voidforge-replay by hand to see what differs (RUNBOOK)."
+    },
+    {
+      "type": "stat",
+      "title": "verdict",
+      "description": "The verifier's sticky verdict for this serve: verified, DIVERGED or refused stay until serve stops; an error never overwrites one. 'off' when --verify-every-secs is 0; 'none yet' before a first verified interval, or when no interval is this build's. vf-replay-diverged fires on DIVERGED.\n\nEmpty until: serve runs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(max(last_over_time(voidforge_replay_verdict{job=\"voidforge-server\"}[30s])) and on() (max(last_over_time(voidforge_replay_period_seconds{job=\"voidforge-server\"}[30s])) > 0)) or on() (max(last_over_time(voidforge_replay_period_seconds{job=\"voidforge-server\"}[30s])) * 0 - 1)",
+          "legendFormat": "verdict",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "no data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "off",
+                  "color": "text",
+                  "index": 0
+                },
+                "0": {
+                  "text": "none yet",
+                  "color": "text",
+                  "index": 1
+                },
+                "1": {
+                  "text": "verified",
+                  "color": "green",
+                  "index": 2
+                },
+                "2": {
+                  "text": "DIVERGED",
+                  "color": "red",
+                  "index": 3
+                },
+                "3": {
+                  "text": "REFUSED",
+                  "color": "red",
+                  "index": 4
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      },
+      "id": 22,
+      "gridPos": {
+        "x": 0,
+        "y": 82,
+        "w": 8,
+        "h": 6
+      },
+      "interval": "15s"
+    },
+    {
+      "type": "stat",
+      "title": "finding",
+      "description": "The sticky finding's seq, by kind (events, outcome, state_hash, snapshot, build, …): where replay first disagreed with the log. What differs is never in telemetry: run `just replay postgres --from <from> --to <to>` (RUNBOOK).\n\nEmpty until: an interval diverges or is refused (s7 `old`, slice 71's restage).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (kind) (last_over_time(voidforge_replay_finding{job=\"voidforge-server\"}[30s]))",
+          "legendFormat": "{{kind}} at seq",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      },
+      "id": 23,
+      "gridPos": {
+        "x": 8,
+        "y": 82,
+        "w": 8,
+        "h": 6
+      },
+      "interval": "15s"
+    },
+    {
+      "type": "stat",
+      "title": "coverage and the last interval",
+      "description": "Intervals between snapshots this build can verify, against those holding another build's records (skipped: on a dev checkout each commit is a new build, so coverage starts again after a rebuild), and the last run's interval (from and to snapshot seq).\n\nEmpty until: serve runs with the verifier on.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(voidforge_replay_intervals_verifiable{job=\"voidforge-server\"}[30s]))",
+          "legendFormat": "verifiable",
+          "range": false,
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(voidforge_replay_intervals_other_build{job=\"voidforge-server\"}[30s]))",
+          "legendFormat": "other build",
+          "range": false,
+          "instant": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(voidforge_replay_interval_from{job=\"voidforge-server\"}[30s]))",
+          "legendFormat": "last from",
+          "range": false,
+          "instant": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(voidforge_replay_interval_to{job=\"voidforge-server\"}[30s]))",
+          "legendFormat": "last to",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "no data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      },
+      "id": 24,
+      "gridPos": {
+        "x": 16,
+        "y": 82,
+        "w": 8,
+        "h": 6
+      },
+      "interval": "15s"
+    },
+    {
+      "type": "timeseries",
+      "title": "verifier: time since its last run, success and full pass",
+      "description": "Seconds since the verifier's last run ended (any result), its last verified run, and its last full pass over every verifiable interval. The verifier is stuck when the last run is older than five periods while serve is present (a gap here with serve present on vf-pipeline). Off (period 0) has no runs at all: the verdict panel says so.\n\nEmpty until: serve runs with the verifier on.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - max(voidforge_replay_last_attempt_timestamp_seconds{job=\"voidforge-server\"})",
+          "legendFormat": "last run",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - max(voidforge_replay_last_success_timestamp_seconds{job=\"voidforge-server\"})",
+          "legendFormat": "last verified",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - max(voidforge_replay_full_pass_timestamp_seconds{job=\"voidforge-server\"})",
+          "legendFormat": "last full pass",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "5 * max(voidforge_replay_period_seconds{job=\"voidforge-server\"} > 0)",
+          "legendFormat": "stuck above",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 25,
+      "gridPos": {
+        "x": 0,
+        "y": 88,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "verifier runs by result",
+      "description": "Runs per step by result (verified, diverged, refused, error, none), counted from each process's birth (D-081): never rate(). error is a run that couldn't verify (Postgres unreachable, a timeout); none, nothing of this build's to verify.\n\nEmpty until: serve runs with the verifier on.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (result) ((voidforge_replay_runs_total{job=\"voidforge-server\"} - voidforge_replay_runs_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_replay_runs_total{job=\"voidforge-server\"} unless voidforge_replay_runs_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval)))",
+          "legendFormat": "{{result}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "verified"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "diverged"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "refused"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "error"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "none"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 26,
+      "gridPos": {
+        "x": 12,
+        "y": 88,
+        "w": 12,
+        "h": 8
+      },
+      "interval": "1m"
     }
   ],
   "templating": {

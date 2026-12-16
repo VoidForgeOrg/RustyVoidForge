@@ -16,3 +16,4 @@ pub mod register;
 pub mod rules_view;
 pub mod serve;
 pub mod slow;
+pub mod verifier;
