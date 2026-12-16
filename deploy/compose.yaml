@@ -25,7 +25,7 @@ services:
     # writes nothing:
     # - the disk: available bytes and inodes at PGDATA (pg_wal is under it; no tablespaces), as
     #   the postgres user sees them, against VOIDFORGE_PG_MIN_FREE_MB (default 1024; a whole number
-#   without a leading zero, D-086) and 1%. A df
+    #   without a leading zero, D-086) and 1%. A df
     #   that fails or gives no number is unhealthy ("disk: the check failed: …"), never "full" or
     #   healthy; a filesystem with no inode count (`-` or 0, as btrfs gives) skips the inode test
     #   and says so. `set -u`: an unset variable fails the check;
@@ -172,7 +172,7 @@ services:
       - "127.0.0.1:4318:4318"   # OTLP HTTP
     # Voidforge's dashboards and absence rules (P7.5, D-080), beside the image's own provisioning
     # files, which they don't replace. Dashboards reload within 10 s; rules when Grafana starts
-    # (`docker compose restart otel-lgtm` keeps the data).
+    # (`docker compose -f deploy/compose.yaml restart otel-lgtm` keeps the data).
     volumes:
       - ./grafana/provisioning/dashboards/voidforge.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/voidforge.yaml:ro
       - ./grafana/provisioning/alerting/voidforge.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/voidforge.yaml:ro
