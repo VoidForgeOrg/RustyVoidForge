@@ -204,7 +204,7 @@ impl Pool {
     }
 }
 
-/// How long a caller that found no idle connection goes without one before it counts as waiting
+/// How long a caller goes without a connection (queued for one, or opening one) before it counts as waiting
 /// (D-083): longer than a hand-off from a connection being returned, shorter than any wait a
 /// player would notice.
 pub const WAITING_AFTER: std::time::Duration = std::time::Duration::from_millis(10);
@@ -345,8 +345,8 @@ fn instruments() -> &'static Instruments {
             .i64_observable_gauge("voidforge.db.pool.waiting")
             .with_unit("{request}")
             .with_description(
-                "Callers that found no idle connection and have waited over 10 ms for one \
-                 (opening one included): the peak of the last 20 to 30 s",
+                "Callers that have gone over 10 ms without a connection, queued for one or \
+                 opening one: the peak of the last 20 to 30 s",
             )
             .with_callback(|o| each_live(|pool, labels| o.observe(pool.waiting(), labels)))
             .build();
