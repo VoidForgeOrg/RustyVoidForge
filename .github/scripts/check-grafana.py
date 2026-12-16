@@ -282,8 +282,8 @@ def check(root, queries=None):
                 absence = kind == "absence"
                 # replay: serve's verifier's verdict (P7.6e, D-085), a symptom rule like these.
                 symptom = kind in ("errors", "progress", "replay")
-                if kind not in ("absence", "errors", "progress", "replay"):
-                    errors.append("%s: label voidforge isn't absence, errors, progress or replay"
+                if kind not in ("absence", "errors", "progress", "replay", "disk"):
+                    errors.append("%s: label voidforge isn't absence, errors, progress, replay or disk"
                                   % here)
                 if symptom and r.get("noDataState") != "NoData":
                     errors.append("%s: %s %s rule's noDataState isn't NoData: no traffic or "
