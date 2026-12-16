@@ -15,6 +15,8 @@ opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-proto = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }
+# RefusedPort's socket, bound and never listening (testing only).
+tokio = { workspace = true, optional = true, features = ["net"] }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
@@ -23,13 +25,15 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# RefusedPort in this crate's own tests.
+tokio = { workspace = true, features = ["net"] }
 opentelemetry-proto.workspace = true
 prost.workspace = true
 
 [features]
 # In-memory span and metric capture for other crates' tests (P5.1, D-064); never in a binary.
 # With it, a fake OTLP collector that decodes what a binary exported (P7.3, D-078).
-testing = ["opentelemetry_sdk/testing", "dep:opentelemetry-proto", "dep:prost"]
+testing = ["opentelemetry_sdk/testing", "dep:opentelemetry-proto", "dep:prost", "dep:tokio"]
 # The HTTP server metrics layer serve and the web record (P7.6a, D-081). Off by default, so the
 # bots and replay don't pull in axum.
 http = ["dep:axum"]

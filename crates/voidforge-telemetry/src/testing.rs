@@ -238,6 +238,8 @@ fn push_points(data: &AggregatedMetrics, out: &mut Vec<(f64, Vec<String>)>) {
 
 /// A fake OTLP/HTTP collector for tests of a real binary (P7.3, D-078): it records and decodes
 /// every export, and can answer at once, hold every request until released, or never answer.
+pub use crate::refused::RefusedPort;
+
 pub mod collector {
     use std::collections::HashMap;
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -501,16 +503,6 @@ pub mod collector {
             }
             out
         }
-    }
-
-    /// A base URL where nothing listens: an export to it is refused at once.
-    ///
-    /// # Panics
-    /// If no local port can be bound.
-    #[must_use]
-    pub fn refused_base() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
-        format!("http://{}", listener.local_addr().expect("local address"))
     }
 
     fn text_of(value: Option<&AnyValue>) -> String {
