@@ -72,7 +72,7 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total",
         "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total",
-        "voidforge_replay_runs_total")
+        "voidforge_replay_runs_total", "voidforge_leaderboard_failures_total")
 START = "voidforge_process_start_time_seconds"
 # serve's verifier's results and their fixed colours (P7.6e, D-085; RULING-3 F2): a panel split by
 # `result` draws each in its colour, never in the palette's series order (which drew verified red).

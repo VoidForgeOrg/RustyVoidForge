@@ -515,7 +515,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (kind) (rate(voidforge_host_step_duration_seconds_count[5m]))",
+          "expr": "sum by (kind) (rate(voidforge_host_step_duration_seconds_count{job=\"voidforge-server\"}[5m]))",
           "legendFormat": "{{kind}}",
           "range": true,
           "instant": false
@@ -570,7 +570,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, kind) (rate(voidforge_host_step_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, kind) (rate(voidforge_host_step_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
           "legendFormat": "p99 {{kind}}",
           "range": true,
           "instant": false
@@ -581,7 +581,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(voidforge_host_step_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(voidforge_host_step_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
           "legendFormat": "p50 {{kind}}",
           "range": true,
           "instant": false
@@ -624,7 +624,7 @@
     {
       "type": "timeseries",
       "title": "leaderboard failures",
-      "description": "Failed leaderboard builds per second (voidforge.leaderboard.failures), a board behind included. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots (slice 66's build check); a Postgres pause can't stage it (it ends serve)",
+      "description": "Failed leaderboard builds per interval (voidforge.leaderboard.failures), a board behind included, counted in the birth form (D-081), so a fresh serve's first failures show (the Phase 7 gate, R1's G-2). 'serve present' on vf-pipeline is the gap signal.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots (slice 66's build check); a Postgres pause can't stage it (it ends serve)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -636,7 +636,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(voidforge_leaderboard_failures_total[5m]))",
+          "expr": "sum((voidforge_leaderboard_failures_total{job=\"voidforge-server\"} - voidforge_leaderboard_failures_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_leaderboard_failures_total{job=\"voidforge-server\"} unless voidforge_leaderboard_failures_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval)))",
           "legendFormat": "failures/s",
           "range": true,
           "instant": false
@@ -644,7 +644,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "short",
           "custom": {
             "spanNulls": false,
             "insertNulls": false,
@@ -740,7 +740,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(voidforge_host_append_duration_seconds_count[5m]))",
+          "expr": "sum(rate(voidforge_host_append_duration_seconds_count{job=\"voidforge-server\"}[5m]))",
           "legendFormat": "appends/s",
           "range": true,
           "instant": false
@@ -751,7 +751,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(voidforge_host_append_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(voidforge_host_append_duration_seconds_bucket{job=\"voidforge-server\"}[5m])))",
           "legendFormat": "p99",
           "range": true,
           "instant": false
@@ -1447,7 +1447,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - max(voidforge_replay_last_attempt_timestamp_seconds{job=\"voidforge-server\"})",
+          "expr": "time() - max(last_over_time(voidforge_replay_last_attempt_timestamp_seconds{job=\"voidforge-server\"}[30s]))",
           "legendFormat": "last run",
           "range": true,
           "instant": false
@@ -1458,7 +1458,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - max(voidforge_replay_last_success_timestamp_seconds{job=\"voidforge-server\"})",
+          "expr": "time() - max(last_over_time(voidforge_replay_last_success_timestamp_seconds{job=\"voidforge-server\"}[30s]))",
           "legendFormat": "last verified",
           "range": true,
           "instant": false
@@ -1469,7 +1469,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - max(voidforge_replay_full_pass_timestamp_seconds{job=\"voidforge-server\"})",
+          "expr": "time() - max(last_over_time(voidforge_replay_full_pass_timestamp_seconds{job=\"voidforge-server\"}[30s]))",
           "legendFormat": "last full pass",
           "range": true,
           "instant": false
@@ -1480,7 +1480,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "5 * max(voidforge_replay_period_seconds{job=\"voidforge-server\"} > 0)",
+          "expr": "5 * max(last_over_time(voidforge_replay_period_seconds{job=\"voidforge-server\"}[30s]) > 0)",
           "legendFormat": "stuck above",
           "range": true,
           "instant": false
@@ -1518,7 +1518,8 @@
         "y": 88,
         "w": 12,
         "h": 8
-      }
+      },
+      "interval": "15s"
     },
     {
       "type": "timeseries",
