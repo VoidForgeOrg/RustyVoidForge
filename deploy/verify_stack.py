@@ -4,7 +4,8 @@ container, with one dex issuer for both (decision log D-014, D-015). `just up` r
 `docker compose up --wait`; `just status` runs it on its own.
 
 Checks:
-  compose    postgres, dex and otel-lgtm are running and healthy; dex-db ran and exited 0
+  compose    postgres, dex, the collector and otel-lgtm are running and healthy; dex-db ran and
+             exited 0; the collector's fluent port is published on 127.0.0.1 only
   postgres   a TCP connection from the host, and `select 1` through psql in the container
   dex store  the `dex` database exists, is owned by the `dex` role and holds dex's tables, and
              the signing key dex serves in its JWKS is the one stored there: the running dex uses
@@ -23,6 +24,10 @@ Checks:
   otel-lgtm  Grafana's health API, an OTLP/HTTP trace export accepted, and OTLP/gRPC answering
              HTTP/2 on 127.0.0.1:4317 (the same SETTINGS check as dex's gRPC: a bare connect
              succeeds against a paused collector, P7.3's G0.3, D-078)
+  collector  the stack's second collector (P7.6d, D-084) reaches Postgres: Prometheus holds its
+             connection count, both connection limits and the data disk's free space from the
+             last 30 s (a running collector that can't reach Postgres fails here, not on the
+             dashboard)
 
 Usage: verify_stack.py   (run from the repository root)
 Exit codes: 0 all checks passed, 1 a check failed, 2 could not check (docker or compose missing).
@@ -42,7 +47,7 @@ import urllib.request
 from http.cookiejar import CookieJar  # by name: this module's http() shadows the package
 
 COMPOSE = ["docker", "compose", "-f", "deploy/compose.yaml"]
-SERVICES = ["postgres", "dex", "otel-lgtm"]
+SERVICES = ["postgres", "dex", "collector", "otel-lgtm"]
 ISSUER = "http://localhost:5556/dex"
 CI_CONFIG = os.environ.get("DEX_CONFIG", "config.yaml") == "config.ci.yaml"
 PROBE_IMAGE = "curlimages/curl:8.16.0@sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6"
@@ -132,6 +137,14 @@ def check_compose():
             fail("compose: %s is %s/%s" % (service, row.get("State"), row.get("Health") or "no health"))
         else:
             ok("compose: %s running and healthy (%s)" % (service, row.get("Image")))
+    row = by_service.get("collector") or {}
+    published = {(p.get("URL"), p.get("PublishedPort")) for p in row.get("Publishers") or []
+                 if p.get("PublishedPort")}
+    if published and published != {("127.0.0.1", 24224)}:
+        fail("compose: the collector publishes %s, not 127.0.0.1:24224 only (D-084)"
+             % sorted(published))
+    elif published:
+        ok("compose: the collector's fluent port is on 127.0.0.1:24224 only")
     row = by_service.get("dex-db")
     if row is None:
         fail("compose: dex-db has no container (it creates dex's database, D-071)")
@@ -407,6 +420,35 @@ def check_otel():
     check_grafana_provisioning()
 
 
+def check_collector():
+    """The stack's collector reaches Postgres and the data disk (P7.6d, D-084), by its series in
+    Prometheus, through Grafana's datasource proxy; its first scrape is due 10 s after it starts."""
+    want = {
+        "connections": 'count(last_over_time(voidforge_postgres_connections{job="postgres"}[30s]))',
+        "limits": 'count(last_over_time(voidforge_postgres_connections_limit{job="postgres"}[30s]))',
+        "free space": 'count(last_over_time(system_filesystem_usage_bytes{job="postgres", '
+                      'state="free"}[30s]))',
+    }
+    need = {"connections": 1, "limits": 2, "free space": 1}
+    got = {}
+    for _ in range(30):
+        for name, query in want.items():
+            status, body, _ = http("http://localhost:3000/api/datasources/proxy/uid/prometheus/api/v1/query?"
+                                   + urllib.parse.urlencode({"query": query}))
+            result = json.loads(body)["data"]["result"] if status == 200 else []
+            got[name] = int(float(result[0]["value"][1])) if result else 0
+        if all(got[k] >= v for k, v in need.items()):
+            break
+        time.sleep(1)
+    missing = [k for k, v in need.items() if got.get(k, 0) < v]
+    if missing:
+        fail("collector: Prometheus has no recent %s from the stack's collector (got %s): see "
+             "`just logs collector`" % (", ".join(missing), got))
+    else:
+        ok("collector: Postgres's connections, both limits and the data disk's free space reach "
+           "Prometheus")
+
+
 def check_grafana_provisioning():
     """Voidforge's dashboards and alert rules are provisioned, from the mounted files, in one
     folder titled Voidforge (P7.5, D-080; QA's F2): a missing mount fails `just up` instead of
@@ -464,10 +506,11 @@ def main():
     check_dex_grpc()
     check_container_view(kids)
     check_otel()
+    check_collector()
     if failures:
         print("error: %d stack check(s) failed" % len(failures), file=sys.stderr)
         return 1
-    print("ok: the local stack is healthy: postgres, dex (issuer %s, host and container; its Postgres store; gRPC on 127.0.0.1:5557) and otel-lgtm" % ISSUER)
+    print("ok: the local stack is healthy: postgres, dex (issuer %s, host and container; its Postgres store; gRPC on 127.0.0.1:5557), the collector and otel-lgtm" % ISSUER)
     return 0
 
 

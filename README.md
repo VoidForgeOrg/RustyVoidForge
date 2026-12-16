@@ -20,7 +20,7 @@ The project is in Phase 0 (Foundations) of the [Technical Plan](docs/Voidforge%2
 
 ## Local stack
 
-Postgres, dex and Grafana otel-lgtm run under Docker Compose. You need Docker with the Compose plugin and [just](https://github.com/casey/just), at the versions in the [version table](docs/versions.md).
+Postgres, dex, Grafana otel-lgtm and a collector for Postgres and dex run under Docker Compose. You need Docker with the Compose plugin and [just](https://github.com/casey/just), at the versions in the [version table](docs/versions.md).
 
 ```sh
 just up        # start, wait until healthy, verify every service by effect
