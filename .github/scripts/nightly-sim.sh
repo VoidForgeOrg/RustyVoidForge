@@ -6,7 +6,8 @@
 #   3. creates this run's scratch database, voidforge_nightly_<time>_<pid> (only that prefix; a
 #      leftover is dropped only when no session on the server holds it or uses it), and seeds a
 #      universe for eight players on the fast rules;
-#   4. starts serve on it (exporting to the collector as service.instance.id=<run>);
+#   4. starts serve on it (exporting to the collector, tagged voidforge.nightly.run=<run>: serve's own
+#      service.instance.id is a UUID per start, G1.1; issue #91);
 #   5. runs `voidforge-bots sim` for SIM_MINUTES (default 30: about 10.7 v0 weeks);
 #   6. stops serve with one SIGTERM, which must exit 0;
 #   7. verifies the log with `voidforge-replay postgres` from the earliest snapshot (every later
@@ -180,7 +181,7 @@ VOIDFORGE_DATABASE_URL="$url_base/$db" "$bin/voidforge-server" seed --seed 20261
     --rules rules/v0-fast.toml > "$log_dir/seed.log" 2>&1 || finish failed "seed failed (see $log_dir/seed.log)"
 
 # 4. serve, as a host process (never through just or cargo run: D-050 I5).
-OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$run" VOIDFORGE_DATABASE_URL="$url_base/$db" \
+OTEL_RESOURCE_ATTRIBUTES="voidforge.nightly.run=$run" VOIDFORGE_DATABASE_URL="$url_base/$db" \
     "$bin/voidforge-server" serve --rules rules/v0-fast.toml --bind 127.0.0.1:0 --issuer "$issuer" \
     > "$log_dir/serve.log" 2>&1 &
 serve_pid=$!

@@ -5,6 +5,10 @@ or with samples but a missing quantile series, fails instead of reading as fast;
 Prometheus is exit 3 (infrastructure). Slice 53: every kind of failed query (an HTTP error, a
 cut-off body, HTML, a bad status line, the wrong JSON) is exit 3 when it lasts to the deadline,
 and a read that recovers before it passes, or fails on a bound as it would have (A1, R1-1).
+Issue #91: the stub holds serve's series under its own UUID only (the `instance` label from e7d2f27
+on, G1.1) and finds that start through `target_info`'s `voidforge_nightly_run`, as Prometheus does;
+a check selecting `instance="<run>"` again fails the first case. No serve for the run, another run's
+serve only, or two starts for the run fail.
 
 Usage: test-nightly-latency.py
 Exit codes: 0 every case passed; 1 one failed.
@@ -16,6 +20,7 @@ import os
 import subprocess
 import sys
 import threading
+import re
 import time
 import urllib.parse
 
@@ -57,7 +62,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
             return fault(self, FAULT["kind"])
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["query"][0]
         s = SCENARIO
-        if "_count" in q:
+        selected = re.search(r'instance="([^"]*)"', q)
+        if q.startswith("target_info"):
+            run = re.search(r'voidforge_nightly_run="([^"]*)"', q)
+            result = vector([(t, 1) for t in s.get("targets", TARGETS)
+                             if run and t.get("voidforge_nightly_run") == run.group(1)])
+        elif not selected or selected.group(1) != UUID:
+            result = []  # Prometheus has serve's series under its UUID only (issue #91).
+        elif "_count" in q:
             if "step" in q:
                 result = vector([({"kind": k}, n) for k, n in s["steps"].items()])
             else:
@@ -84,6 +96,11 @@ def read(base, bounds, wait="0"):
                        capture_output=True, text=True, timeout=60)
     return p.returncode, p.stdout + p.stderr
 
+
+UUID = "01a27e7d-244c-70fe-9052-8ebf6d2547c7"  # serve's own service.instance.id (G1.1)
+TARGETS = [{"__name__": "target_info", "job": "voidforge-server", "instance": UUID,
+            "service_instance_id": UUID, "voidforge_nightly_run": "run1"}]
+OTHER = dict(TARGETS[0], instance="01a27e7e-0000-7000-8000-000000000000", voidforge_nightly_run="run0")
 
 GOOD = {
     "steps": {"command": 900, "advance": 400}, "appends": 1200,
@@ -119,6 +136,13 @@ CASES = [
     ("a kind with samples but no quantile fails", with_(step={"advance": GOOD["step"]["advance"]}), BOUNDS, 1,
      "no quantile for step command"),
     ("a missing quantile fails without bounds too", with_(step={}), [], 1, "no quantile for step"),
+    # Issue #91: the run's serve is found by voidforge_nightly_run, and read under its UUID.
+    ("the run's serve is read under its own UUID", GOOD, BOUNDS, 0, f'"instance": "{UUID}"'),
+    ("another run's serve beside it is not read", with_(targets=[OTHER, *TARGETS]), BOUNDS, 0, f'"instance": "{UUID}"'),
+    ("no serve for the run fails, not fast", with_(targets=[]), BOUNDS, 1, "no serve with voidforge_nightly_run=run1"),
+    ("another run's serve only fails", with_(targets=[OTHER]), BOUNDS, 1, "no serve with voidforge_nightly_run=run1"),
+    ("two serve starts for the run fail", with_(targets=[*TARGETS, dict(OTHER, voidforge_nightly_run="run1")]),
+     BOUNDS, 1, "more than one serve start for run run1"),
     ("no append quantile fails", with_(append={"p50": "NaN", "p99": "NaN"}), BOUNDS, 1, "append p50, append p99"),
 ]
 
