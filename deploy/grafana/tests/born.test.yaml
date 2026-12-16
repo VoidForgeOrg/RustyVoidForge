@@ -1,0 +1,124 @@
+# Counting from birth (P7.6a, D-081), tested offline with promtool against the committed queries.
+# check-grafana.py --promtool records vf-api-5xx's A and B as `rule_a` and `rule_b`, and vf-api's
+# '5xx by status and cause' at a 1-minute step as `panel_5xx`, then runs these cases. Each sample
+# is 10 s; a process's `voidforge_process_start_time_seconds` is its start in seconds from 0.
+# A first burst counts (P-0); a total Prometheus missed during a gap or a recreate never does
+# (QA's F1); a label set new inside a running process counts; a late first export still counts (R1-1).
+rule_files: [rules.yaml]
+evaluation_interval: 10s
+tests:
+  - name: a fresh process's first burst counts
+    interval: 10s
+    input_series:
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p1"}'
+        values: '_x60 595+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p1", http_response_status_code="500", error_type="dex_timeout"}'
+        values: '_x60 3+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p1", http_response_status_code="200"}'
+        values: '_x60 40+10x60'
+    promql_expr_test:
+      - expr: rule_a
+        eval_time: 11m
+        exp_samples: [{labels: 'rule_a', value: 3}]
+      - expr: rule_b
+        eval_time: 11m
+        exp_samples: [{labels: 'rule_b', value: 103}]
+      - expr: panel_5xx
+        eval_time: 10m30s
+        exp_samples: [{labels: 'panel_5xx{http_response_status_code="500", error_type="dex_timeout"}', value: 3}]
+
+  - name: an 8-minute gap in Prometheus never reads an old total as new
+    interval: 10s
+    input_series:
+      # serve runs throughout, started at 0; three 500s at 100 s; Prometheus misses 600 s to 1080 s.
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p2"}'
+        values: '0+0x59 _x48 0+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p2", http_response_status_code="500", error_type="dex_timeout"}'
+        values: '_x10 3+0x49 _x48 3+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p2", http_response_status_code="200"}'
+        values: '0+10x59 _x48 1080+10x60'
+    promql_expr_test:
+      # From the restart of the counting (1080 s) to 5 minutes after: no old total. A is empty
+      # (NoData) until the 5-minute offset has a sample again.
+      - expr: rule_a
+        eval_time: 21m
+        exp_samples: []
+      - expr: rule_a
+        eval_time: 22m50s
+        exp_samples: []
+      - expr: rule_a
+        eval_time: 24m
+        exp_samples: [{labels: 'rule_a', value: 0}]
+      - expr: panel_5xx
+        eval_time: 18m30s
+        exp_samples: []
+
+  - name: a recreated Prometheus never reads an old total as new
+    interval: 10s
+    input_series:
+      # serve started at 0; Prometheus's history begins at 600 s with its lifetime totals.
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p3"}'
+        values: '_x60 0+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p3", http_response_status_code="500", error_type="dex_timeout"}'
+        values: '_x60 3+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p3", http_response_status_code="200"}'
+        values: '_x60 65000+0x60'
+    promql_expr_test:
+      - expr: rule_a
+        eval_time: 11m
+        exp_samples: []
+      - expr: rule_b
+        eval_time: 11m
+        exp_samples: []
+      - expr: panel_5xx
+        eval_time: 10m30s
+        exp_samples: []
+
+  - name: a label set new inside a running process counts
+    interval: 10s
+    input_series:
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p4"}'
+        values: '0+0x120'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p4", http_response_status_code="500", error_type="panic"}'
+        values: '_x90 2+0x30'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p4", http_response_status_code="200"}'
+        values: '0+10x120'
+    promql_expr_test:
+      - expr: rule_a
+        eval_time: 16m
+        exp_samples: [{labels: 'rule_a', value: 2}]
+      - expr: panel_5xx
+        eval_time: 15m30s
+        exp_samples: [{labels: 'panel_5xx{http_response_status_code="500", error_type="panic"}', value: 2}]
+
+  # R1-1: a process's first export is due 10 s after it starts, and comes later under CPU
+  # pressure. With the slack at 15 s, a first export 25 s late left the 1-minute panel's birth
+  # window shorter than one step, and the burst was never drawn. At 60 s both cases below pass;
+  # check-grafana's self-test shows the 15 s form fails them.
+  - name: a first export 25 s late still counts
+    interval: 10s
+    input_series:
+      # started at 585 s; first exported at 610 s with three 500s already in it.
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p5"}'
+        values: '_x61 585+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p5", http_response_status_code="500", error_type="dex_timeout"}'
+        values: '_x61 3+0x60'
+    promql_expr_test:
+      - expr: panel_5xx
+        eval_time: 11m
+        exp_samples: [{labels: 'panel_5xx{http_response_status_code="500", error_type="dex_timeout"}', value: 3}]
+      - expr: rule_a
+        eval_time: 14m
+        exp_samples: [{labels: 'rule_a', value: 3}]
+
+  - name: a first export 55 s late still counts
+    interval: 10s
+    input_series:
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p6"}'
+        values: '_x61 555+0x60'
+      - series: 'http_server_request_duration_seconds_count{job="voidforge-server", instance="p6", http_response_status_code="500", error_type="dex_timeout"}'
+        values: '_x61 3+0x60'
+    promql_expr_test:
+      - expr: panel_5xx
+        eval_time: 11m
+        exp_samples: [{labels: 'panel_5xx{http_response_status_code="500", error_type="dex_timeout"}', value: 3}]

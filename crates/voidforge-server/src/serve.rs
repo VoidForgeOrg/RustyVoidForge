@@ -1210,11 +1210,14 @@ async fn start(
     })?;
     let (drain, drain_rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
-        axum::serve(listener, api::fenced(api::router(state), gate))
-            .with_graceful_shutdown(async {
-                let _ = drain_rx.await;
-            })
-            .await
+        axum::serve(
+            listener,
+            api::metered(api::fenced(api::router(state), gate)),
+        )
+        .with_graceful_shutdown(async {
+            let _ = drain_rx.await;
+        })
+        .await
     });
     Ok(Started {
         task,

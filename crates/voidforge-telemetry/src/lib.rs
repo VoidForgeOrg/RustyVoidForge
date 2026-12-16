@@ -109,6 +109,23 @@ struct Exporter {
     logs: SdkLoggerProvider,
     /// Each signal's export results (G0.1).
     watches: Vec<std::sync::Arc<watch::Watch>>,
+    /// `voidforge.process.start_time`, observed at every export (P7.6a, D-081).
+    _started: metrics::ObservableGauge<f64>,
+}
+
+/// The metric naming when this process started, in Unix seconds: constant for the process, and
+/// exported every [`METRICS_EVERY`] with its `instance`. A dashboard counting from a series'
+/// birth needs it to tell a new process from a gap in Prometheus (P7.6a QA's F1, D-081).
+pub const START_TIME_METRIC: &str = "voidforge.process.start_time";
+
+/// This process's start, as [`START_TIME_METRIC`] reports it: when telemetry was first built.
+fn started_unix_s() -> f64 {
+    static STARTED: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
+    })
 }
 
 /// Initializes telemetry for the binary named `service_name`, which becomes the OpenTelemetry
@@ -612,6 +629,13 @@ fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
                 .build(),
         )
         .build();
+    let started = started_unix_s();
+    let _started = metrics::MeterProvider::meter(&meters, "voidforge-telemetry")
+        .f64_observable_gauge(START_TIME_METRIC)
+        .with_unit("s")
+        .with_description("When this process started, in Unix seconds")
+        .with_callback(move |gauge| gauge.observe(started, &[]))
+        .build();
     // The SDK's batch defaults: a queue of 2,048 that drops when full, so recording never waits.
     let logs = SdkLoggerProvider::builder()
         .with_resource(resource)
@@ -623,6 +647,7 @@ fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
         meters,
         logs,
         watches: watches.into(),
+        _started,
     })
 }
 
@@ -637,6 +662,9 @@ pub fn meter(name: &'static str) -> metrics::Meter {
 
 #[cfg(feature = "testing")]
 pub mod testing;
+
+#[cfg(feature = "http")]
+pub mod http;
 
 #[cfg(test)]
 mod tests {
@@ -787,6 +815,29 @@ mod tests {
                 resource_of(metrics.resource_metrics[0].resource.as_ref()),
                 resource_of(logs.resource_logs[0].resource.as_ref()),
             ];
+            // P7.6a (D-081): every export names when the process started.
+            let start = metrics
+                .resource_metrics
+                .iter()
+                .flat_map(|r| &r.scope_metrics)
+                .flat_map(|s| &s.metrics)
+                .find(|m| m.name == START_TIME_METRIC)
+                .expect("the start-time gauge");
+            assert_eq!(start.unit, "s");
+            let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Gauge(g)) = &start.data
+            else {
+                panic!("a gauge: {start:?}");
+            };
+            let Some(opentelemetry_proto::tonic::metrics::v1::number_data_point::Value::AsDouble(
+                v,
+            )) = g.data_points[0].value
+            else {
+                panic!("a double: {g:?}");
+            };
+            assert!(
+                (v - started_unix_s()).abs() < f64::EPSILON && v > 1.7e9,
+                "{v}"
+            );
             for attrs in exported {
                 // G1.1 (D-078): one instance ID, the same on every signal of the process.
                 assert_eq!(attrs[INSTANCE_KEY], instance_id());

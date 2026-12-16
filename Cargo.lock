@@ -3049,6 +3049,7 @@ dependencies = [
 name = "voidforge-telemetry"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",

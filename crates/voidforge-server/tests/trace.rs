@@ -103,3 +103,56 @@ async fn without_a_traceparent_or_with_a_malformed_one_the_request_is_a_root() {
         );
     }
 }
+
+/// P7.6a (D-081; R1's bar 4): a refused request's span carries the wire's `error.code`, and a
+/// 5xx its closed cause as `error.type`; the status stays an int.
+#[tokio::test]
+async fn a_refused_request_s_span_names_its_code_and_a_5xx_its_cause() {
+    use voidforge_api_types::error::ErrorCode;
+    use voidforge_server::api::error::ApiError;
+    async fn traced_refusal(
+        axum::extract::Path(id): axum::extract::Path<u32>,
+    ) -> Result<String, ApiError> {
+        let trace = voidforge_telemetry::trace_id(&tracing::Span::current()).unwrap_or_default();
+        Err(if id == 1 {
+            ApiError::new(ErrorCode::NoFreeHomeworld, trace)
+        } else {
+            ApiError::new(ErrorCode::Internal, trace).with_cause("dex_timeout")
+        })
+    }
+    let captured = capture();
+    let app: Router = layered(Router::new().route("/refuse/{id}", get(traced_refusal)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (id, status, code, cause) in [
+        (1, 422, "no_free_homeworld", None),
+        (2, 500, "internal", Some("dex_timeout")),
+    ] {
+        let r = reqwest::get(format!("http://{addr}/refuse/{id}"))
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), status);
+        let body: serde_json::Value = r.json().await.unwrap();
+        let trace = body["message"].as_str().unwrap().to_owned();
+        let spans = captured.trace(&trace);
+        let request = spans.iter().find(|s| s.name == "api.request").unwrap();
+        let attr = |k: &str| {
+            request
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == k)
+                .map(|kv| kv.value.clone())
+        };
+        assert_eq!(
+            attr("error.code").map(|v| v.to_string()).as_deref(),
+            Some(code)
+        );
+        assert_eq!(attr("error.type").map(|v| v.to_string()).as_deref(), cause);
+        assert!(
+            matches!(attr("http.response.status_code"), Some(voidforge_telemetry::testing::Value::I64(s)) if s == i64::from(status)),
+            "{:?}",
+            attr("http.response.status_code")
+        );
+    }
+}

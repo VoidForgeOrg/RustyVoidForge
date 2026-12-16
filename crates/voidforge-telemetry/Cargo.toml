@@ -8,6 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+axum = { workspace = true, optional = true }
 opentelemetry.workspace = true
 opentelemetry-appender-tracing.workspace = true
 opentelemetry-otlp.workspace = true
@@ -29,6 +30,9 @@ prost.workspace = true
 # In-memory span and metric capture for other crates' tests (P5.1, D-064); never in a binary.
 # With it, a fake OTLP collector that decodes what a binary exported (P7.3, D-078).
 testing = ["opentelemetry_sdk/testing", "dep:opentelemetry-proto", "dep:prost"]
+# The HTTP server metrics layer serve and the web record (P7.6a, D-081). Off by default, so the
+# bots and replay don't pull in axum.
+http = ["dep:axum"]
 
 [lints]
 workspace = true

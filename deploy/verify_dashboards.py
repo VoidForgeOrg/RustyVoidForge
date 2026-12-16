@@ -14,10 +14,12 @@ outage shorter than the step plus the window would draw as no gap (QA's F1).
 Per panel it prints `data`, `zero` (every value 0), `empty` or `ERROR`. A panel whose description has "Empty until:"
 names the safe test event that fills it: a healthy bot run leaves it empty, and that is not a
 failure unless --all asks for every panel's data (after QA has fired each test event). It fails
-on any ERROR, on an empty panel not so marked, and on a rule query that returns nothing (each
-ends in `or vector(0)`). With --all, a marked panel needs a non-zero value, not just a series.
+on any ERROR, on an empty panel not so marked, and on an absence rule query that returns nothing
+(each ends in `or vector(0)`); an errors rule's query may be empty (NoData without traffic,
+D-081). With --all, a marked panel needs a non-zero value, not just a series. `$__interval` is
+the panel's step; `$player` is --player's UUID, else empty.
 
-Usage: verify_dashboards.py [--minutes N] [--all] [--grafana URL]
+Usage: verify_dashboards.py [--minutes N] [--all] [--grafana URL] [--player UUID]
 """
 
 import json
@@ -33,6 +35,8 @@ import urllib.request
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The vf-api `player` variable's value (--player UUID); empty matches no player.
+PLAYER = sys.argv[sys.argv.index("--player") + 1] if "--player" in sys.argv else ""
 
 
 def get(url):
@@ -66,7 +70,10 @@ def run(grafana, target, ds, start, end, step=15):
     """(state, detail) for one target: state is data, empty or error."""
     proxy = grafana + "/api/datasources/proxy/uid/"
     if ds == "prometheus":
-        q = {"query": target["expr"], "start": start, "end": end, "step": step}
+        # Grafana's $__interval is the step it renders at (P7.6a's count-from-birth panels).
+        expr = target["expr"].replace("$__interval_ms", "%d" % (math.ceil(step) * 1000))
+        expr = expr.replace("$__interval", "%ds" % math.ceil(step))
+        q = {"query": expr, "start": start, "end": end, "step": step}
         status, body = get(proxy + "prometheus/api/v1/query_range?" + urllib.parse.urlencode(q))
         if status != 200 or body.get("status") != "success":
             return "error", body.get("error", status)
@@ -86,12 +93,17 @@ def run(grafana, target, ds, start, end, step=15):
         state = "empty" if not values else ("data" if nonzero(values) else "zero")
         return state, "%d streams/series, %d values" % (len(result), len(values))
     if ds == "tempo":
-        q = {"q": target["query"], "start": int(start), "end": int(end), "limit": 20}
+        q = {"q": target["query"].replace("$player", PLAYER), "start": int(start),
+             "end": int(end), "limit": 20}
+        if target.get("spss"):
+            q["spss"] = target["spss"]
         status, body = get(proxy + "tempo/api/search?" + urllib.parse.urlencode(q))
         if status != 200 or "traces" not in body:
             return "error", body.get("error", body if status == 200 else status)
         n = len(body["traces"])
-        return ("data" if n else "empty"), "%d traces" % n
+        spans = sum(len(ss.get("spans", [])) for t in body["traces"]
+                    for ss in t.get("spanSets") or [t.get("spanSet") or {}])
+        return ("data" if n else "empty"), "%d traces, %d spans" % (n, spans)
     return "error", "unknown datasource %s" % ds
 
 
@@ -164,7 +176,10 @@ def main():
                     continue
                 values = [s["value"][1] for s in body["data"]["result"]]
                 print("   %-5s %s/%s: %s" % ("data" if values else "empty", r["uid"], d["refId"], values))
-                if not values:
+                # An errors rule (P7.6a, D-081) is NoData without traffic, on purpose.
+                if not values and (r.get("labels") or {}).get("voidforge") == "errors":
+                    print("         (NoData: under 20 requests in 5 minutes)")
+                elif not values:
                     failures.append("%s %s: no value (or vector(0) should give one)"
                                     % (r["uid"], d["refId"]))
     status, body = get(grafana + "/api/prometheus/grafana/api/v1/rules")

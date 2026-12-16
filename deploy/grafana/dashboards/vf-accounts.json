@@ -1,7 +1,7 @@
 {
   "uid": "vf-accounts",
   "title": "Voidforge: registration and login",
-  "description": "From the fixed log lines until P7.6a's metrics. Bots log in through dex's password grant, not the web: the login and registration panels fill from the web walk (web-login.py --invite). Rate-limited WARNs are counted as events, from their `count` field (D-079).",
+  "description": "Registration from serve's metrics, logins from the web's (P7.6a, D-081). Bots log in through dex's password grant, not the web: the login and registration panels fill from the web walk (web-login.py --invite). Each panel names its one source. Counted from each series' birth, so a new process's first burst counts, but never a total Prometheus missed during a gap: `(X - X offset w) or ((X unless X offset w) and on(instance) (a process started within w, or seen w ago))`, never rate() (D-081).",
   "tags": [
     "voidforge"
   ],
@@ -18,7 +18,7 @@
     {
       "type": "timeseries",
       "title": "players joined",
-      "description": "'player joined': a new player's first homeworld.",
+      "description": "Source: the 'player joined' log line (no counter): a new player's first homeworld.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -73,51 +73,22 @@
     {
       "type": "timeseries",
       "title": "web logins by outcome",
-      "description": "The web app's login lines: started (sent to dex), completed, callback refused, expired.\n\nEmpty until: the web walk (web-login.py); refused: its replayed and tampered callbacks",
+      "description": "Source: `voidforge.web.logins`. started (sent to dex), completed, refused (by closed reason), failed (the web's own 500), busy (the session store full), and session_expired (a page load found the login past its expiry). An abandoned login has no event: see the next panel.\n\nEmpty until: the web walk (web-login.py); refused: its replayed and tampered callbacks",
       "datasource": {
-        "type": "loki",
-        "uid": "loki"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "loki"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"a login started\" [$__auto]))",
-          "legendFormat": "started",
-          "queryType": "range"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"a login completed\" [$__auto]))",
-          "legendFormat": "completed",
-          "queryType": "range"
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"a login callback was refused\" [$__auto]))",
-          "legendFormat": "callback refused",
-          "queryType": "range"
-        },
-        {
-          "refId": "D",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum (count_over_time({service_name=\"voidforge-web\"} |= \"the login expired\" [$__auto]))",
-          "legendFormat": "expired",
-          "queryType": "range"
+          "expr": "sum by (step, outcome, reason) (((voidforge_web_logins_total{job=\"voidforge-web\"} - voidforge_web_logins_total{job=\"voidforge-web\"} offset $__interval) or ((voidforge_web_logins_total{job=\"voidforge-web\"} unless voidforge_web_logins_total{job=\"voidforge-web\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "{{step}} {{outcome}} {{reason}}",
+          "range": true,
+          "instant": false
         }
       ],
       "fieldConfig": {
@@ -147,6 +118,7 @@
           "sort": "none"
         }
       },
+      "interval": "1m",
       "id": 2,
       "gridPos": {
         "x": 12,
@@ -157,44 +129,34 @@
     },
     {
       "type": "timeseries",
-      "title": "registrations",
-      "description": "Logins created by registration, and failed registrations by outcome (D-079).\n\nEmpty until: the web walk with --invite",
+      "title": "logins completed per login started, last 30 minutes",
+      "description": "Source: `voidforge.web.logins`. A wrong password or a stopped dex never comes back to the web, so abandonment is completed against started: well under 1 means logins are being abandoned.\n\nEmpty until: the web walk (web-login.py)",
       "datasource": {
-        "type": "loki",
-        "uid": "loki"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "loki"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "expr": "sum (count_over_time({service_name=\"voidforge-server\"} |= \"registration created a login\" [$__auto]))",
-          "legendFormat": "created",
-          "queryType": "range"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum by (outcome) (count_over_time({service_name=\"voidforge-server\"} |= \"registration failed\" [$__auto]))",
-          "legendFormat": "failed: {{outcome}}",
-          "queryType": "range"
+          "expr": "sum(((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} - voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} offset 30m) or ((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} unless voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} offset 30m) and on(instance) ((time() - voidforge_process_start_time_seconds < 1800 + 60) or voidforge_process_start_time_seconds offset 30m)))) / sum(((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} - voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} offset 30m) or ((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} unless voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} offset 30m) and on(instance) ((time() - voidforge_process_start_time_seconds < 1800 + 60) or voidforge_process_start_time_seconds offset 30m))))",
+          "legendFormat": "completed / started",
+          "range": true,
+          "instant": false
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percentunit",
           "custom": {
             "spanNulls": false,
             "insertNulls": false,
             "showPoints": "auto",
             "lineWidth": 1,
-            "fillOpacity": 60,
-            "drawStyle": "bars"
+            "fillOpacity": 10
           },
           "noValue": "no data",
           "min": 0
@@ -212,6 +174,7 @@
           "sort": "none"
         }
       },
+      "interval": "1m",
       "id": 3,
       "gridPos": {
         "x": 0,
@@ -222,32 +185,23 @@
     },
     {
       "type": "timeseries",
-      "title": "refused registrations",
-      "description": "Refused registrations by code, and those over the global cap, as events (the `count` field; the last window's count can be lost at exit, D-079).\n\nEmpty until: the web walk's wrong invite (invalid_invite)",
+      "title": "registrations created",
+      "description": "Source: the request duration histogram's count, `/register`'s 201s.\n\nEmpty until: the web walk with --invite",
       "datasource": {
-        "type": "loki",
-        "uid": "loki"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "loki"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "expr": "sum by (code) (sum_over_time({service_name=\"voidforge-server\"} |= \"registrations were refused\" | unwrap count [$__auto]))",
-          "legendFormat": "{{code}}",
-          "queryType": "range"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "expr": "sum (sum_over_time({service_name=\"voidforge-server\"} |= \"registration over the global cap\" | unwrap count [$__auto]))",
-          "legendFormat": "over the global cap",
-          "queryType": "range"
+          "expr": "sum(((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "created",
+          "range": true,
+          "instant": false
         }
       ],
       "fieldConfig": {
@@ -277,6 +231,7 @@
           "sort": "none"
         }
       },
+      "interval": "1m",
       "id": 4,
       "gridPos": {
         "x": 12,
@@ -287,22 +242,23 @@
     },
     {
       "type": "timeseries",
-      "title": "joins refused: the universe is full",
-      "description": "'a join found no free homeworld', as events.\n\nEmpty until: a full universe",
+      "title": "refused registrations by code",
+      "description": "Source: `voidforge.register.refusals`, by closed code: the wire's code, or the finer cause (in_flight, dex_unavailable, dex_timeout, create_timeout, dex_unknown, ...). The invite flood's and the cap's WARNs count the same events from the same call (D-081).\n\nEmpty until: the web walk's wrong invite (invalid_invite)",
       "datasource": {
-        "type": "loki",
-        "uid": "loki"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "loki"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "expr": "sum (sum_over_time({service_name=\"voidforge-server\"} |= \"a join found no free homeworld\" | unwrap count [$__auto]))",
-          "legendFormat": "full",
-          "queryType": "range"
+          "expr": "sum by (code) (((voidforge_register_refusals_total{job=\"voidforge-server\"} - voidforge_register_refusals_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_register_refusals_total{job=\"voidforge-server\"} unless voidforge_register_refusals_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "{{code}}",
+          "range": true,
+          "instant": false
         }
       ],
       "fieldConfig": {
@@ -332,6 +288,7 @@
           "sort": "none"
         }
       },
+      "interval": "1m",
       "id": 5,
       "gridPos": {
         "x": 0,
@@ -341,18 +298,153 @@
       }
     },
     {
+      "type": "timeseries",
+      "title": "joins refused: the universe is full",
+      "description": "Source: `voidforge.api.refusals`, code `no_free_homeworld`.\n\nEmpty until: a full universe",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(((voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} - voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} offset $__interval) or ((voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} unless voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "full",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
       "id": 6,
-      "type": "row",
-      "title": "Registration and login metrics (P7.6a)",
-      "collapsed": true,
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "web 5xx by status and cause",
+      "description": "Source: the web's request duration histogram's count, 5xx only. internal is the web's own failure page; busy the full session store.\n\nEmpty until: a full session store (busy), or the API down behind the web",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "{{http_response_status_code}} {{error_type}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "id": 7,
       "gridPos": {
         "x": 0,
         "y": 24,
-        "w": 24,
-        "h": 1
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "logs",
+      "title": "registration and login warnings",
+      "description": "The log side, kept on purpose: the invite flood's and the cap's once-a-minute WARNs and the web's refused callbacks, with their trace ids.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
       },
-      "panels": [],
-      "description": "Refusal counters by code and the web's logins by outcome arrive with P7.6a."
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=~\"voidforge-server|voidforge-web\"} |~ \"registrations were refused|registration over the global cap|a login callback was refused\"",
+          "legendFormat": "",
+          "queryType": "range"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
     }
   ],
   "templating": {

@@ -27,7 +27,7 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
 tower-sessions.workspace = true
 tracing.workspace = true
 voidforge-api-types.workspace = true
-voidforge-telemetry.workspace = true
+voidforge-telemetry = { workspace = true, features = ["http"] }
 
 [dev-dependencies]
 # The login tests (D-057) capture every tracing event to prove nothing secret is logged, as the
@@ -37,7 +37,7 @@ tracing-subscriber.workspace = true
 # workspace, as the server's contract snapshots use it.
 insta.workspace = true
 # The handler's trace carried to the API, captured in memory (P5.1, D-064).
-voidforge-telemetry = { workspace = true, features = ["testing"] }
+voidforge-telemetry = { workspace = true, features = ["testing", "http"] }
 
 [lints]
 workspace = true

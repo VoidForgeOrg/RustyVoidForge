@@ -151,9 +151,11 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// Each matched route's request span, `api.request` (P5.1, D-064): the method, the route as
-/// declared (`/planets/{id}`, never the path or its query) and the status. The caller's
-/// `traceparent` makes it a child in the caller's trace, the web's or a bot's; only that header is
-/// read (T3). The command's spans in the host are its children.
+/// declared (`/planets/{id}`, never the path or its query) and the status. Since P7.6a (D-081):
+/// `error.code` on every non-2xx and `error.type` on a 5xx, read from the response's [`Coded`]
+/// (the one error writer sets it), and `player`, recorded by the account path as soon as the
+/// account resolves. The caller's `traceparent` makes it a child in the caller's trace, the web's
+/// or a bot's; only that header is read (T3). The command's spans in the host are its children.
 async fn traced(
     path: axum::extract::MatchedPath,
     request: axum::extract::Request,
@@ -164,6 +166,9 @@ async fn traced(
         http.request.method = %request.method(),
         http.route = path.as_str(),
         http.response.status_code = tracing::field::Empty,
+        error.code = tracing::field::Empty,
+        error.type = tracing::field::Empty,
+        player = tracing::field::Empty,
     );
     voidforge_telemetry::set_remote_parent(
         &span,
@@ -173,8 +178,33 @@ async fn traced(
             .and_then(|v| v.to_str().ok()),
     );
     let response = tracing::Instrument::instrument(next.run(request), span.clone()).await;
-    span.record("http.response.status_code", response.status().as_u16());
+    let status = response.status().as_u16();
+    // As an i64: tracing-opentelemetry 0.34 has no `record_u64`, so a u16 would arrive as text.
+    span.record("http.response.status_code", i64::from(status));
+    if let Some(coded) = response.extensions().get::<error::Coded>() {
+        span.record("error.code", coded.code);
+        if status >= 500 {
+            span.record("error.type", coded.error_type());
+        }
+    }
     response
+}
+
+/// The API's HTTP metrics (P7.6a, D-081): `http.server.request.duration` and
+/// `voidforge.api.refusals`, recorded by the outermost layer for every response, a panic's 500
+/// and the fence's 503 included. Wraps everything else, [`fenced`] too; the instruments come from
+/// the global meter, so build it after telemetry starts.
+pub fn metered(router: Router) -> Router {
+    metered_with(router, &voidforge_telemetry::meter("voidforge-server"))
+}
+
+/// [`metered`], with the instruments from `meter`: for tests that read their own provider.
+pub fn metered_with(router: Router, meter: &voidforge_telemetry::metrics::Meter) -> Router {
+    let metrics = Arc::new(voidforge_telemetry::http::HttpMetrics::new(meter, true));
+    router.layer(axum::middleware::from_fn_with_state(
+        metrics,
+        voidforge_telemetry::http::metered,
+    ))
 }
 
 /// The answer to a write once the universe's lock is lost (P7.3, D-078; R2's M2).
@@ -197,6 +227,7 @@ pub fn fenced(router: Router, fence: Arc<voidforge_store::fence::WriteFence>) ->
                 if fence.is_closed() && !reads {
                     return ApiError::new(ErrorCode::Unavailable, STOPPING)
                         .retry_after(error::UNAVAILABLE_RETRY_AFTER_SECS)
+                        .with_cause("fenced")
                         .into_response();
                 }
                 next.run(request).await
@@ -211,6 +242,9 @@ pub fn fenced(router: Router, fence: Arc<voidforge_store::fence::WriteFence>) ->
 pub fn layered<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S> {
     routes
         .route_layer(axum::middleware::from_fn(traced))
+        .route_layer(axum::middleware::from_fn(
+            voidforge_telemetry::http::fill_route,
+        ))
         .fallback(error::not_found)
         .method_not_allowed_fallback(error::not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -314,7 +348,8 @@ impl AppState {
                         ErrorCode::Unavailable,
                         "the game state is catching up; retry shortly",
                     )
-                    .retry_after(STALE_RETRY_AFTER_SECS));
+                    .retry_after(STALE_RETRY_AFTER_SECS)
+                    .with_cause("catching_up"));
                 }
             }
         }

@@ -67,18 +67,20 @@ Binaries export traces, metrics and logs when `OTEL_EXPORTER_OTLP_ENDPOINT=http:
 - **Dashboards** (P7.5, [D-080](../docs/decision-log.md#d-080-dashboards-and-the-absence-rules)): Grafana's **Dashboards > Voidforge** folder (one folder, shared with the rules) has four, provisioned from `deploy/grafana/` by `just up`:
   - `vf-pipeline`, *pipeline and serve presence*: is serve exporting, is the collector up, what it takes in, and serve's stops by cause;
   - `vf-host`, *engine and host*: inbox depth and event lag as queued work, snapshot age, steps and appends with their p50 and p99, slow database calls and the leaderboard;
-  - `vf-api`, *API*: the request rate and duration from Tempo's span metrics, plus searches for 5xx and slow requests;
-  - `vf-accounts`, *registration and login*: joins, the web's logins and registrations by outcome, from the log lines.
+  - `vf-api`, *API*: requests by status class and by route, p50 and p99 by route, 5xx by status and cause, refusals by code, and Tempo searches for 5xx, slow requests and one player's refused requests (type the UUID in `player`);
+  - `vf-accounts`, *registration and login*: joins, the web's logins by outcome and completed per started, registrations created and refused by code, a full universe, and the web's 5xx (P7.6a, [D-081](../docs/decision-log.md#d-081-api-and-registration-signals-and-the-5xx-rule)).
 - **Absence, not flat lines:** a presence panel (serve present, the collector's uptime, the host's gauges) reads the newest sample within 30 s and is drawn at a 15 s step, so a stopped serve or collector shows as a gap with "no data" once it has been silent for about 45 s. A bare gauge in Explore repeats its last value for 5 minutes after its sender stops, which looks like a quiet engine; and at the datasource's 60 s default step, a 30 s window misses an outage under about 90 s, which is why those panels set their own interval. **A rate panel smooths over a short outage:** `rate(…[5m])` draws an unbroken line through a minute with nothing observed, so read the gap on the presence panel.
 - **Inbox depth and event lag are queued work,** sampled every 10 s, in game time: they read 0 while players get catching-up 503s, so they don't say how far the world is behind (P7.6b adds that). Quantiles are estimates within coarse buckets.
 - **A panel marked "Empty until: …"** stays empty on a healthy run; its description names the event that fills it. `python3 deploy/verify_dashboards.py` runs every panel's and rule's query live and fails on an error or an unexpected empty panel.
 - **Changing a dashboard:** edit its JSON under `deploy/grafana/dashboards/`; Grafana reads the folder every 10 s. Edits in Grafana's UI can't be saved over the files. `just lint` runs `check-grafana.py`, which parses every PromQL query with promtool and requires every metric it reads to be listed in `deploy/grafana/series.txt`, the series seen live.
-- **Alert rules** (Alerting > Alert rules, folder Voidforge), absence only:
+- **Events per step, counted from birth** (P7.6a): the request, refusal, registration and login panels show events per step with `(X - X offset $__interval) or (X unless X offset $__interval)`, never `rate()`. A new process's first burst is already in its series' first sample, which `rate()` and `increase()` read as 0; each start is a new series, so this counts it from 0. A series counts whole only if its process started within the step or was already seen a step ago (`voidforge_process_start_time_seconds`), so totals Prometheus missed during a recreate or a long stop are never counted as new. `check-grafana.py` fails on `rate()` over those counters and on the form without that guard. Quantile panels keep `rate()` on the buckets and say they're estimates.
+- **Alert rules** (Alerting > Alert rules, folder Voidforge):
   - `vf-serve-absent`, *serve isn't reporting*, fires about 75 to 105 s after serve's last export. It also fires on a stack where serve was never started.
   - `vf-pipeline-absent`, *the telemetry pipeline is absent or restarted*, fires when the collector inside otel-lgtm stopped, and for 15 minutes after a restart of otel-lgtm, saying the data has a gap. It can't fire while otel-lgtm itself is down: then serve's stderr says `telemetry export failed`.
   - **They notify no one.** Nothing provisions a contact point, and otel-lgtm's default policy routes to an `empty` receiver. The deployment plan adds the routing.
   - Grafana reads rules when it starts: after editing `deploy/grafana/provisioning/alerting/voidforge.yaml`, run `docker compose -f deploy/compose.yaml restart otel-lgtm`, which keeps the data.
-  - The 5xx and world-behind rules come with their metrics (P7.6a, P7.6b).
+  - `vf-api-5xx`, *serve is answering server errors* (P7.6a): 3 or more 500, 502 or 504 answers from serve in 5 minutes, held for 1 minute; the summary names the commonest cause (`error_type`). It resolves about 5 minutes after the last. 503s are on vf-api's 5xx panel, not in the rule: they're designed backpressure, a world behind (P7.6b) or a stopping serve. Under 20 requests in 5 minutes it reads **No data**, neither healthy nor firing; Grafana's alertmanager shows that as an active `DatasourceNoData` alert, which whoever routes the rules decides about on purpose.
+  - The world-behind rule comes with its metric (P7.6b).
 - **History:** Prometheus, Loki and Tempo keep their data in the container. A restart keeps it; a recreate (`just down`, or `just up` after `otel-lgtm` changed in compose) starts empty. The first `just up` with these mounts recreates otel-lgtm once.
 
 - **Logs** (Explore > Loki): the lines stderr shows, nothing more. `{service_name="voidforge-server"}` lists the server's. A line logged inside a span has its `trace_id`, and the link beside it opens the trace in Tempo. From a trace, **Logs for this span** goes the other way. A request's lines are in its `api.request` trace. The host's own lines (an append that failed, the engine stopping) are in its `host.turn` trace, which links to each command it carried.
@@ -89,7 +91,7 @@ Binaries export traces, metrics and logs when `OTEL_EXPORTER_OTLP_ENDPOINT=http:
 - **A command's trace** (Explore > Tempo, query type TraceQL):
   - `{ name = "web.act" } && { name = "host.append" }` finds a browser form's trace;
   - `{ name = "host.command" && span.outcome != "accepted" }` finds rejected commands.
-  - A trace runs `web.act` (voidforge-web) → `api.request` (voidforge-server; `http.route`, the status) → `host.inbox` (the wait) and `host.command` (`command.type`, `player_id` as the API's UUID, `seq`, `outcome`) → `host.step` and `host.append` (`batch.size`). The bots' commands start under their `e2e` span.
+  - A trace runs `web.act` (voidforge-web) → `api.request` (voidforge-server; `http.route`, the status as an int, and since P7.6a `error.code` on every non-2xx, `error.type` on a 5xx and `player` once the account resolves) → `host.inbox` (the wait) and `host.command` (`command.type`, `player` as the API's UUID, `seq`, `outcome`) → `host.step` and `host.append` (`batch.size`). The bots' commands start under their `e2e` span.
 - **The host's metrics** (Explore > Prometheus):
 
   | Metric | Query |
@@ -102,6 +104,16 @@ Binaries export traces, metrics and logs when `OTEL_EXPORTER_OTLP_ENDPOINT=http:
   | Leaderboard builds failing | `rate(voidforge_leaderboard_failures_total[5m])` (exported once a build fails; the name follows the collector's counter rule, not yet seen live) |
 
   Event lag and snapshot age are game time, which is wall time while the game clock never pauses.
+- **The HTTP metrics** (P7.6a, [D-081](../docs/decision-log.md#d-081-api-and-registration-signals-and-the-5xx-rule)), every response either app sent, panics, the write fence's 503s and 404s included:
+
+  | Metric | Labels |
+  |---|---|
+  | `http_server_request_duration_seconds` (serve: `job="voidforge-server"`; the web: `job="voidforge-web"`) | `http_request_method`, `http_route` (the template, absent when nothing matched), `http_response_status_code`, `error_type` (5xx: the closed cause) |
+  | `voidforge_api_refusals_total` (serve) | `http_route`, `error_code` (the wire's code), `error_type` (5xx) |
+  | `voidforge_register_refusals_total` (serve) | `code`: the wire's code, or the finer cause (`in_flight`, `dex_unavailable`, `dex_timeout`, `create_timeout`, `dex_unknown`, `dex_refused_valid`, `pending_row_gone`, `bad_dex_id`, `usernames_database`) |
+  | `voidforge_web_logins_total` (the web) | `step` (`login`, `callback`, `page`), `outcome` (`started`, `completed`, `refused`, `failed`, `busy`, `session_expired`), `reason` (refused: `provider`, `unknown_attempt`, `no_code`, `rejected`, `unavailable`) |
+
+  Every label is a template or a closed list: never a path, a query, a username or an email.
 - **Which build sent it** (P7.1, [D-076](../docs/decision-log.md#d-076-version-info-the-build-identity-version-and-the-trace-resource)): every span, metric and log line's resource carries `service.version` (the release when `VOIDFORGE_RELEASE` is set, else the build), `voidforge.build`, `voidforge.commit` and, with a release, `voidforge.release`. In Tempo they're under the span's **Resource** attributes; TraceQL `{ resource.voidforge.commit = "<full commit>" }` finds one build's traces.
 - `just trace-check` runs each binary's hidden `telemetry-check`, finds its span in Tempo, and checks the span's resource names the build that binary's `--version` reports.
 

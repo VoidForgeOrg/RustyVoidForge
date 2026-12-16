@@ -408,7 +408,7 @@ def check_otel():
 
 
 def check_grafana_provisioning():
-    """Voidforge's dashboards and absence rules are provisioned, from the mounted files, in one
+    """Voidforge's dashboards and alert rules are provisioned, from the mounted files, in one
     folder titled Voidforge (P7.5, D-080; QA's F2): a missing mount fails `just up` instead of
     leaving an empty folder. The folder's UID is generated; nothing depends on it."""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -438,16 +438,17 @@ def check_grafana_provisioning():
              "deploy/grafana's mounts in place?" % (have, want, status))
     status, body, _ = http("http://localhost:3000/api/v1/provisioning/alert-rules")
     rules = {r["uid"]: r.get("folderUID") for r in json.loads(body)} if status == 200 else {}
-    absence = {"vf-serve-absent", "vf-pipeline-absent"}
-    if not absence <= set(rules):
-        fail("otel-lgtm: the absence rules aren't provisioned (rules: %s, status %s)"
+    # The two wanted rules (P7.5) and serve's 5xx rule (P7.6a, D-081).
+    wanted = {"vf-serve-absent", "vf-pipeline-absent", "vf-api-5xx"}
+    if not wanted <= set(rules):
+        fail("otel-lgtm: the rules aren't all provisioned (rules: %s, status %s)"
              % (sorted(rules), status))
-    elif {rules[u] for u in absence} != {folders[0]}:
-        fail("otel-lgtm: the absence rules are in folder(s) %s, not the dashboards' %s"
-             % (sorted({rules[u] for u in absence}), folders[0]))
+    elif {rules[u] for u in wanted} != {folders[0]}:
+        fail("otel-lgtm: the rules are in folder(s) %s, not the dashboards' %s"
+             % (sorted({rules[u] for u in wanted}), folders[0]))
     else:
-        ok("otel-lgtm: the absence rules are provisioned in the same folder "
-           "(vf-serve-absent, vf-pipeline-absent); they notify no one")
+        ok("otel-lgtm: the three rules are provisioned in the same folder "
+           "(vf-serve-absent, vf-pipeline-absent, vf-api-5xx); they notify no one")
 
 
 def main():

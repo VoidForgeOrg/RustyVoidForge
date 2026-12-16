@@ -286,7 +286,7 @@ Every fatal line in i, ii and iv is printed **twice**: the tracing ERROR, then a
 - **Eve** saw clear codes (`not_owner`, `unknown_planet`, `malformed_body`, `invalid_idempotency_key`, `invalid_token`).
 - **stderr:** nothing for any of the 81 refusals.
 - **Metrics:** none.
-- **Tempo, refusals that reach the host:** `{name="host.command" && span.player_id="<eve>"} | count_over_time() by (span.outcome, span.command.type)` gives exactly 8 `not_owner` and 8 `unknown_planet`. **Those are findable by player and cause.**
+- **Tempo, refusals that reach the host:** `{name="host.command" && span.player="<eve>"} | count_over_time() by (span.outcome, span.command.type)` gives exactly 8 `not_owner` and 8 `unknown_planet`. **Those are findable by player and cause.**
 - **Tempo, refusals before the host** (400 malformed, 400 bad key, 401): `api.request` spans with route and status only, **with no player and no code**. They're mixed into the background's 113 × 400.
 - **Variant (a):** eve's 32 × 422 sat among 319 of the bots' 422s, with nothing to tell them apart.
 - **Background:** normal play refuses ~10% of commands. A failing player isn't an anomaly by count, so an operator needs the player's ID first.
@@ -690,7 +690,7 @@ sum(rate(voidforge_host_append_duration_seconds_count[1m]))          # s6: the a
 {name="host.append" && duration > 1s}                                 # s2 (a): none, s6: many
 {name="api.request" && span.http.response.status_code="503"}         # s3, s6 (the status is a string)
 {name="api.request" && span.http.response.status_code=~"4.."}        # s4
-{name="host.command" && span.player_id="<player uuid>"} | count_over_time() by (span.outcome, span.command.type)   # s4
+{name="host.command" && span.player="<player uuid>"} | count_over_time() by (span.outcome, span.command.type)   # s4
 {name="api.request"} | count_over_time()                              # s0: the lost window
 ```
 

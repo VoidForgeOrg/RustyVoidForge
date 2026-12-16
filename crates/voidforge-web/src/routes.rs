@@ -172,10 +172,20 @@ pub fn app(state: AppState, secure_cookie: bool) -> Router {
             get(confirm_cancel_build),
         )
         .route("/fleets/{id}/turn-back", get(confirm_turn_back))
+        .route_layer(axum::middleware::from_fn(
+            voidforge_telemetry::http::fill_route,
+        ))
         .fallback(not_found)
         .layer(sessions)
         .layer(axum::middleware::from_fn(refuse_head))
         .layer(axum::middleware::map_response(headers))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(voidforge_telemetry::http::HttpMetrics::new(
+                &voidforge_telemetry::meter("voidforge-web"),
+                false,
+            )),
+            voidforge_telemetry::http::metered,
+        ))
         .with_state(state)
 }
 
@@ -208,7 +218,19 @@ fn page(status: StatusCode, markup: Markup) -> Response {
 }
 
 fn internal() -> Response {
-    page(StatusCode::INTERNAL_SERVER_ERROR, pages::internal())
+    coded(
+        page(StatusCode::INTERNAL_SERVER_ERROR, pages::internal()),
+        "internal",
+    )
+}
+
+/// The web app's error pages say what they were, for the HTTP metrics' `error.type` (P7.6a,
+/// D-081). A closed code; the page's words are for people.
+fn coded(mut response: Response, code: &'static str) -> Response {
+    response
+        .extensions_mut()
+        .insert(voidforge_telemetry::http::Coded { code, cause: None });
+    response
 }
 
 /// A local path to return to after logging in, or None: it must start with one `/`, and hold
@@ -263,7 +285,7 @@ async fn keep_expiry(session: &Session) -> Result<(), session::SessionError> {
 /// The 503 page for a new session past the store's cap, logged without a flood (QA's D2).
 fn busy(s: &AppState) -> Response {
     s.sessions.refused();
-    page(StatusCode::SERVICE_UNAVAILABLE, pages::busy())
+    coded(page(StatusCode::SERVICE_UNAVAILABLE, pages::busy()), "busy")
 }
 
 /// The rules' name for the fast test rules: the frame says so (phase4-ux §2).
@@ -380,6 +402,7 @@ async fn begin(
     };
     if now >= login.exp {
         tracing::info!(outcome = "expired", "the login expired");
+        count_login("page", LoginOutcome::SessionExpired);
         let fast = fast_rules(s).await;
         return Err(Box::new(expired(s, session, here, fast).await));
     }
@@ -1349,12 +1372,90 @@ struct LoginQuery {
     next: Option<String>,
 }
 
+/// How a login step ended, for `voidforge.web.logins` (P7.6a, D-081; R1's bar 9). Each exit of
+/// [`login`] and [`callback`] names one, so the compiler holds the set closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginOutcome {
+    /// `/login` sent the browser to the login provider.
+    Started,
+    /// `/callback` logged the browser in.
+    Completed,
+    /// `/callback` refused the answer, for a closed reason.
+    Refused(Refusal),
+    /// One of the web app's own failures (the 500 page).
+    Failed,
+    /// The session store was full (the 503 busy page).
+    Busy,
+    /// A page load found the session's login past its expiry (not an abandoned login: G5.2's
+    /// expired is `started` minus `completed`).
+    SessionExpired,
+}
+
+impl LoginOutcome {
+    /// The `outcome` label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Completed => "completed",
+            Self::Refused(_) => "refused",
+            Self::Failed => "failed",
+            Self::Busy => "busy",
+            Self::SessionExpired => "session_expired",
+        }
+    }
+
+    /// The `reason` label, for a refusal only: the closed [`Refusal`], never the provider's text.
+    #[must_use]
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Refused(why) => Some(match why {
+                Refusal::UnknownAttempt => "unknown_attempt",
+                Refusal::Provider => "provider",
+                Refusal::NoCode => "no_code",
+                Refusal::Rejected => "rejected",
+                Refusal::Unavailable => "unavailable",
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// `voidforge.web.logins`, by `step`, `outcome` and (refused) `reason`. Abandoned logins have no
+/// event of their own (a wrong password or a stopped dex never comes back): they are `started`
+/// minus `completed` (G5.2).
+fn count_login(step: &'static str, outcome: LoginOutcome) {
+    static COUNTER: std::sync::OnceLock<voidforge_telemetry::metrics::Counter<u64>> =
+        std::sync::OnceLock::new();
+    let counter = COUNTER.get_or_init(|| {
+        voidforge_telemetry::meter("voidforge-web")
+            .u64_counter("voidforge.web.logins")
+            .with_unit("{login}")
+            .with_description("Login steps, by step, outcome and (refused) closed reason")
+            .build()
+    });
+    let mut attrs = vec![
+        voidforge_telemetry::KeyValue::new("step", step),
+        voidforge_telemetry::KeyValue::new("outcome", outcome.label()),
+    ];
+    if let Some(reason) = outcome.reason() {
+        attrs.push(voidforge_telemetry::KeyValue::new("reason", reason));
+    }
+    counter.add(1, &attrs);
+}
+
 #[tracing::instrument(name = "web.login", skip_all)]
 async fn login(
     State(s): State<AppState>,
     session: Session,
     Query(q): Query<LoginQuery>,
 ) -> Response {
+    let (outcome, response) = start_login(&s, &session, q).await;
+    count_login("login", outcome);
+    response
+}
+
+async fn start_login(s: &AppState, session: &Session, q: LoginQuery) -> (LoginOutcome, Response) {
     let next = q
         .next
         .as_deref()
@@ -1367,43 +1468,43 @@ async fn login(
     // Phase 4 gate's R1-G1).
     if let Err(e) = session.get_value(PENDING_KEY).await {
         tracing::error!(error = %e, "reading the session failed");
-        return internal();
+        return (LoginOutcome::Failed, internal());
     }
     // A new session past the store's cap is refused (R1-1), never evicting another. This check
     // is the fast path; the save below decides a race at the boundary (QA's D1).
     let new = session.id().is_none();
     if new && !s.sessions.has_room() {
-        return busy(&s);
+        return (LoginOutcome::Busy, busy(s));
     }
     let Some(now) = oidc::unix_now() else {
-        return internal();
+        return (LoginOutcome::Failed, internal());
     };
     let (url, pending) = match s.provider.begin(next, now) {
         Ok(v) => v,
         Err(e) => {
             tracing::error!(error = %e, "starting a login failed");
-            return internal();
+            return (LoginOutcome::Failed, internal());
         }
     };
-    if let Err(e) = session::add_pending(&session, pending, now).await {
+    if let Err(e) = session::add_pending(session, pending, now).await {
         tracing::error!(error = %e, "storing the login attempt failed");
-        return internal();
+        return (LoginOutcome::Failed, internal());
     }
-    if let Err(e) = keep_expiry(&session).await {
+    if let Err(e) = keep_expiry(session).await {
         tracing::error!(error = %e, "reading the session failed");
-        return internal();
+        return (LoginOutcome::Failed, internal());
     }
     // Saved here rather than by the layer after the handler, so a store refused at the cap
     // (another login took the last place since the check) is the busy page, not a bare 500.
     // The store checks and inserts under one lock. A 503 makes the layer skip its own save.
     if new {
         if session.save().await.is_err() {
-            return busy(&s);
+            return (LoginOutcome::Busy, busy(s));
         }
         s.sessions.admitted();
     }
     tracing::info!(outcome = "redirected", "a login started");
-    see_other(&url)
+    (LoginOutcome::Started, see_other(&url))
 }
 
 #[derive(Deserialize)]
@@ -1411,6 +1512,14 @@ struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
+}
+
+/// A refused callback, counted under its reason.
+async fn refused(session: &Session, status: StatusCode, why: Refusal) -> (LoginOutcome, Response) {
+    (
+        LoginOutcome::Refused(why),
+        refusal(session, status, why).await,
+    )
 }
 
 /// A refused callback's page. It never logs anyone in, and it says whether the browser is still
@@ -1427,55 +1536,65 @@ async fn callback(
     session: Session,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
+    let (outcome, response) = finish_login(&s, &session, q).await;
+    count_login("callback", outcome);
+    response
+}
+
+async fn finish_login(
+    s: &AppState,
+    session: &Session,
+    q: CallbackQuery,
+) -> (LoginOutcome, Response) {
     let Some(now) = oidc::unix_now() else {
-        return internal();
+        return (LoginOutcome::Failed, internal());
     };
     // The attempt is taken out first, whatever else the callback says, so it can't be used
     // twice.
     let pending = match q.state.as_deref() {
-        Some(state) => match session::take_pending(&session, state, now).await {
+        Some(state) => match session::take_pending(session, state, now).await {
             // Taking it changed the session: keep a login it already had.
-            Ok(p) => match keep_expiry(&session).await {
+            Ok(p) => match keep_expiry(session).await {
                 Ok(()) => p,
                 Err(e) => {
                     tracing::error!(error = %e, "reading the session failed");
-                    return internal();
+                    return (LoginOutcome::Failed, internal());
                 }
             },
             Err(e) => {
                 tracing::error!(error = %e, "reading the session failed");
-                return internal();
+                return (LoginOutcome::Failed, internal());
             }
         },
         None => None,
     };
     if q.error.is_some() {
-        return refusal(&session, StatusCode::BAD_REQUEST, Refusal::Provider).await;
+        return refused(session, StatusCode::BAD_REQUEST, Refusal::Provider).await;
     }
     let Some(pending) = pending else {
-        return refusal(&session, StatusCode::BAD_REQUEST, Refusal::UnknownAttempt).await;
+        return refused(session, StatusCode::BAD_REQUEST, Refusal::UnknownAttempt).await;
     };
     let Some(code) = q.code.as_deref().filter(|c| !c.is_empty()) else {
-        return refusal(&session, StatusCode::BAD_REQUEST, Refusal::NoCode).await;
+        return refused(session, StatusCode::BAD_REQUEST, Refusal::NoCode).await;
     };
     let identity = match s.provider.finish(code, &pending).await {
         Ok(i) => i,
         Err(LoginError::KeysUnavailable) => {
-            return refusal(
-                &session,
+            return refused(
+                session,
                 StatusCode::SERVICE_UNAVAILABLE,
                 Refusal::Unavailable,
             )
             .await;
         }
-        Err(LoginError::Random) => return internal(),
+        Err(LoginError::Random) => return (LoginOutcome::Failed, internal()),
         Err(e) => {
             tracing::warn!(error = %e, "the login's answer failed a check");
-            return refusal(&session, StatusCode::BAD_REQUEST, Refusal::Rejected).await;
+            return refused(session, StatusCode::BAD_REQUEST, Refusal::Rejected).await;
         }
     };
     let Some(expiry) = login_expiry(identity.exp) else {
-        return refusal(&session, StatusCode::BAD_REQUEST, Refusal::Rejected).await;
+        return refused(session, StatusCode::BAD_REQUEST, Refusal::Rejected).await;
     };
     // A new session id at login, so an id planted before it is worthless (fixation), and a clean
     // start: `cycle_id` keeps the data, so the old form keys and login attempts are cleared
@@ -1493,7 +1612,7 @@ async fn callback(
     };
     if let Err(e) = stored.await {
         tracing::error!(error = %e, "storing the login failed");
-        return internal();
+        return (LoginOutcome::Failed, internal());
     }
     session.set_expiry(Some(expiry));
     // `cycle_id` freed the old record's place, and the new id is created by this save: saved
@@ -1501,10 +1620,10 @@ async fn callback(
     // layer's bare 500 (the Phase 4 gate, R1's first inferred race). The old session is gone
     // either way: the browser is logged out, and can log in again.
     if session.save().await.is_err() {
-        return busy(&s);
+        return (LoginOutcome::Busy, busy(s));
     }
     tracing::info!(outcome = "logged_in", "a login completed");
-    see_other(&pending.next)
+    (LoginOutcome::Completed, see_other(&pending.next))
 }
 
 #[tracing::instrument(name = "web.logout", skip_all)]

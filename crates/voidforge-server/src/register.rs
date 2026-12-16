@@ -292,8 +292,13 @@ impl Cap {
         let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
         drop(s);
         tracing::debug!("registration over the global cap");
-        self.over.record_at("over_cap", now);
         Err(secs.max(1))
+    }
+
+    /// One registration refused by the cap, for its once-a-minute WARN: called by
+    /// [`Registrar::count`], from the same code as the metric (P7.6a, D-081; R1's bar 5).
+    pub fn refused(&self) {
+        self.over.record_at("over_cap", (self.now)());
     }
 }
 
@@ -442,6 +447,42 @@ pub fn for_serve(
     }
 }
 
+/// The closed code a refused registration is counted under (P7.6a, D-081; R1's bar 5): its cause
+/// when there is one finer than the wire's code (`dex_timeout`, `in_flight`, …), else the wire's
+/// code. Every exit of `parse`, `register`, `create` and `resolve` sets one or the other.
+#[must_use]
+pub fn registration_code(refusal: &ApiError) -> &'static str {
+    refusal.cause.unwrap_or_else(|| refusal.code.as_str())
+}
+
+/// `voidforge.register.refusals`, by `code` (N2, G5.1). Built on first use, after telemetry has
+/// started.
+fn refusals_counter() -> &'static voidforge_telemetry::metrics::Counter<u64> {
+    static COUNTER: std::sync::OnceLock<voidforge_telemetry::metrics::Counter<u64>> =
+        std::sync::OnceLock::new();
+    COUNTER.get_or_init(|| {
+        voidforge_telemetry::meter("voidforge-server")
+            .u64_counter("voidforge.register.refusals")
+            .with_unit("{registration}")
+            .with_description("Registrations refused, by closed code (the cause when finer)")
+            .build()
+    })
+}
+
+impl Registrar {
+    /// Counts one refused registration, once per request: the metric, and the WARNs that count
+    /// the same events (the invite flood's and the cap's), from the one code, so they can't
+    /// drift.
+    pub fn count(&self, code: &'static str) {
+        refusals_counter().add(1, &[voidforge_telemetry::KeyValue::new("code", code)]);
+        match code {
+            "invalid_invite" => self.refusals.record(code),
+            "rate_limited" => self.cap.refused(),
+            _ => {}
+        }
+    }
+}
+
 fn refuse(code: ErrorCode, message: &'static str) -> ApiError {
     tracing::debug!(code = code.as_str(), "registration refused");
     ApiError::new(code, message)
@@ -455,6 +496,7 @@ fn unavailable() -> ApiError {
         "the login service can't be reached to check this username's earlier registration, which may or may not have created an account; retry shortly",
     )
     .retry_after(UNAVAILABLE_RETRY_AFTER_SECS)
+    .with_cause("dex_unavailable")
 }
 
 /// dex answered UNAVAILABLE to this request's own `CreatePassword`. That doesn't prove nothing was
@@ -469,6 +511,7 @@ fn unavailable_held(left: Duration) -> ApiError {
         "the login service didn't confirm the login, so it may or may not have been created; the username stays held until Retry-After has passed, and a retry with the same details answers 201 if it was created",
     )
     .retry_after(whole_secs(left))
+    .with_cause("dex_unavailable")
 }
 
 /// Seconds, rounded up, at least 1.
@@ -484,6 +527,7 @@ fn internal(outcome: &'static str, error: &'static str) -> ApiError {
         ErrorCode::Internal,
         "something failed, possibly after the login was created; try logging in first",
     )
+    .with_cause(outcome)
 }
 
 fn store_failed(e: &UsernameError) -> ApiError {
@@ -492,6 +536,7 @@ fn store_failed(e: &UsernameError) -> ApiError {
         ErrorCode::Internal,
         "something failed, possibly after the login was created; try logging in first",
     )
+    .with_cause("usernames_database")
 }
 
 /// How a collision with an existing row ended.
@@ -523,7 +568,6 @@ impl Registrar {
             ));
         };
         if !configured.matches(&invite) {
-            self.refusals.record(ErrorCode::InvalidInvite.as_str());
             return Err(refuse(ErrorCode::InvalidInvite, "the invite doesn't match"));
         }
         let valid = validate(&username, &email, password.as_str().to_owned()).map_err(|code| {
@@ -627,8 +671,10 @@ impl Registrar {
             Ok(Err(CreateLoginError::NoAnswer)) => {
                 Err(internal("dex_timeout", "dex did not answer in time"))
             }
+            // serve's own hashing counts against this bound too, so it isn't blamed on dex (R1's
+            // item 5).
             Err(_) => Err(internal(
-                "dex_timeout",
+                "create_timeout",
                 "hashing and dex took longer than the bound",
             )),
             Ok(Err(CreateLoginError::TooLong)) => Err(internal(
@@ -706,7 +752,8 @@ impl Registrar {
                     ErrorCode::Unavailable,
                     "that username's registration may still be in progress; retry after Retry-After",
                 )
-                .retry_after(whole_secs(left))))
+                .retry_after(whole_secs(left))
+                .with_cause("in_flight")))
             }
         }
     }
@@ -728,12 +775,16 @@ pub async fn handler(
     headers: HeaderMap,
     body: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
-    match parse(&headers, body) {
-        Err(e) => e.into_response(),
-        Ok(request) => match registrar.register(request).await {
-            Ok(accepted) => (StatusCode::CREATED, axum::Json(accepted)).into_response(),
-            Err(e) => e.into_response(),
-        },
+    let result = match parse(&headers, body) {
+        Err(e) => Err(e),
+        Ok(request) => registrar.register(request).await,
+    };
+    match result {
+        Ok(accepted) => (StatusCode::CREATED, axum::Json(accepted)).into_response(),
+        Err(e) => {
+            registrar.count(registration_code(&e));
+            e.into_response()
+        }
     }
 }
 
@@ -759,6 +810,30 @@ fn parse(
     }
     let body = body.map_err(|_| malformed())?;
     serde_json::from_slice(&body).map_err(|_| malformed())
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    /// P7.6a (D-081; R1's bar 5): the exits the integration test can't stage map to their own
+    /// codes, and the wire's code is unchanged.
+    #[test]
+    fn the_unstaged_exits_map_to_their_codes() {
+        for (refusal, code) in [
+            (internal("dex_refused_valid", "x"), "dex_refused_valid"),
+            (internal("pending_row_gone", "x"), "pending_row_gone"),
+            (internal("bad_dex_id", "x"), "bad_dex_id"),
+            (store_failed(&UsernameError::Vanished), "usernames_database"),
+            (unavailable_held(Duration::from_secs(3)), "dex_unavailable"),
+            (refuse(ErrorCode::UsernameTaken, "x"), "username_taken"),
+        ] {
+            assert_eq!(registration_code(&refusal), code);
+            if refusal.code == ErrorCode::Internal {
+                assert_eq!(refusal.code.as_str(), "internal", "the wire is unchanged");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1258,3 +1258,183 @@ fn registration_says_each_event_once_at_its_level() {
     assert_eq!(lines("dex did not create a login"), 0, "{logged}");
     assert!(!logged.contains("INVmarker"), "{logged}");
 }
+
+// --- P7.6a (D-081; R1's bar 5): one code per refused registration ---
+
+/// One staged request.
+type Stage = Box<dyn Fn(&Harness) -> BoxFuture<'_, Reply>>;
+
+/// Each refused registration is exactly one `voidforge.register.refusals` increment, under the
+/// closed code its exit maps to; a created login is none. The exits the fakes can't stage
+/// (`dex_refused_valid`, `pending_row_gone`, `bad_dex_id`, `usernames_database`) are mapped in
+/// `register`'s own unit test.
+#[tokio::test]
+async fn every_refused_registration_is_one_count_under_its_code() {
+    let captured = voidforge_telemetry::testing::capture();
+    let count = |code: &str| -> f64 {
+        captured
+            .points("voidforge.register.refusals")
+            .iter()
+            .filter(|(_, a)| a.iter().any(|x| x == &format!("code={code}")))
+            .map(|(v, _)| v)
+            .sum()
+    };
+    let all = || -> f64 {
+        captured
+            .points("voidforge.register.refusals")
+            .iter()
+            .map(|(v, _)| v)
+            .sum()
+    };
+    let expect = |code: &str, before: (f64, f64)| {
+        assert!(
+            (count(code) - before.0 - 1.0).abs() < f64::EPSILON,
+            "{code}: {:?}",
+            captured.points("voidforge.register.refusals")
+        );
+        assert!(
+            (all() - before.1 - 1.0).abs() < f64::EPSILON,
+            "{code}: exactly one"
+        );
+    };
+
+    let closed = harness(Setup {
+        invite: None,
+        ..Setup::default()
+    })
+    .await;
+    let before = (count("registration_closed"), all());
+    assert_error(
+        &closed.ok("Alice", "alice@example.com").await,
+        503,
+        "registration_closed",
+    );
+    expect("registration_closed", before);
+
+    let h = harness(Setup {
+        create_bound: Duration::from_millis(200),
+        per_minute: 1,
+        burst: 9,
+        ..Setup::default()
+    })
+    .await;
+    let pw = "correct horse";
+    let cases: Vec<(&str, u16, Stage)> = vec![
+        (
+            "invalid_invite",
+            403,
+            Box::new(move |h| Box::pin(h.post("wrong", "Alice", "a@example.com", pw))),
+        ),
+        (
+            "invalid_username",
+            400,
+            Box::new(move |h| Box::pin(h.post(INVITE, "1x", "a@example.com", pw))),
+        ),
+        (
+            "invalid_email",
+            400,
+            Box::new(move |h| Box::pin(h.post(INVITE, "Alice", "not-an-email", pw))),
+        ),
+        (
+            "invalid_password",
+            400,
+            Box::new(|h| Box::pin(h.post(INVITE, "Alice", "a@example.com", "short"))),
+        ),
+        (
+            "malformed_body",
+            400,
+            Box::new(|h| Box::pin(h.raw(None, "{}"))),
+        ),
+    ];
+    for (code, status, send) in &cases {
+        let before = (count(code), all());
+        let r = send(&h).await;
+        assert_eq!(r.status, *status, "{code}: {}", r.raw);
+        expect(code, before);
+    }
+
+    let before = all();
+    assert_eq!(h.ok("Alice", "alice@example.com").await.status, 201);
+    assert!(
+        (all() - before).abs() < f64::EPSILON,
+        "a 201 counts nothing"
+    );
+
+    let staged: [(&str, u16, Mode, &str, &str); 5] = [
+        (
+            "username_taken",
+            409,
+            Mode::Normal,
+            "alice",
+            "x@example.com",
+        ),
+        (
+            "email_taken",
+            409,
+            Mode::Normal,
+            "Other",
+            "alice@example.com",
+        ),
+        (
+            "dex_unavailable",
+            503,
+            Mode::Unavailable,
+            "Bob",
+            "bob@example.com",
+        ),
+        (
+            "dex_timeout",
+            500,
+            Mode::NoAnswer,
+            "Carol",
+            "carol@example.com",
+        ),
+        ("dex_unknown", 500, Mode::Other, "Dave", "dave@example.com"),
+    ];
+    for (code, status, mode, username, email) in staged {
+        h.dex.set(mode);
+        let before = (count(code), all());
+        let r = h.ok(username, email).await;
+        assert_eq!(r.status, status, "{code}: {}", r.raw);
+        expect(code, before);
+    }
+    // Dave's row is pending, dex has no login for it, and it's within the grace: in flight.
+    h.dex.set(Mode::Normal);
+    let before = (count("in_flight"), all());
+    assert_error(&h.ok("dave", "erin@example.com").await, 503, "unavailable");
+    expect("in_flight", before);
+    // Carol's row is pending and dex has her login: resolving it needs dex's lookup.
+    *h.dex.lookups_down.lock().unwrap() = true;
+    let before = (count("dex_unavailable"), all());
+    assert_error(
+        &h.ok("Carol", "carol@example.com").await,
+        503,
+        "unavailable",
+    );
+    expect("dex_unavailable", before);
+    *h.dex.lookups_down.lock().unwrap() = false;
+    // Hashing and dex together past the bound: serve's own timeout, not dex's.
+    h.dex.set(Mode::Late(Duration::from_millis(400)));
+    let before = (count("create_timeout"), all());
+    assert_error(&h.ok("Finn", "finn@example.com").await, 500, "internal");
+    expect("create_timeout", before);
+    h.dex.set(Mode::Normal);
+    // Created logins until the cap's burst is spent: each 201 counts nothing, and the first 429
+    // is one `rate_limited`.
+    let mut limited = false;
+    for n in 0..20 {
+        let before = (count("rate_limited"), all());
+        let r = h
+            .ok(&format!("Gus{n}"), &format!("gus{n}@example.com"))
+            .await;
+        if r.status == 429 {
+            assert_error(&r, 429, "rate_limited");
+            expect("rate_limited", before);
+            limited = true;
+            break;
+        }
+        assert_eq!(r.status, 201, "{}", r.raw);
+        assert!((all() - before.1).abs() < f64::EPSILON);
+    }
+    assert!(limited, "the cap answered 429");
+}

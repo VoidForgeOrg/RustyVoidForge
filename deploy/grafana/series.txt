@@ -23,3 +23,9 @@ otelcol_receiver_failed_metric_points_total
 otelcol_receiver_failed_log_records_total
 traces_spanmetrics_calls_total
 traces_spanmetrics_latency_bucket
+http_server_request_duration_seconds_bucket   # P7.6a (D-081), serve and the web: slice 67's live-names.txt
+http_server_request_duration_seconds_count
+voidforge_api_refusals_total
+voidforge_register_refusals_total   # P7.6a: seen after slice 67's flood and web walk
+voidforge_web_logins_total
+voidforge_process_start_time_seconds   # P7.6a QA F1: every binary, every export; seen on slice 67 proof/delta

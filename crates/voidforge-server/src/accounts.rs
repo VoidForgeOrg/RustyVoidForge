@@ -118,6 +118,12 @@ impl<A: AccountStore> Players<A> {
                 }
             })?;
         let player = Player { id };
+        // The request's span names the player from here on, so a refused join carries it too
+        // (P7.6a, D-081; R1's item 3).
+        tracing::Span::current().record(
+            "player",
+            tracing::field::display(uuid::Uuid::from_u128(id.0).hyphenated()),
+        );
         // One snapshot for both checks: a second read could see this player's own join land
         // between them, and answer a joined player with `no_free_homeworld` (dev-qa's I1).
         let read = self.host.read();

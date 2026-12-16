@@ -2311,3 +2311,67 @@ async fn head_is_not_found_and_runs_nothing(pool: PgPool) {
     assert_eq!(api.get("/players/me", ALICE_SUB).await.status, 200);
     assert_limited(&api.get("/players/me", ALICE_SUB).await);
 }
+
+/// P7.6a (D-081; R1's item 3): the request's span names the player as soon as the account
+/// resolves, so a refused join carries it; a request with no account (401) has none.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_refused_join_s_span_names_the_player(pool: PgPool) {
+    let captured = voidforge_telemetry::testing::capture();
+    let api = api(&pool, world(0, 0), |_| {}).await;
+    let token = api.token(CAROL_SUB);
+    let span_of = |trace: &str| {
+        let spans = captured.trace(trace);
+        let request = spans
+            .iter()
+            .find(|s| s.name == "api.request")
+            .expect("the request span")
+            .clone();
+        request
+            .attributes
+            .iter()
+            .map(|kv| (kv.key.as_str().to_owned(), kv.value.to_string()))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let r = api
+        .send(
+            Method::GET,
+            "/players/me",
+            Some(&token),
+            &[("traceparent", &format!("00-{trace}-00f067aa0ba902b7-01"))],
+            None,
+        )
+        .await;
+    assert_error(&r, 422, "no_free_homeworld");
+    let carol: String =
+        sqlx::query_scalar("SELECT player_id::text FROM accounts WHERE subject = $1")
+            .bind(CAROL_SUB)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let attrs = span_of(trace);
+    assert_eq!(attrs.get("player"), Some(&carol), "{attrs:?}");
+    assert_eq!(
+        attrs.get("error.code").map(String::as_str),
+        Some("no_free_homeworld")
+    );
+
+    let trace = "5bf92f3577b34da6a3ce929d0e0e4736";
+    let r = api
+        .send(
+            Method::GET,
+            "/players/me",
+            None,
+            &[("traceparent", &format!("00-{trace}-00f067aa0ba902b7-01"))],
+            None,
+        )
+        .await;
+    assert_error(&r, 401, "missing_token");
+    let attrs = span_of(trace);
+    assert_eq!(attrs.get("player"), None, "no account, no player");
+    assert_eq!(
+        attrs.get("error.code").map(String::as_str),
+        Some("missing_token")
+    );
+}

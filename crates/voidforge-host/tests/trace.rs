@@ -128,7 +128,7 @@ async fn a_command_s_trace_runs_from_its_caller_through_the_step_and_the_append(
         &hex[16..20],
         &hex[20..]
     );
-    assert_eq!(attr(command, "player_id"), Some(uuid));
+    assert_eq!(attr(command, "player"), Some(uuid));
     assert_eq!(attr(command, "seq"), Some(receipt.seq.to_string()));
     assert_eq!(attr(command, "outcome").as_deref(), Some("accepted"));
     assert_eq!(attr(append, "batch.size").as_deref(), Some("1"));
