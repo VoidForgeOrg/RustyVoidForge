@@ -863,7 +863,7 @@ async fn serve(
         recovered = &mut recovering => match recovered {
             Ok(Ok(recovered)) => recovered,
             Ok(Err(exit)) => return exit,
-            Err(e) => return fail(ServeExit::Input, Cause::StartFailed, &format_args!("recovering: {e}")),
+            Err(e) => return fail(ServeExit::Input, Cause::StartFailed, &format_args!("recovering: the task {}", crate::panics::joined(&e))),
         },
         name = signals.next() => {
             recovering.abort();
@@ -920,7 +920,7 @@ async fn serve(
             return fail(
                 ServeExit::Input,
                 Cause::StartFailed,
-                &format_args!("starting: {e}"),
+                &format_args!("starting: the task {}", crate::panics::joined(&e)),
             );
         }
     };
@@ -1062,13 +1062,17 @@ async fn recover_universe(url: String, rules: Rules) -> Result<(Rules, Recovered
             | RecoverError::Replay(ReplayError::RulesMismatch { .. }) => fail(
                 ServeExit::Refused,
                 Cause::RecoveryRefused,
-                &format_args!("recovery: {e}"),
+                &format_args!("recovery: {}", e.telemetry()),
             ),
-            RecoverError::NoSnapshot => fail(ServeExit::Refused, Cause::RecoveryRefused, &e),
+            RecoverError::NoSnapshot => {
+                fail(ServeExit::Refused, Cause::RecoveryRefused, &e.telemetry())
+            }
+            // Never the error's own text: a corrupt row or header can hold any text (the Phase 7
+            // gate, R2's HIGH; D-086).
             other => fail(
                 ServeExit::Input,
                 Cause::RecoveryFailed,
-                &format_args!("recovery failed: {other}"),
+                &format_args!("recovery failed: {}", other.telemetry()),
             ),
         })?;
     drop(log);

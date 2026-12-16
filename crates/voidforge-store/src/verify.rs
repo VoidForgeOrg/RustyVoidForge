@@ -133,10 +133,19 @@ impl From<ReplayError> for VerifyError {
     }
 }
 
+/// A store error as an input error. A corrupt row names its record and field only, never what it
+/// holds (D-086): serve renders these.
 impl From<LogError> for VerifyError {
     fn from(e: LogError) -> Self {
         Self::Input(e.to_string())
     }
+}
+
+/// A store error as an input error, a corrupt row's detail included: `voidforge-replay`'s reading,
+/// for its own output only (D-086, the owner's offline debugging surface). Never serve's.
+#[must_use]
+pub fn local_log_error(e: LogError) -> VerifyError {
+    VerifyError::Input(e.local_text())
 }
 
 /// A snapshot decoding failure at `seq`: a pin mismatch is a refusal, anything else a
@@ -351,7 +360,22 @@ pub async fn verify_log<S: LogStore>(
     from: Option<i64>,
     to: Option<i64>,
 ) -> Result<Report, VerifyError> {
-    let loaded = load(store, from, to).await?;
+    verify_log_with(store, rules, build, from, to, VerifyError::from).await
+}
+
+/// [`verify_log`], with the caller's reading of a store error (`log_error`), as [`load_with`].
+///
+/// # Errors
+/// As [`verify_log`].
+pub async fn verify_log_with<S: LogStore>(
+    store: &mut S,
+    rules: &Rules,
+    build: &EngineBuild,
+    from: Option<i64>,
+    to: Option<i64>,
+    log_error: fn(LogError) -> VerifyError,
+) -> Result<Report, VerifyError> {
+    let loaded = load_with(store, from, to, log_error).await?;
     check(loaded, rules, build)
 }
 

@@ -126,7 +126,12 @@ impl Files {
             .enumerate()
             .map(|(i, line)| {
                 LogRecord::from_line(line).map_err(|e| {
-                    VerifyError::Input(format!("records.jsonl line {}: {e}", i.saturating_add(1)))
+                    // A file the person named, read offline: the detail stays (D-086).
+                    VerifyError::Input(format!(
+                        "records.jsonl line {}: {}",
+                        i.saturating_add(1),
+                        e.local_text()
+                    ))
                 })
             })
             .collect()

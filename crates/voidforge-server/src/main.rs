@@ -139,6 +139,8 @@ struct Seeded {
 }
 
 fn main() -> ExitCode {
+    // First, so no panic anywhere in the process prints its payload (D-086).
+    voidforge_server::panics::install();
     let cli = Cli::parse();
     if let Command::Health { url } = &cli.command {
         return health(url);

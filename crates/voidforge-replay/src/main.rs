@@ -585,7 +585,15 @@ fn postgres(args: &PostgresArgs, build: &str) -> Result<Report, VerifyError> {
     let rules = read_rules(&args.rules)?;
     runtime()?.block_on(async {
         let mut store = connect(&args.database_url)?;
-        verify::verify_log(&mut store, &rules, &build, args.from, args.to).await
+        verify::verify_log_with(
+            &mut store,
+            &rules,
+            &build,
+            args.from,
+            args.to,
+            verify::local_log_error,
+        )
+        .await
     })
 }
 
@@ -712,7 +720,8 @@ fn inspect_postgres(url: &str) -> Result<Inventory, VerifyError> {
         let mut store = connect(url)?;
         let snapshots = store
             .snapshot_index()
-            .await?
+            .await
+            .map_err(verify::local_log_error)?
             .into_iter()
             .map(|s| SnapshotInfo {
                 seq: s.seq,
@@ -723,7 +732,7 @@ fn inspect_postgres(url: &str) -> Result<Inventory, VerifyError> {
                 format: None,
             })
             .collect();
-        let records = store.records().await?;
+        let records = store.records().await.map_err(verify::local_log_error)?;
         Ok(Inventory {
             source: "postgres".to_owned(),
             verified: false,

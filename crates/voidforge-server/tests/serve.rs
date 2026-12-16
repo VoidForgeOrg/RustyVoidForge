@@ -1894,17 +1894,24 @@ fn stopped_logs(
 /// A tail after the snapshot (a command, then SIGKILL), its newest record stamped with another
 /// build: recovery refuses it (exit 4), naming the record. Returns that record's seq.
 async fn tail_from_another_build(pool: &PgPool, url: &str, dex: &DexServer) -> i64 {
-    let s = serve(url, &dex.issuer, &[]);
-    let token = dex.token(ALICE_SUB);
-    let r = call("POST", s.url("/commands"), Some(token), Some("tail"));
-    assert_eq!(r.status, 422);
-    s.kill();
-    let (_, head) = snapshot_and_head(pool).await;
+    let head = tail_record(pool, url, dex).await;
     sqlx::query("UPDATE log_records SET engine_build = '0.0.9+p73tamper' WHERE seq = $1")
         .bind(head)
         .execute(pool)
         .await
         .unwrap();
+    head
+}
+
+/// One command record past the newest snapshot (serve killed, so no snapshot at its head): its seq.
+async fn tail_record(pool: &PgPool, url: &str, dex: &DexServer) -> i64 {
+    let s = serve(url, &dex.issuer, &[]);
+    let token = dex.token(ALICE_SUB);
+    let r = call("POST", s.url("/commands"), Some(token), Some("tail"));
+    assert_eq!(r.status, 422);
+    s.kill();
+    let (snapshot, head) = snapshot_and_head(pool).await;
+    assert!(head > snapshot, "a tail: snapshot {snapshot}, head {head}");
     head
 }
 
@@ -1956,6 +1963,146 @@ async fn a_recovery_failure_exports_an_error_serve_naming_the_record(pool: PgPoo
     let serve = serve_span(&collector);
     failed_with(&serve, "recovery_failed", &format!("record {seq}"));
     failed_with(&serve, "recovery_failed", "recovery failed");
+}
+
+/// The Phase 7 gate's canaries (R2's HIGH): planted into stored data, they must reach neither
+/// stderr nor any export.
+const CANARY_EMAIL: &str = "canary-r2high@example.test";
+const CANARY_SECRET: &str = "s3cret-R2HIGH-7f1c";
+
+/// Every byte serve exported (logs, spans with their events and attributes, metrics, resources):
+/// the protobuf bodies, uncompressed, so stored text would appear in them as itself.
+fn exported_bytes(collector: &Collector) -> Vec<u8> {
+    collector
+        .exports()
+        .into_iter()
+        .flat_map(|e| e.body)
+        .collect()
+}
+
+fn holds(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Recovery stopped on the planted data with `named` (its seq and field) in stderr and in the
+/// exports, the positive controls, and neither canary anywhere.
+fn withheld(collector: &Collector, code: i32, stderr: &str, named: &str) {
+    assert_eq!(code, 4, "{stderr}");
+    stopped(stderr, "input", "recovery_failed");
+    assert!(
+        stderr.contains(named),
+        "the control, {named:?}, in stderr:\n{stderr}"
+    );
+    let serve = serve_span(collector);
+    failed_with(&serve, "recovery_failed", named);
+    let bytes = exported_bytes(collector);
+    assert!(
+        holds(&bytes, named),
+        "the control, {named:?}, in the raw exports"
+    );
+    for canary in [CANARY_EMAIL, CANARY_SECRET] {
+        assert!(!stderr.contains(canary), "{canary} in stderr:\n{stderr}");
+        assert!(!holds(&bytes, canary), "{canary} in an export");
+    }
+}
+
+/// The Phase 7 gate, R2's HIGH (D-086): a tail row that doesn't decode stops recovery naming its
+/// seq and field, never what it holds. The planted payload's serde message quotes both canaries
+/// (the control below shows it), and none of it reaches stderr, the OTLP logs, the `serve`
+/// span's events or attributes, or anything else exported.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_corrupt_tail_row_is_named_by_seq_and_field_never_by_what_it_holds(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let seq = tail_record(&pool, &url, &dex).await;
+    // An unknown field: serde's message quotes its name.
+    let mut planted = serde_json::Map::new();
+    planted.insert(format!("{CANARY_EMAIL} {CANARY_SECRET}"), json!(1));
+    let planted = Value::Object(planted);
+    sqlx::query("UPDATE log_records SET payload = $1 WHERE seq = $2")
+        .bind(&planted)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The control: the store's own reading quotes the canaries, kept apart in the detail.
+    let mut log = voidforge_store::log::PgLog::lazy_url(&url).unwrap();
+    match voidforge_store::log::LogStore::records(&mut log).await {
+        Err(e @ voidforge_store::log::LogError::Corrupt { .. }) => {
+            let local = e.local_text();
+            assert!(
+                local.contains(CANARY_EMAIL) && local.contains(CANARY_SECRET),
+                "{local}"
+            );
+            assert!(!e.to_string().contains(CANARY_EMAIL), "{e}");
+            assert!(!format!("{e:?}").contains(CANARY_EMAIL), "{e:?}");
+        }
+        other => panic!("not a corrupt row: {other:?}"),
+    }
+    drop(log);
+    let collector = Collector::start();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    let (code, stderr) = s.exit(PATIENCE);
+    withheld(
+        &collector,
+        code,
+        &stderr,
+        &format!("stored record {seq} is invalid: payload"),
+    );
+}
+
+/// The same for the newest snapshot's header (the lead's addendum): a header naming a build that
+/// isn't of this workspace's form stops recovery with the build withheld.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_snapshot_header_naming_a_strange_build_is_withheld(pool: PgPool) {
+    use voidforge_store::snapshot::{self, EngineBuild};
+    let (url, dex) = seeded(&pool).await;
+    let (seq, bytes): (i64, Vec<u8>) =
+        sqlx::query_as("SELECT seq, payload FROM snapshots ORDER BY seq DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let world = snapshot::decode_any(&bytes).unwrap().world;
+    let planted = EngineBuild::new(format!("{CANARY_EMAIL}+{CANARY_SECRET}")).unwrap();
+    let snap = snapshot::encode(&world, &planted).unwrap();
+    // The control: under the old rendering the mismatch quotes the planted build.
+    let expected = EngineBuild::new(
+        sqlx::query_scalar::<_, String>("SELECT engine_build FROM snapshots WHERE seq = $1")
+            .bind(seq)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let e = snapshot::decode(
+        &snap.bytes,
+        &snapshot::Expected {
+            rules_version: world.rules_version,
+            engine_build: &expected,
+        },
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains(CANARY_EMAIL), "control: {e}");
+    sqlx::query("UPDATE snapshots SET payload = $1 WHERE seq = $2")
+        .bind(&snap.bytes)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let collector = Collector::start();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    let (code, stderr) = s.exit(PATIENCE);
+    withheld(
+        &collector,
+        code,
+        &stderr,
+        &format!(
+            "the snapshot at seq {seq} is invalid: the snapshot was written by a build identity not of this workspace's form"
+        ),
+    );
 }
 
 /// G7.1: a bind failure after the lock (the host already runs) exports an error `serve`, and the

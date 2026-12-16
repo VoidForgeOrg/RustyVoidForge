@@ -12,6 +12,7 @@ pub mod codes;
 pub mod dex;
 pub mod leaderboard;
 pub mod limit;
+pub mod panics;
 pub mod register;
 pub mod rules_view;
 pub mod serve;

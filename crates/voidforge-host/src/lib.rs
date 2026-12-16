@@ -44,7 +44,7 @@ use crate::instruments::{Gauges, Instruments, NONE, TurnRunning};
 use voidforge_core::state::EngineError;
 use voidforge_store::log::SnapshotRow;
 use voidforge_store::log::{
-    IdempotencyKey, LogError, LogRecord, LogStore, Outcome, Payload, RecordKind,
+    CorruptField, IdempotencyKey, LogError, LogRecord, LogStore, Outcome, Payload, RecordKind,
 };
 use voidforge_store::replay::{self, ReplayError, Step};
 use voidforge_store::snapshot::{self, EngineBuild, Expected, SnapshotError};
@@ -516,14 +516,14 @@ struct Pending {
 
 /// The first use of a key, as its record holds it: the command and the receipt it got.
 fn known(record: &LogRecord) -> Result<((PlayerId, IdempotencyKey), Known), LogError> {
-    let corrupt = |what: &str| LogError::Corrupt {
-        seq: record.seq,
-        what: what.to_owned(),
-    };
+    let corrupt = |field, what: &str| LogError::corrupt(record.seq, field, what);
     let (Some(player), Some(key), Payload::Command(command)) =
         (record.player, &record.idempotency_key, &record.payload)
     else {
-        return Err(corrupt("a keyed record without a player or command"));
+        return Err(corrupt(
+            CorruptField::KeyedRecord,
+            "a keyed record without a player or command",
+        ));
     };
     let outcome = match record.outcome {
         Outcome::Accepted { own_events } => {
@@ -532,11 +532,16 @@ fn known(record: &LogRecord) -> Result<((PlayerId, IdempotencyKey), Known), LogE
                 .events
                 .len()
                 .checked_sub(own)
-                .ok_or_else(|| corrupt("more own events than events"))?;
+                .ok_or_else(|| corrupt(CorruptField::Outcome, "more own events than events"))?;
             Ok(record.events[from..].to_vec())
         }
         Outcome::Rejected(reason) => Err(reason),
-        Outcome::Empty => return Err(corrupt("a keyed record without an outcome")),
+        Outcome::Empty => {
+            return Err(corrupt(
+                CorruptField::KeyedRecord,
+                "a keyed record without an outcome",
+            ));
+        }
     };
     Ok((
         (player, key.clone()),
@@ -1051,6 +1056,93 @@ pub enum RecoverError {
     /// error. The World is discarded.
     #[error("replay failed: {0}")]
     Replay(#[from] ReplayError),
+}
+
+impl RecoverError {
+    /// The error for serve's exit line and telemetry: what failed and where, never stored text
+    /// (the Phase 7 gate, R2's HIGH; D-086). A corrupt row is named by seq and field; a stored
+    /// build identity only when it has this workspace's own form ([`snapshot::is_build_form`]);
+    /// a snapshot header's own words are withheld. `Display` keeps the detail for a local
+    /// reader. Every variant is matched by name, so a new one must be decided here.
+    #[must_use]
+    pub fn telemetry(&self) -> String {
+        match self {
+            Self::NoSnapshot | Self::SnapshotPastHead { .. } | Self::ColumnMismatch { .. } => {
+                self.to_string()
+            }
+            // LogError's text holds no stored value (a corrupt row names its field only).
+            Self::Store(e) => format!("the store could not be read: {e}"),
+            Self::Snapshot { seq, error } => {
+                format!(
+                    "the snapshot at seq {seq} is invalid: {}",
+                    snapshot_telemetry(error)
+                )
+            }
+            Self::Replay(e) => format!("replay failed: {}", replay_telemetry(e)),
+        }
+    }
+}
+
+/// A stored build identity, if it is safe to name (see [`RecoverError::telemetry`]).
+fn stored_build(found: &str) -> String {
+    if snapshot::is_build_form(found) {
+        format!("build {found}")
+    } else {
+        "a build identity not of this workspace's form (withheld; read it with voidforge-replay \
+         inspect)"
+            .to_owned()
+    }
+}
+
+fn snapshot_telemetry(e: &SnapshotError) -> String {
+    match e {
+        SnapshotError::InvalidBuild(_) => "an invalid engine build identity (withheld)".to_owned(),
+        SnapshotError::BadHeader(_) => {
+            "the snapshot header is malformed (detail withheld)".to_owned()
+        }
+        SnapshotError::BuildMismatch { expected, found } => {
+            format!(
+                "the snapshot was written by {}, expected {expected}",
+                stored_build(found)
+            )
+        }
+        SnapshotError::Poisoned
+        | SnapshotError::Encode(_)
+        | SnapshotError::Truncated(_)
+        | SnapshotError::BadMagic
+        | SnapshotError::UnknownFormat(_)
+        | SnapshotError::RulesMismatch { .. }
+        | SnapshotError::HashMismatch
+        | SnapshotError::BadPayload(_)
+        | SnapshotError::Rejected
+        | SnapshotError::TrailingBytes(_)
+        | SnapshotError::HeaderWorldMismatch(_)
+        | SnapshotError::NonCanonical
+        | SnapshotError::NonCanonicalHeader => e.to_string(),
+    }
+}
+
+fn replay_telemetry(e: &ReplayError) -> String {
+    match e {
+        ReplayError::CrossBuildRecord {
+            seq,
+            expected,
+            found,
+        } => {
+            format!(
+                "record {seq} was written by {}, not {expected}",
+                stored_build(found)
+            )
+        }
+        // Their text is numbers, a record kind, fixed words and the engine's own error: no stored
+        // text (Diverged's recorded and replayed values are not in its Display).
+        ReplayError::Gap { .. }
+        | ReplayError::RulesMismatch { .. }
+        | ReplayError::Unsupported { .. }
+        | ReplayError::Malformed { .. }
+        | ReplayError::Diverged { .. }
+        | ReplayError::Engine { .. } => e.to_string(),
+    }
 }
 
 /// A recovered World and where it came from.

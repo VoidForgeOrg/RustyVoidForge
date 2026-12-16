@@ -204,11 +204,12 @@ pub async fn refuse_head(req: Request, next: Next) -> Response {
 }
 
 /// A panicking handler answers 500 `internal`, never a dropped connection. Each request runs as
-/// its own task, so a panic surfaces as a `JoinError` here.
+/// its own task, so a panic surfaces as a `JoinError` here. Its telemetry names the panic's
+/// location, never its payload (the Phase 7 gate, D-086: [`crate::panics`]).
 pub async fn catch_panic(req: Request, next: Next) -> Response {
     match tokio::spawn(next.run(req)).await {
         Ok(response) => response,
-        Err(e) => ApiError::internal(&format_args!("a handler failed: {e}"))
+        Err(e) => ApiError::internal(&format_args!("a handler {}", crate::panics::joined(&e)))
             .with_cause("panic")
             .into_response(),
     }

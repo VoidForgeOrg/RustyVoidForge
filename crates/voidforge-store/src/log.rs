@@ -236,13 +236,18 @@ pub enum LogError {
         /// What does not fit.
         what: String,
     },
-    /// A stored row is not a valid record.
-    #[error("stored record {seq} is invalid: {what}")]
+    /// A stored row is not a valid record. Its text names the record and the field, never what
+    /// the row holds: a damaged or planted row can hold any text, an email or a secret included,
+    /// and this error reaches serve's exit line and telemetry (the Phase 7 gate, R2's HIGH;
+    /// D-086). What the value said is in `detail`, for a local terminal only.
+    #[error("stored record {seq} is invalid: {field}")]
     Corrupt {
-        /// The record.
+        /// The record (0 for a line that is not a record at all).
         seq: i64,
-        /// What is wrong.
-        what: String,
+        /// Which part of it.
+        field: CorruptField,
+        /// What was wrong, quoting the stored value: [`CorruptDetail::reveal`] only.
+        detail: CorruptDetail,
     },
     /// A write through a read-only source ([`ReadSnapshot`], P7.6e): never attempted on purpose.
     #[error("read-only log: {0} refused")]
@@ -255,6 +260,109 @@ pub enum LogError {
     /// rolled back (P7.3, D-078). Not a database fault.
     #[error(transparent)]
     Fenced(#[from] crate::fence::Fenced),
+}
+
+/// The part of a stored record, or of a snapshot row, that did not decode: a closed set, so it is
+/// safe for any telemetry (D-086).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorruptField {
+    /// The line itself (a record line that is not JSON of a record).
+    Line,
+    /// `kind`.
+    Kind,
+    /// `player_id`.
+    Player,
+    /// `idempotency_key`.
+    IdempotencyKey,
+    /// `payload`.
+    Payload,
+    /// `outcome`.
+    Outcome,
+    /// `events`.
+    Events,
+    /// `rules_version`.
+    RulesVersion,
+    /// `engine_build`.
+    EngineBuild,
+    /// A snapshot row's `rules_version`.
+    SnapshotRulesVersion,
+    /// A keyed record without the player or command a key needs (the host's key index).
+    KeyedRecord,
+}
+
+impl CorruptField {
+    /// The field's fixed name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Line => "the record line",
+            Self::Kind => "kind",
+            Self::Player => "player_id",
+            Self::IdempotencyKey => "idempotency_key",
+            Self::Payload => "payload",
+            Self::Outcome => "outcome",
+            Self::Events => "events",
+            Self::RulesVersion => "rules_version",
+            Self::EngineBuild => "engine_build",
+            Self::SnapshotRulesVersion => "the snapshot's rules_version",
+            Self::KeyedRecord => "a keyed record without its player or command",
+        }
+    }
+}
+
+impl std::fmt::Display for CorruptField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a corrupt row's value was, in the words of its parser: it quotes stored text. It has no
+/// `Display`, and its `Debug` withholds it, so neither `{e}` nor `{e:?}` of a [`LogError`] can
+/// carry it into a log line. Only an offline, local surface reads it, through
+/// [`CorruptDetail::reveal`]: `voidforge-replay`'s own output (D-086).
+#[derive(Clone, PartialEq, Eq)]
+pub struct CorruptDetail(String);
+
+impl CorruptDetail {
+    /// Wraps a parser's message.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The message, quoting the stored value. For a local terminal only, never telemetry.
+    #[must_use]
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for CorruptDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CorruptDetail(withheld)")
+    }
+}
+
+impl LogError {
+    /// A corrupt row: `field` of record `seq`, with the parser's message kept apart.
+    #[must_use]
+    pub fn corrupt(seq: i64, field: CorruptField, detail: impl Into<String>) -> Self {
+        Self::Corrupt {
+            seq,
+            field,
+            detail: CorruptDetail::new(detail),
+        }
+    }
+
+    /// The error's text with a corrupt row's detail: for `voidforge-replay`'s own output only,
+    /// never telemetry. Any other error's text, unchanged.
+    #[must_use]
+    pub fn local_text(&self) -> String {
+        match self {
+            Self::Corrupt { detail, .. } => format!("{self} ({})", detail.reveal()),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl AsDatabaseError for LogError {
@@ -485,29 +593,31 @@ impl LogRecord {
     /// # Errors
     /// [`LogError::Corrupt`] if the line is not a valid record (seq 0 when unreadable).
     pub fn from_line(line: &str) -> Result<Self, LogError> {
-        let l: LineJson = serde_json::from_str(line).map_err(|e| LogError::Corrupt {
-            seq: 0,
-            what: format!("record line: {e}"),
-        })?;
+        let l: LineJson = serde_json::from_str(line)
+            .map_err(|e| LogError::corrupt(0, CorruptField::Line, e.to_string()))?;
         let seq = l.seq;
-        let corrupt = |what: String| LogError::Corrupt { seq, what };
+        let corrupt = |field, detail: String| LogError::corrupt(seq, field, detail);
         Ok(Self {
             seq,
             kind: RecordKind::parse(&l.kind)
-                .ok_or_else(|| corrupt(format!("kind {:?}", l.kind)))?,
+                .ok_or_else(|| corrupt(CorruptField::Kind, format!("kind {:?}", l.kind)))?,
             game_time: l.game_time,
             wall_time_ms: l.wall_time_ms,
             player: match l.player_id {
                 None => None,
-                Some(p) => {
-                    Some(parse_player_uuid(&p).ok_or_else(|| corrupt(format!("player id {p:?}")))?)
-                }
+                Some(p) => Some(
+                    parse_player_uuid(&p)
+                        .ok_or_else(|| corrupt(CorruptField::Player, format!("player id {p:?}")))?,
+                ),
             },
             idempotency_key: match l.idempotency_key {
                 None => None,
-                Some(k) => Some(
-                    IdempotencyKey::new(k).map_err(|e| corrupt(format!("idempotency key: {e}")))?,
-                ),
+                Some(k) => Some(IdempotencyKey::new(k).map_err(|e| {
+                    corrupt(
+                        CorruptField::IdempotencyKey,
+                        format!("idempotency key: {e}"),
+                    )
+                })?),
             },
             payload: l.payload.map_or(Payload::Empty, Payload::Command),
             outcome: match l.outcome {
@@ -518,7 +628,7 @@ impl LogRecord {
             events: l.events,
             rules_version: l.rules_version,
             engine_build: EngineBuild::new(l.engine_build)
-                .map_err(|e| corrupt(format!("engine build: {e}")))?,
+                .map_err(|e| corrupt(CorruptField::EngineBuild, format!("engine build: {e}")))?,
         })
     }
 }
@@ -752,33 +862,43 @@ struct Row {
 impl Row {
     fn into_record(self) -> Result<LogRecord, LogError> {
         let seq = self.seq;
-        let corrupt = |what: String| LogError::Corrupt { seq, what };
+        let corrupt = |field, detail: String| LogError::corrupt(seq, field, detail);
         Ok(LogRecord {
             seq,
             kind: RecordKind::parse(&self.kind)
-                .ok_or_else(|| corrupt(format!("kind {:?}", self.kind)))?,
+                .ok_or_else(|| corrupt(CorruptField::Kind, format!("kind {:?}", self.kind)))?,
             game_time: self.game_time,
             wall_time_ms: self.wall_time_ms,
             player: match self.player_id {
                 None => None,
-                Some(p) => {
-                    Some(parse_player_uuid(&p).ok_or_else(|| corrupt(format!("player id {p:?}")))?)
-                }
+                Some(p) => Some(
+                    parse_player_uuid(&p)
+                        .ok_or_else(|| corrupt(CorruptField::Player, format!("player id {p:?}")))?,
+                ),
             },
             idempotency_key: match self.idempotency_key {
                 None => None,
-                Some(k) => Some(
-                    IdempotencyKey::new(k).map_err(|e| corrupt(format!("idempotency key: {e}")))?,
-                ),
+                Some(k) => Some(IdempotencyKey::new(k).map_err(|e| {
+                    corrupt(
+                        CorruptField::IdempotencyKey,
+                        format!("idempotency key: {e}"),
+                    )
+                })?),
             },
-            payload: parse_payload(&self.payload).map_err(|e| corrupt(format!("payload: {e}")))?,
-            outcome: parse_outcome(&self.outcome).map_err(|e| corrupt(format!("outcome: {e}")))?,
+            payload: parse_payload(&self.payload)
+                .map_err(|e| corrupt(CorruptField::Payload, format!("payload: {e}")))?,
+            outcome: parse_outcome(&self.outcome)
+                .map_err(|e| corrupt(CorruptField::Outcome, format!("outcome: {e}")))?,
             events: serde_json::from_str(&self.events)
-                .map_err(|e| corrupt(format!("events: {e}")))?,
-            rules_version: u32::try_from(self.rules_version)
-                .map_err(|_| corrupt(format!("rules version {}", self.rules_version)))?,
+                .map_err(|e| corrupt(CorruptField::Events, format!("events: {e}")))?,
+            rules_version: u32::try_from(self.rules_version).map_err(|_| {
+                corrupt(
+                    CorruptField::RulesVersion,
+                    format!("rules version {}", self.rules_version),
+                )
+            })?,
             engine_build: EngineBuild::new(self.engine_build)
-                .map_err(|e| corrupt(format!("engine build: {e}")))?,
+                .map_err(|e| corrupt(CorruptField::EngineBuild, format!("engine build: {e}")))?,
         })
     }
 }
@@ -984,9 +1104,12 @@ impl LogStore for PgLog {
             Ok(SnapshotRow {
                 seq: r.seq,
                 game_time: r.game_time,
-                rules_version: u32::try_from(r.rules_version).map_err(|_| LogError::Corrupt {
-                    seq: r.seq,
-                    what: format!("snapshot rules version {}", r.rules_version),
+                rules_version: u32::try_from(r.rules_version).map_err(|_| {
+                    LogError::corrupt(
+                        r.seq,
+                        CorruptField::SnapshotRulesVersion,
+                        format!("snapshot rules version {}", r.rules_version),
+                    )
                 })?,
                 engine_build: r.engine_build,
                 state_hash: r.state_hash,
@@ -1157,13 +1280,16 @@ impl PgLog {
 mod reads {
     use sqlx::PgConnection;
 
-    use super::{LogError, LogRecord, Row, SnapshotMeta, SnapshotRow};
+    use super::{CorruptField, LogError, LogRecord, Row, SnapshotMeta, SnapshotRow};
     use crate::pool::{statement, traced};
 
     fn rules_version(seq: i64, v: i32) -> Result<u32, LogError> {
-        u32::try_from(v).map_err(|_| LogError::Corrupt {
-            seq,
-            what: format!("snapshot rules version {v}"),
+        u32::try_from(v).map_err(|_| {
+            LogError::corrupt(
+                seq,
+                CorruptField::SnapshotRulesVersion,
+                format!("snapshot rules version {v}"),
+            )
         })
     }
 
