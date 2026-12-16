@@ -637,7 +637,7 @@
             "uid": "prometheus"
           },
           "expr": "sum((voidforge_leaderboard_failures_total{job=\"voidforge-server\"} - voidforge_leaderboard_failures_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_leaderboard_failures_total{job=\"voidforge-server\"} unless voidforge_leaderboard_failures_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval)))",
-          "legendFormat": "failures/s",
+          "legendFormat": "failures",
           "range": true,
           "instant": false
         }
