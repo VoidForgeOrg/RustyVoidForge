@@ -17,6 +17,7 @@ pub mod checked;
 pub mod fence;
 pub mod golden;
 pub mod log;
+pub mod pool;
 pub mod replay;
 pub mod snapshot;
 pub mod timing;
@@ -343,6 +344,89 @@ async fn why_not(options: &sqlx::postgres::PgConnectOptions) -> ConnectFailure {
     }
 }
 
+/// The query keys in a database URL that sqlx 0.9 does not recognise: it ignores them with a
+/// warning that quotes the value, which may be a secret, so the logs no longer carry it (P7.6c,
+/// D-083); `serve` says it in its own line, with the key only. A key is cut to 40 characters, and
+/// anything but letters, digits, `_`, `-`, `.`, `[` and `]` is shown as `?`.
+#[must_use]
+pub fn unrecognized_url_keys(url: &str) -> Vec<String> {
+    const KNOWN: [&str; 17] = [
+        "sslmode",
+        "ssl-mode",
+        "sslrootcert",
+        "ssl-root-cert",
+        "ssl-ca",
+        "sslcert",
+        "ssl-cert",
+        "sslkey",
+        "ssl-key",
+        "statement-cache-capacity",
+        "host",
+        "hostaddr",
+        "port",
+        "dbname",
+        "user",
+        "password",
+        "application_name",
+    ];
+    let Some((_, query)) = url.split_once('?') else {
+        return Vec::new();
+    };
+    let query = query.split_once('#').map_or(query, |(q, _)| q);
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| percent_decoded(pair.split_once('=').map_or(pair, |(k, _)| k)))
+        .filter(|key| {
+            !KNOWN.contains(&key.as_str())
+                && key != "options"
+                && !(key.starts_with("options[") && key.ends_with(']'))
+        })
+        .map(|key| {
+            key.chars()
+                .take(40)
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || "_-.[]".contains(c) {
+                        c
+                    } else {
+                        '?'
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A URL query key, `%XX` and `+` decoded as `application/x-www-form-urlencoded` does (sqlx reads
+/// the keys so); a malformed escape is kept as written.
+fn percent_decoded(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| bytes.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match (bytes[i], escaped) {
+            (_, Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b'+', None) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (b, None) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Opens the universe at `url` for `serve` (D-050): refuses a database without a universe
 /// **before** migrating it, so a mistyped URL leaves an empty database untouched; then applies
 /// any pending migrations (they only add, D-034) and reads the recorded epoch. Returns the epoch.
@@ -483,4 +567,30 @@ pub async fn lock_universe(url: &str) -> Result<UniverseLock, LockError> {
         return Err(LockError::Held);
     }
     Ok(UniverseLock { connection })
+}
+
+#[cfg(test)]
+mod url_key_tests {
+    use super::unrecognized_url_keys;
+
+    #[test]
+    fn only_unknown_keys_are_named_and_never_a_value() {
+        assert!(unrecognized_url_keys("postgres://u:p@h/db").is_empty());
+        assert!(
+            unrecognized_url_keys(
+                "postgres://h/db?sslmode=disable&application_name=x&options[search_path]=a&ssl%2Dmode=y"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            unrecognized_url_keys("postgres://h/db?sslmod=disable&passwrd=planted-secret#frag"),
+            ["sslmod", "passwrd"]
+        );
+        assert_eq!(
+            unrecognized_url_keys("postgres://h/db?a%20b=1&&x"),
+            ["a?b", "x"]
+        );
+        let long = format!("postgres://h/db?{}=v", "k".repeat(80));
+        assert_eq!(unrecognized_url_keys(&long), ["k".repeat(40)]);
+    }
 }

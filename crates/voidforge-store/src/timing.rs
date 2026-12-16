@@ -7,6 +7,7 @@
 //! and decides what is slow; the store holds no threshold and logs nothing. The hook runs inline,
 //! inside the caller's span, so a line it logs keeps the trace.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,10 +42,37 @@ pub fn quiet_slow_logs(
     options.log_slow_statements(log::LevelFilter::Debug, Duration::from_secs(1))
 }
 
-/// Pool options with sqlx's slow-acquire log at debug (D6).
+/// Pool options with sqlx's slow-acquire log at debug (D6), and the idle connection's check
+/// ours (P7.6c, D-083): sqlx pings an idle connection before handing it out and drops it if the
+/// ping fails, saying why in its own line, whose target the logs no longer carry. This is the
+/// same ping and the same hard close, with the cause in our words, through `Checked`.
 #[must_use]
 pub fn pool_options() -> sqlx::postgres::PgPoolOptions {
-    sqlx::postgres::PgPoolOptions::new().acquire_slow_level(log::LevelFilter::Debug)
+    sqlx::postgres::PgPoolOptions::new()
+        .acquire_slow_level(log::LevelFilter::Debug)
+        .test_before_acquire(false)
+        .before_acquire(check_idle)
+}
+
+/// sqlx's `test_before_acquire`, with our line: a ping; on failure the connection is closed hard
+/// (an `Err`, as sqlx does for its own check) and another is opened.
+fn check_idle(
+    connection: &mut sqlx::PgConnection,
+    _: sqlx::pool::PoolConnectionMetadata,
+) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, sqlx::Error>> + Send + '_>> {
+    Box::pin(async move {
+        use sqlx::Connection as _;
+        match connection.ping().await {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                tracing::info!(
+                    error = %crate::checked::Checked(&e),
+                    "an idle database connection failed its check: dropped, and another opened"
+                );
+                Err(e)
+            }
+        }
+    })
 }
 
 /// Reports `elapsed` to `observe`, if there is one.

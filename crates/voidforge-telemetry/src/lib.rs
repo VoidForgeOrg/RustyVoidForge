@@ -43,6 +43,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
 
+pub mod peak;
 pub mod tally;
 mod version;
 mod watch;
@@ -412,8 +413,8 @@ pub struct Quiet {
     pub contains: &'static str,
 }
 
-/// INFO and above, minus the events [`Quiet`] names: the filter [`init_quieting`] puts on every
-/// layer, public so a test can put it on its own.
+/// INFO and above, minus sqlx's own events ([`sqlx_kept`]) and the events [`Quiet`] names: the
+/// filter [`init_quieting`] puts on every layer, public so a test can put it on its own.
 #[derive(Debug, Clone, Copy)]
 pub struct Quieting(&'static [Quiet]);
 
@@ -431,7 +432,7 @@ impl<S> tracing_subscriber::layer::Filter<S> for Quieting {
         meta: &tracing::Metadata<'_>,
         _: &tracing_subscriber::layer::Context<'_, S>,
     ) -> bool {
-        *meta.level() <= tracing::Level::INFO
+        *meta.level() <= tracing::Level::INFO && sqlx_kept(meta)
     }
 
     fn event_enabled(
@@ -455,6 +456,28 @@ impl<S> tracing_subscriber::layer::Filter<S> for Quieting {
     fn max_level_hint(&self) -> Option<LevelFilter> {
         Some(LevelFilter::INFO)
     }
+}
+
+/// Whether an event from sqlx passes (P7.6c, D-083, which lists every INFO and WARN event sqlx
+/// 0.9 can emit and why each goes). sqlx's events carry its own error `Display`, which D-079's
+/// `Checked` keeps out of our lines, and its slow-statement and slow-acquire lines repeat P7.4's;
+/// what they'd say reaches the operator through our own lines. Two are kept, because nothing of
+/// ours says them:
+/// - `sqlx_core::pool::connection` at WARN: a connection that failed its check on release and was
+///   dropped (it runs after our call returns, so no line of ours sees it);
+/// - `sqlx::postgres::notice` at WARN and above: a server WARNING about one of our statements.
+///
+/// Every other target is anyone else's, and passes.
+#[must_use]
+pub fn sqlx_kept(meta: &tracing::Metadata<'_>) -> bool {
+    let target = meta.target();
+    let crate_name = target.split("::").next().unwrap_or(target);
+    if crate_name != "sqlx" && !crate_name.starts_with("sqlx_") {
+        return true;
+    }
+    let level = *meta.level();
+    (target.starts_with("sqlx_core::pool::connection") && level == tracing::Level::WARN)
+        || (target == "sqlx::postgres::notice" && level <= tracing::Level::WARN)
 }
 
 /// Every field of an event, as text.
@@ -1030,6 +1053,66 @@ mod tests {
             "the same text from another target logs"
         );
         assert!(!seen.contains("below INFO"));
+    }
+
+    /// P7.6c, D-083: sqlx's own events don't pass the shared filter (stderr and OTLP alike),
+    /// except the two it keeps; anyone else's do. Each target and level here is one sqlx 0.9
+    /// emits (D-083's list).
+    #[test]
+    fn sqlx_s_own_events_go_but_the_two_it_keeps() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        let writer = move || {
+            struct W(Arc<Mutex<Vec<String>>>);
+            impl std::io::Write for W {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(buf).into_owned());
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            W(sink.clone())
+        };
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(writer)
+                .with_ansi(false)
+                .with_filter(Quieting::new(&[])),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "sqlx::query", "gone: slow statement");
+            tracing::warn!(target: "sqlx::pool::acquire", "gone: slow acquire");
+            tracing::info!(target: "sqlx_core::pool::inner", "gone: ping on idle");
+            tracing::warn!(target: "sqlx_core::pool::inner", "gone: before_acquire");
+            tracing::error!(target: "sqlx_core::pool::inner", "gone: after_connect");
+            tracing::warn!(target: "sqlx_postgres::options::parse", "gone: connect parameter");
+            tracing::warn!(target: "sqlx_postgres::options::pgpass", "gone: pgpass");
+            tracing::info!(target: "sqlx::postgres::notice", "gone: a NOTICE");
+            tracing::warn!(target: "sqlx_core::pool::connection", "kept: release check");
+            tracing::warn!(target: "sqlx::postgres::notice", "kept: a WARNING");
+            tracing::error!(target: "sqlx::postgres::notice", "kept: an ERROR notice");
+            tracing::info!(target: "voidforge_store::pool", "kept: ours");
+            tracing::info!(target: "sqlxish::x", "kept: another crate");
+        });
+        let seen = seen.lock().unwrap().join("");
+        for line in seen.lines() {
+            assert!(!line.contains("gone:"), "{line}");
+        }
+        for kept in [
+            "release check",
+            "a WARNING",
+            "an ERROR notice",
+            "kept: ours",
+            "another crate",
+        ] {
+            assert!(seen.contains(kept), "{kept}: {seen}");
+        }
     }
 
     #[test]

@@ -73,6 +73,7 @@ use voidforge_host::{
 use voidforge_store::accounts::PgAccounts;
 use voidforge_store::fence::{Closed, WriteFence};
 use voidforge_store::log::{LogStore, PgLog};
+use voidforge_store::pool::PoolName;
 use voidforge_store::replay::ReplayError;
 use voidforge_store::snapshot::{ENGINE_BUILD, EngineBuild, SnapshotError};
 use voidforge_store::usernames::PgUsernames;
@@ -89,6 +90,9 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:8080";
 
 /// The longest interval `--leaderboard-secs` accepts.
 pub const MAX_LEADERBOARD_SECS: u64 = 3_600;
+
+/// The most connections `--accounts-connections` gives the accounts pool (P7.6c, D-083).
+pub const MAX_ACCOUNTS_CONNECTIONS: u32 = 100;
 
 /// The longest drain `--drain-secs` accepts.
 pub const MAX_DRAIN_SECS: u64 = 60;
@@ -173,6 +177,16 @@ pub struct ServeArgs {
         value_parser = clap::value_parser!(u64).range(1..=MAX_LEADERBOARD_SECS)
     )]
     pub leaderboard_secs: u64,
+    /// The accounts pool's connections: at most this many account lookups reach Postgres at
+    /// once, the API's share of its `max_connections` (1 to 100; P7.6c, D-083). The default is
+    /// sqlx's own, what the pool had before the setting existed.
+    #[arg(
+        long,
+        env = "VOIDFORGE_ACCOUNTS_CONNECTIONS",
+        default_value_t = voidforge_store::accounts::DEFAULT_CONNECTIONS,
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_ACCOUNTS_CONNECTIONS))
+    )]
+    pub accounts_connections: u32,
     /// Each player's steady read rate, a second (1 to 1,000; D-054).
     #[arg(
         long,
@@ -771,6 +785,14 @@ async fn serve(
         }
     };
     let url = args.database_url.as_str();
+    // sqlx ignores a key it doesn't know with a line that quotes its value, which the logs drop
+    // (P7.6c, D-083); this names the key alone.
+    for key in voidforge_store::unrecognized_url_keys(url) {
+        tracing::warn!(
+            key = %key,
+            "--database-url has a parameter the database driver does not recognise: it is ignored"
+        );
+    }
     // Opening, locking and recovering are each selected against the signals (R1-G4, D-065).
     let opened = tokio::select! {
         opened = voidforge_store::open_universe(url) => opened,
@@ -853,6 +875,7 @@ async fn serve(
             auth,
             epoch,
             Duration::from_secs(args.leaderboard_secs),
+            args.accounts_connections,
             args.limits(),
             args.dex_grpc.clone(),
             registration,
@@ -1068,6 +1091,7 @@ async fn start(
     auth: crate::auth::AuthConfig,
     epoch: i64,
     leaderboard_every: Duration,
+    accounts_connections: u32,
     limits: Limits,
     dex_grpc: String,
     registration: Registration,
@@ -1097,6 +1121,7 @@ async fn start(
             move || {
                 PgLog::lazy_url(&store_url)
                     .expect("the URL is a Postgres URL")
+                    .metered(PoolName::Log)
                     .fenced(fence)
                     .observed(host_slow)
             },
@@ -1111,8 +1136,9 @@ async fn start(
             &format_args!("the host could not start: {e}"),
         )
     })?;
-    let accounts = PgAccounts::lazy_url(&url)
+    let accounts = PgAccounts::lazy_url_with(&url, accounts_connections)
         .expect("the URL is a Postgres URL")
+        .metered()
         .fenced(accounts_fence)
         .observed(slow);
     let verifier = Arc::new(TokenVerifier::new(auth.clone()).map_err(|e| {
@@ -1147,7 +1173,9 @@ async fn start(
             Arc::new(Instant::now),
         ),
         auth.issuer.clone(),
-        PgUsernames::lazy_url(&url).expect("the URL is a Postgres URL"),
+        PgUsernames::lazy_url(&url)
+            .expect("the URL is a Postgres URL")
+            .metered(),
         dex,
     ));
     let watch = host.clone();
@@ -1343,6 +1371,19 @@ mod tests {
             for bad in [0, max + 1] {
                 assert!(parse(&[flag, &bad.to_string()]).is_err(), "{flag} {bad}");
             }
+        }
+    }
+
+    /// The accounts pool's size (P7.6c, D-083): sqlx's default unless set, 1 to 100 inclusive.
+    #[test]
+    fn the_accounts_connections_flag() {
+        assert_eq!(parse(&[]).unwrap().accounts_connections, 10);
+        for ok in [1, MAX_ACCOUNTS_CONNECTIONS] {
+            let set = parse(&["--accounts-connections", &ok.to_string()]).unwrap();
+            assert_eq!(set.accounts_connections, ok);
+        }
+        for bad in [0, MAX_ACCOUNTS_CONNECTIONS + 1] {
+            assert!(parse(&["--accounts-connections", &bad.to_string()]).is_err());
         }
     }
 

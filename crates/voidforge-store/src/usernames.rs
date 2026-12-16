@@ -13,6 +13,8 @@ use std::future::Future;
 pub use crate::accounts::DbFailure;
 use sqlx::PgPool;
 
+use crate::pool::{Pool, PoolName, statement, traced};
+
 /// One login's identity and the dex user behind it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Login {
@@ -101,14 +103,25 @@ pub trait UsernameStore: Send + Sync + 'static {
 /// Usernames in Postgres.
 #[derive(Debug, Clone)]
 pub struct PgUsernames {
-    pool: PgPool,
+    pool: Pool,
 }
 
 impl PgUsernames {
     /// Usernames over `pool`.
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool: Pool::new(pool),
+        }
+    }
+
+    /// These usernames with their pool's metrics reported as [`PoolName::Usernames`] (P7.6c,
+    /// D-083): `serve`'s.
+    #[must_use]
+    pub fn metered(self) -> Self {
+        Self {
+            pool: self.pool.with_name(PoolName::Usernames),
+        }
     }
 
     /// Usernames over a pool that connects on first use, on the runtime that uses it. `None` if
@@ -123,15 +136,19 @@ impl PgUsernames {
     }
 
     async fn holder(&self, username: &str) -> Result<Option<Holder>, sqlx::Error> {
-        let row = sqlx::query!(
-            r#"SELECT issuer, subject, dex_user_id::text AS "dex_user_id!", username,
+        let mut connection = self.pool.acquire("username_reserve", None).await?;
+        let row = traced(
+            statement!("store.select", "username_reserve", "SELECT", "usernames"),
+            sqlx::query!(
+                r#"SELECT issuer, subject, dex_user_id::text AS "dex_user_id!", username,
                       confirmed_at IS NOT NULL AS "confirmed!",
                       greatest(0, floor(extract(epoch FROM now() - reserved_at) * 1000))::bigint
                           AS "age_ms!"
                FROM usernames WHERE lower(username) = lower($1)"#,
-            username,
+                username,
+            )
+            .fetch_optional(&mut *connection),
         )
-        .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|r| Holder {
             login: Login {
@@ -150,18 +167,30 @@ impl UsernameStore for PgUsernames {
     async fn reserve(&self, login: &Login, username: &str) -> Result<Reserve, UsernameError> {
         // Two tries: a holder can be released between the insert and the read.
         for _ in 0..2 {
-            let inserted = sqlx::query_scalar!(
-                r#"INSERT INTO usernames (issuer, subject, dex_user_id, username)
+            let mut connection = self.pool.acquire("username_reserve", None).await?;
+            let inserted = traced(
+                statement!(
+                    "store.insert",
+                    "username_reserve",
+                    "INSERT",
+                    "usernames",
+                    statements = 1_i64
+                ),
+                sqlx::query_scalar!(
+                    r#"INSERT INTO usernames (issuer, subject, dex_user_id, username)
                    VALUES ($1, $2, $3::text::uuid, $4)
                    ON CONFLICT (lower(username)) DO NOTHING
                    RETURNING 1 AS "one!""#,
-                login.issuer,
-                login.subject,
-                login.dex_user_id,
-                username,
+                    login.issuer,
+                    login.subject,
+                    login.dex_user_id,
+                    username,
+                )
+                .fetch_optional(&mut *connection),
             )
-            .fetch_optional(&self.pool)
             .await?;
+            // One connection at a time, as before: the read below takes its own.
+            drop(connection);
             if inserted.is_some() {
                 return Ok(Reserve::Reserved);
             }
@@ -173,31 +202,51 @@ impl UsernameStore for PgUsernames {
     }
 
     async fn confirm(&self, login: &Login) -> Result<bool, UsernameError> {
-        let done = sqlx::query!(
-            r#"UPDATE usernames SET confirmed_at = COALESCE(confirmed_at, now())
+        let mut connection = self.pool.acquire("username_confirm", None).await?;
+        let done = traced(
+            statement!(
+                "store.update",
+                "username_confirm",
+                "UPDATE",
+                "usernames",
+                statements = 1_i64
+            ),
+            sqlx::query!(
+                r#"UPDATE usernames SET confirmed_at = COALESCE(confirmed_at, now())
                WHERE issuer = $1 AND subject = $2 AND dex_user_id = $3::text::uuid"#,
-            login.issuer,
-            login.subject,
-            login.dex_user_id,
+                login.issuer,
+                login.subject,
+                login.dex_user_id,
+            )
+            .execute(&mut *connection),
         )
-        .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() == 1)
     }
 
     async fn release(&self, login: &Login, min_age_ms: u64) -> Result<bool, UsernameError> {
         let min_age_ms = i64::try_from(min_age_ms).unwrap_or(i64::MAX);
-        let done = sqlx::query!(
-            r#"DELETE FROM usernames
+        let mut connection = self.pool.acquire("username_release", None).await?;
+        let done = traced(
+            statement!(
+                "store.delete",
+                "username_release",
+                "DELETE",
+                "usernames",
+                statements = 1_i64
+            ),
+            sqlx::query!(
+                r#"DELETE FROM usernames
                WHERE issuer = $1 AND subject = $2 AND dex_user_id = $3::text::uuid
                  AND confirmed_at IS NULL
                  AND reserved_at <= now() - make_interval(secs => $4::bigint / 1000.0)"#,
-            login.issuer,
-            login.subject,
-            login.dex_user_id,
-            min_age_ms,
+                login.issuer,
+                login.subject,
+                login.dex_user_id,
+                min_age_ms,
+            )
+            .execute(&mut *connection),
         )
-        .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() == 1)
     }

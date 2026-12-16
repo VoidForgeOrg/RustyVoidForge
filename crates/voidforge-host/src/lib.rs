@@ -837,6 +837,12 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                 records = instruments::count(records.len()),
                 batch.size = instruments::count(batch_size)
             );
+            // Each command's `host.append` links to the real one, whose children are the
+            // write's phases (acquire, begin, insert, commit; P7.6c, D-083): a player's trace
+            // finds them through the link.
+            for command in &shared {
+                voidforge_telemetry::link(command, &span);
+            }
             let started = std::time::Instant::now();
             let appended = self.store.append(&records).instrument(span).await;
             self.instruments.append(started.elapsed());

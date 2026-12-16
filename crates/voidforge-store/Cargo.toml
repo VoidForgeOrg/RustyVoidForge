@@ -19,6 +19,9 @@ thiserror.workspace = true
 log.workspace = true
 # Bounds the one direct connect after a pool timeout at open (P7.4's G6.4, D-079).
 tokio.workspace = true
+# The calls' spans, the pools' metrics and the held peak (P7.6c, D-083).
+tracing.workspace = true
+voidforge-telemetry.workspace = true
 
 [dev-dependencies]
 # Harness worlds for the codec and determinism tests (D-035): testkit is dev-only, and worldgen gives
@@ -28,6 +31,8 @@ voidforge-worldgen.workspace = true
 proptest.workspace = true
 # Drives verify_log over MemoryLog in its tests (P2.7, D-041).
 tokio.workspace = true
+# The spans and metrics the store's tests capture (P7.6c).
+voidforge-telemetry = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

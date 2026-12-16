@@ -71,7 +71,7 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # are not on this list on purpose: a cgroup can outlive serve, so they are rate()d (D-082).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total",
-        "voidforge_host_turn_duration_seconds_count")
+        "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total")
 START = "voidforge_process_start_time_seconds"
 BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
 GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<\s*[^()]*?\+\s*60\)"
@@ -418,6 +418,12 @@ def self_test():
     def host_turns(b):
         return next(p for p in panels(b) if p.get("title") == "turns")
 
+    def db_timeouts(b):
+        return next(p for p in panels(b) if p.get("title") == "connection timeouts")
+
+    def db_waiting(b):
+        return next(p for p in panels(b) if p.get("title") == "waiting for a connection (peak)")
+
     def api_5xx(b):
         return next(p for p in panels(b) if p.get("title") == "5xx by status and cause")
 
@@ -493,6 +499,14 @@ def self_test():
         ("a birth term without the process guard", "without the process guard",
          lambda d: edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
              expr=unguard(api_5xx(b)["targets"][0]["expr"])))),
+        ("rate() over the pool timeouts (P7.6c)", "reads a new series' first burst as 0",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: db_timeouts(b)["targets"][0]
+                             .update(expr="sum(rate(db_client_connection_timeouts_total[5m]))"))),
+        ("the pool timeouts' birth term without the process guard", "without the process guard",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: db_timeouts(b)["targets"][0]
+                             .update(expr=unguard(db_timeouts(b)["targets"][0]["expr"])))),
+        ("the waiting peak without its 15 s interval", "draws no gap",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: db_waiting(b).pop("interval"))),
         ("a missing mount source", "doesn't exist",
          lambda d: os.remove(os.path.join(d, "deploy", "grafana", "provisioning", "dashboards",
                                           "voidforge.yaml"))),

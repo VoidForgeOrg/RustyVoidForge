@@ -5,9 +5,10 @@
 //! memory and a global meter provider that reads into memory. Global, because the host runs its
 //! own thread, and once, so it works under nextest (a process per test) and plain `cargo test`
 //! (threads in one process) alike. Tests sharing a process see each other's spans: find yours by
-//! its trace id.
+//! its trace id. Its filter is production's ([`crate::Quieting`], P7.6c): what it captures, spans
+//! and the text of every event, is what a server would export.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
@@ -24,6 +25,7 @@ pub use opentelemetry_sdk::trace::SpanData;
 #[derive(Debug)]
 pub struct Captured {
     spans: InMemorySpanExporter,
+    events: Arc<Mutex<Vec<String>>>,
     tracer: SdkTracerProvider,
     metrics: InMemoryMetricExporter,
     meters: SdkMeterProvider,
@@ -44,16 +46,16 @@ pub fn capture() -> &'static Captured {
         let meters = SdkMeterProvider::builder()
             .with_reader(PeriodicReader::builder(metrics.clone()).build())
             .build();
+        let events = Arc::<Mutex<Vec<String>>>::default();
         tracing_subscriber::registry()
-            .with(
-                crate::span_layer(tracer.tracer("test"))
-                    .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
-            )
+            .with(crate::span_layer(tracer.tracer("test")).with_filter(crate::Quieting::new(&[])))
+            .with(EventText(events.clone()).with_filter(crate::Quieting::new(&[])))
             .try_init()
             .expect("no other global subscriber in a test that captures");
         opentelemetry::global::set_meter_provider(meters.clone());
         Captured {
             spans,
+            events,
             tracer,
             metrics,
             meters,
@@ -62,6 +64,15 @@ pub fn capture() -> &'static Captured {
 }
 
 impl Captured {
+    /// Every event logged so far that production's filter passes, as `level target field=value…`
+    /// text.
+    pub fn events(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Every finished span so far.
     pub fn spans(&self) -> Vec<SpanData> {
         let _ = self.tracer.force_flush();
@@ -438,6 +449,60 @@ pub mod collector {
         }
     }
 
+    impl Collector {
+        /// Every metric data point exported, as (metric name, its attributes as text, its value
+        /// as text: a number's, or a histogram's count), oldest first (P7.6c).
+        #[must_use]
+        pub fn metric_points(&self) -> Vec<(String, HashMap<String, String>, String)> {
+            use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+            use opentelemetry_proto::tonic::metrics::v1::number_data_point::Value;
+            let number = |v: Option<&Value>| match v {
+                Some(Value::AsInt(i)) => i.to_string(),
+                Some(Value::AsDouble(d)) => d.to_string(),
+                None => String::new(),
+            };
+            let labels = |kv: &[KeyValue]| {
+                kv.iter()
+                    .map(|kv| (kv.key.clone(), text(kv.value.as_ref())))
+                    .collect::<HashMap<_, _>>()
+            };
+            let mut out = Vec::new();
+            for export in self.exports().iter().filter(|e| e.path == "/v1/metrics") {
+                let request = ExportMetricsServiceRequest::decode(export.body.as_slice())
+                    .expect("a metrics export decodes");
+                for scope in request
+                    .resource_metrics
+                    .into_iter()
+                    .flat_map(|r| r.scope_metrics)
+                {
+                    for m in scope.metrics {
+                        match m.data {
+                            Some(Data::Gauge(g)) => out.extend(g.data_points.iter().map(|p| {
+                                (
+                                    m.name.clone(),
+                                    labels(&p.attributes),
+                                    number(p.value.as_ref()),
+                                )
+                            })),
+                            Some(Data::Sum(g)) => out.extend(g.data_points.iter().map(|p| {
+                                (
+                                    m.name.clone(),
+                                    labels(&p.attributes),
+                                    number(p.value.as_ref()),
+                                )
+                            })),
+                            Some(Data::Histogram(h)) => out.extend(h.data_points.iter().map(|p| {
+                                (m.name.clone(), labels(&p.attributes), p.count.to_string())
+                            })),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            out
+        }
+    }
+
     /// A base URL where nothing listens: an export to it is refused at once.
     ///
     /// # Panics
@@ -558,5 +623,27 @@ pub mod collector {
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
         Some((path, body))
+    }
+}
+
+/// Records each event's level, target and fields as text.
+struct EventText(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EventText {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                let _ = write!(self.0, " {}={value:?}", field.name());
+            }
+        }
+        let meta = event.metadata();
+        let mut text = Text(format!("{} {}", meta.level(), meta.target()));
+        event.record(&mut text);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(text.0);
     }
 }
