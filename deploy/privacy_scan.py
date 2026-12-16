@@ -4,8 +4,8 @@
 It reads two places:
 - stderr files (serve, web, bots): `--files PATH ...`, and `--stderr SERVICE=PATH`, which is
   scanned and also sets the floor for that service's Loki count (see below);
-- Loki, through Grafana's datasource proxy, for a window: every `service_name` except dex's
-  own (dex's log is P7.6d's, D11).
+- Loki, through Grafana's datasource proxy, for a window: every `service_name`, dex's included
+  (P7.6d, D-084: dex's lines reach Loki only through the collector's allow-list).
 
 It flags:
 - any email address (`@example.test` and `@voidforge.test` included);
@@ -25,6 +25,11 @@ Two bars keep it honest:
   OTLP/HTTP log record to the collector, as voidforge-server, holding a canary email, a JWT-shaped
   token and the invite under a run-unique marker. The Loki read must return it with each of those
   flagged, or there's no verdict. The control's own hits aren't findings.
+- **dex's control goes through dex's path** (`--dex-fluent HOST:PORT`, P7.6d). A short-lived
+  container with Docker's fluentd log driver, tag dex, prints one allow-listed dex ERROR line
+  whose error text and fields carry a canary email and username. It must come back from Loki as
+  dex's sanitised record (the message, `error.type=storage_shutdown`), or there's no verdict: an
+  empty dex stream is never clean. A canary that comes back with it is a finding.
 
 Exit: 0 clean; 1 findings (each printed with where it was, the matched value masked); 2 usage;
 3 no verdict (a truncated read, or the control not found).
@@ -32,12 +37,15 @@ Exit: 0 clean; 1 findings (each printed with where it was, the matched value mas
 Usage:
   privacy_scan.py [--files PATH ...] [--stderr SERVICE=PATH ...] [--known VALUE ...]
                   [--loki] [--grafana URL] [--otlp URL] [--minutes N] [--page N]
+                  [--dex-fluent HOST:PORT]
   privacy_scan.py --self-test
 """
 
 import argparse
 import json
+import pathlib
 import re
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -47,7 +55,12 @@ import uuid
 GRAFANA = "http://127.0.0.1:3000"
 OTLP = "http://127.0.0.1:4318"
 SERVE = "voidforge-server"
-QUERY = '{service_name=~".+", service_name!~"dex.*"}'
+QUERY = '{service_name=~".+"}'
+DEX = "dex"
+# dex's control: an allow-listed message (deploy/collector/dex-errors.txt) rare in a real run, and
+# an error whose SQLSTATE maps to storage_shutdown.
+DEX_CONTROL_MESSAGE = "webauthn: signature counter regression, possible cloned authenticator — rejecting"
+DEX_CONTROL_CLASS = "storage_shutdown"
 CONTROL_WAIT_S = 60
 
 PATTERNS = [
@@ -177,6 +190,26 @@ def post_control(otlp, marker, canary):
         response.read()
 
 
+def emit_dex_line(address, line):
+    """One line through Docker's fluentd log driver, as dex's own are sent (deploy/compose.yaml)."""
+    compose = (pathlib.Path(__file__).resolve().parent / "compose.yaml").read_text(encoding="utf-8")
+    image = re.search(r"image: (postgres:\S+)", compose).group(1)
+    subprocess.run(["docker", "run", "--rm", "--log-driver", "fluentd",
+                    "--log-opt", "fluentd-address=" + address, "--log-opt", "tag=dex",
+                    "--log-opt", "fluentd-async=true", "--log-opt", "fluentd-sub-second-precision=true",
+                    "--log-opt", "mode=non-blocking", "--entrypoint", "echo", image, line],
+                   check=True, capture_output=True, timeout=120)
+
+
+def dex_control_line(marker):
+    """dex's control line, and the canaries in it: (line, [email, username])."""
+    email, username = marker + "@example.test", marker.replace("-", "_")
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000Z"
+    line = ('time=%s level=ERROR msg="%s" err="pq: terminating connection for %s (57P01)" '
+            "user=%s email=%s" % (stamp, DEX_CONTROL_MESSAGE, username, username, email))
+    return line, [email, username]
+
+
 def scan_loki(args, known, floors):
     """(findings, no_verdict_reason)."""
     marker = "p74-control-" + uuid.uuid4().hex[:12]
@@ -186,6 +219,13 @@ def scan_loki(args, known, floors):
     canary.append(invite)
     start_ns = time.time_ns() - args.minutes * 60 * 10**9
     post_control(args.otlp, marker, canary)
+    dex_sent_ns = None
+    if args.dex_fluent:
+        dex_marker = "p76d-dex-" + uuid.uuid4().hex[:12]
+        line, dex_canary = dex_control_line(dex_marker)
+        known = known + dex_canary
+        dex_sent_ns = time.time_ns() - 2 * 10**9
+        EMIT_DEX[0](args.dex_fluent, line)
     deadline = time.monotonic() + args.control_wait
     while True:
         end_ns = time.time_ns()
@@ -193,11 +233,20 @@ def scan_loki(args, known, floors):
         if truncated:
             return [], "a truncated read: " + truncated
         control = [e for e in entries if marker in entry_text(e[1], e[2], e[3])]
-        if control or time.monotonic() > deadline:
+        dex_control = [e for e in entries if dex_sent_ns is not None and e[0] >= dex_sent_ns
+                       and e[1].get("service_name") == DEX and e[2] == DEX_CONTROL_MESSAGE]
+        if (control and (dex_sent_ns is None or dex_control)) or time.monotonic() > deadline:
             break
         time.sleep(2)
     if not control:
         return [], "the positive control never came back from Loki"
+    if dex_sent_ns is not None:
+        if not dex_control:
+            return [], "dex's control never came back from Loki: dex's stream was not read"
+        classes = {json.dumps(e[3], sort_keys=True) for e in dex_control}
+        if not any(DEX_CONTROL_CLASS in c for c in classes):
+            return [], "dex's control came back without its class %s: %s" % (
+                DEX_CONTROL_CLASS, ", ".join(sorted(classes)))
     control_text = entry_text(control[0][1], control[0][2], control[0][3])
     flagged = {value for _, value in hits(control_text, known + [invite])}
     missed = [v for v in canary if not any(v in f or f in v for f in flagged)]
@@ -229,6 +278,10 @@ def scan_loki(args, known, floors):
     return findings, None
 
 
+# How dex's control line is sent: replaced in the self-test.
+EMIT_DEX = [emit_dex_line]
+
+
 def run(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--files", nargs="*", default=[])
@@ -241,6 +294,9 @@ def run(argv):
     p.add_argument("--minutes", type=int, default=60, help="Loki's window, back from now")
     p.add_argument("--page", type=int, default=1000)
     p.add_argument("--control-wait", type=float, default=CONTROL_WAIT_S)
+    p.add_argument("--dex-fluent", metavar="HOST:PORT",
+                   help="with --loki: send dex's control through Docker's fluentd driver to this "
+                        "collector, and require it back as dex's sanitised record")
     args = p.parse_args(argv)
     known = [k for k in args.known if k] + ([args.invite] if args.invite else [])
     findings, floors = [], []
@@ -256,6 +312,9 @@ def run(argv):
         floors.append((service, path, floor))
     if not (args.files or args.stderr or args.loki):
         print("error: nothing to scan", file=sys.stderr)
+        return 2
+    if args.dex_fluent and not args.loki:
+        print("error: --dex-fluent needs --loki", file=sys.stderr)
         return 2
     if args.loki:
         found, no_verdict = scan_loki(args, known, floors)
@@ -412,6 +471,39 @@ def self_test():
         state.update(entries=list(lines), cap=None, drop_control=True)
         expect("a control that never comes back is no verdict", 3, loki,
                contains="never came back")
+
+        # dex (P7.6d): its stream is read, and its control must come back through its path.
+        if "dex" in QUERY:
+            failures.append("the Loki query still names dex")
+            print("FAIL: the Loki query still names dex: %s" % QUERY)
+        else:
+            print("pass: the Loki query reads every service, dex's included")
+        state.update(entries=list(lines) + [(base + 7, "dex", "failed to login user",
+                                             {"error.type": "none", "user": "eve@example.test"})],
+                     drop_control=False)
+        expect("an email in a dex line is flagged", 1, loki, contains="loki dex")
+
+        def sanitised(address, line):
+            state["entries"].append((time.time_ns(), "dex", DEX_CONTROL_MESSAGE,
+                                     {"error.type": DEX_CONTROL_CLASS}))
+
+        def raw(address, line):
+            state["entries"].append((time.time_ns(), "dex", DEX_CONTROL_MESSAGE,
+                                     {"error.type": DEX_CONTROL_CLASS, "line": line}))
+
+        def lost(address, line):
+            pass
+
+        dex = loki + ["--dex-fluent", "127.0.0.1:1"]
+        for name, emit, code, contains in [
+                ("dex's sanitised control comes back: clean", sanitised, 0, "came back"),
+                ("dex's control with its canaries: flagged", raw, 1, "loki dex"),
+                ("dex's control never back (an empty dex stream) is no verdict", lost, 3,
+                 "dex's control never came back")]:
+            EMIT_DEX[0] = emit
+            state.update(entries=list(lines))
+            expect(name, code, dex, contains=contains)
+        EMIT_DEX[0] = emit_dex_line
     server.shutdown()
     if failures:
         print("error: %d self-test case(s) failed" % len(failures), file=sys.stderr)

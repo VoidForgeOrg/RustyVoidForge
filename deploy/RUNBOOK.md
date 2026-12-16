@@ -165,6 +165,35 @@ serve holds three database pools ([D-083](../docs/decision-log.md#d-083-database
 
 The waiting count is a peak held 20 to 30 s, so it stays up that long after the wait ends. A pool not used yet reads 0 used and 0 idle. With serve gone the panels read no data: vf-pipeline's *serve present* says which.
 
+## When Postgres is unhealthy, or filling
+
+Postgres's healthcheck ([D-084](../docs/decision-log.md#d-084-postgres-and-dex-in-the-local-stack)) fails at once and goes unhealthy after about a minute of failing. It says why it failed in `docker inspect --format '{{json .State.Health.Log}}' <the postgres container>`; `just status` says only that it's unhealthy. vf-stack shows the same before it fails:
+
+- `disk: … KiB available …, under …`: the filesystem under Postgres's data. On a Docker named volume that is Docker's own disk, shared with images, build cache and every other volume: `docker system df` shows what holds it. Free space first, then let Postgres write again; nothing here deletes data. The threshold is `VOIDFORGE_PG_MIN_FREE_MB` (default 1024): `VOIDFORGE_PG_MIN_FREE_MB=500 just up` sets it, and recreates postgres.
+- `disk: … inodes free …`: the same filesystem, out of inodes (many small files, usually not Postgres's).
+- `disk: the check failed: …`: `df` couldn't read the filesystem under Postgres's data, or gave no number (its exit code and first error line follow). The check can't see the disk, so it reports unhealthy rather than guess: look at the filesystem itself (`docker compose exec postgres df -Pk "$PGDATA"`), and at the host's kernel log for I/O errors. `… the inode test is skipped` on an otherwise healthy check means the filesystem keeps no inode count (btrfs, for one); free space is still checked.
+- **The disk filled completely and Postgres is down** (`just status`: postgres not running; its log ends `PANIC: could not write to file "pg_wal/…": No space left on device`, then `shutting down`): free space, then `just up`: Postgres replays its WAL on start and keeps every committed row (QA restaged it, D-084).
+- `connections: every ordinary slot is taken`: every slot a non-superuser role can use is held. dex can't connect, so logins and registrations fail; serve, as `voidforge`, still can. vf-stack's *connections against the limits* shows how long; `select usename, application_name, state, count(*) from pg_stat_activity group by 1, 2, 3` shows who. Usually a tool left open, or serve's `--accounts-connections` sized above what's left.
+- `connections: the table is full`: every slot, the reserved ones too. Nothing new connects, serve included.
+- `connections: the check failed: …`: Postgres didn't answer within 2 s, or refused the check for another reason (on the line).
+
+A panel with no data is the collector not reaching Postgres (`just logs collector`), never a 0.
+
+## When dex errors
+
+Only dex's ERROR records whose message is on dex's own constant list reach Loki: the message and an `error.type` class, never its error text, so no email or username leaves the host. vf-stack's *dex errors by class*:
+
+| `error.type` | What it means |
+|---|---|
+| `storage_unreachable` | dex can't reach Postgres at all (refused, no such host) |
+| `storage_connection`, `storage_shutdown` | Postgres dropped dex's connection, or is shutting down (SQLSTATE 08, 57) |
+| `storage_auth` | dex's role or password is refused (28): `dex-db` never changes an existing role |
+| `storage_missing_database` | dex's database is gone (3D) |
+| `storage_resources` | Postgres is out of something: connections, disk, memory (53). See above |
+| `storage_other`, `timeout`, `unclassified`, `none` | Another Postgres error, a timeout, another error, or no error field |
+
+*dex records not shipped* counts the rest: `level` (INFO and WARN, normal), `unlisted` (an ERROR whose message isn't on the list: after a dex upgrade, regenerate it, see docs/versions.md), `unparsed` (not dex's text form; dex's start-up failure prints a bare line). For any of them, `just logs dex` has dex's full line, on this host only.
+
 ## When serve answers server errors
 
 `vf-api-5xx` (*serve is answering server errors*, [D-081](../docs/decision-log.md#d-081-api-and-registration-signals-and-the-5xx-rule)) fires at 3 or more 500, 502 or 504 answers in 5 minutes, held for 1 minute. Its summary names the commonest cause, which is the `error_type` on vf-api's *5xx by status and cause* panel and on each request's `api.request` span:
@@ -173,7 +202,7 @@ The waiting count is a peak held 20 to 30 s, so it stays up that long after the 
 |---|---|---|
 | `dex_timeout` | dex didn't answer a registration's create in time | Check dex. The username stays held until its grace passes; the same person's retry finishes it |
 | `create_timeout` | Hashing and dex together passed the 20 s bound: serve itself may be starved | Check serve's CPU, then dex |
-| `dex_unknown` | dex answered the create with an error serve doesn't map | Read dex's log at that time |
+| `dex_unknown` | dex answered the create with an error serve doesn't map | vf-stack's *dex's errors beside serve's* shows dex's own message and class at that moment (P7.6d); `just logs dex` has the full line |
 | `dex_refused_valid`, `pending_row_gone`, `bad_dex_id`, `usernames_database` | A registration step that shouldn't fail did; the ERROR `registration failed` has the `outcome` and `error` | Read the line; `usernames_database` is Postgres |
 | `panic` | A handler panicked; the 500 kept its route | Find the trace: `{ name = "api.request" && span.error.type = "panic" }`, then its logs |
 | `internal` | Any other unexpected failure; the ERROR line under the trace says what | Read the line |
