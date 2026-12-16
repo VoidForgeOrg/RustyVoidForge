@@ -490,7 +490,8 @@ async fn run(
 }
 
 /// One run: the outcome, the interval it took, and whether it closed a clean full pass. `None`
-/// when cancelled.
+/// when cancelled. Once an interval is chosen it is the run's, whatever happens after: a read
+/// that fails or times out still reports which interval it was reading (RULING-2).
 async fn once(
     pool: &Pool,
     rules: &Arc<Rules>,
@@ -499,6 +500,7 @@ async fn once(
     state: &State,
     cancel: &Arc<AtomicBool>,
 ) -> Option<(Outcome, Option<(i64, i64)>, bool)> {
+    let mut chosen: Option<(i64, i64)> = None;
     let read = tokio::time::timeout(READ_DEADLINE, async {
         let mut snapshot = ReadSnapshot::begin(pool)
             .await
@@ -515,7 +517,16 @@ async fn once(
             snapshot.finish().await;
             return Ok(None);
         };
-        let loaded = verify::load(&mut snapshot, Some(from), Some(to)).await;
+        chosen = Some((from, to));
+        // A record of this build's interval that doesn't decode is damage: a finding, diverged
+        // and malformed at its seq, never an input error (RULING-2; the CLI keeps its exit 4).
+        let loaded = verify::load_with(
+            &mut snapshot,
+            Some(from),
+            Some(to),
+            verify::corrupt_is_malformed,
+        )
+        .await;
         snapshot.finish().await;
         let loaded = loaded.map_err(|e| Outcome::of::<()>(&Err(e)))?;
         Ok(Some(((from, to), pick, loaded)))
@@ -525,14 +536,14 @@ async fn once(
     let (interval, pick, loaded) = match read {
         Err(_) => {
             rotation.clean = false;
-            return Some((Outcome::error("timeout"), None, false));
+            return Some((Outcome::error("timeout"), chosen, false));
         }
         Ok(Err(outcome)) => {
             rotation.clean = false;
-            return Some((outcome, None, false));
+            return Some((outcome, chosen, false));
         }
         Ok(Ok(None)) => return Some((NOTHING, None, false)),
-        Ok(Ok(Some(chosen))) => chosen,
+        Ok(Ok(Some(read))) => read,
     };
     let (rules, build, stop) = (rules.clone(), build.clone(), cancel.clone());
     let span = tracing::Span::current();

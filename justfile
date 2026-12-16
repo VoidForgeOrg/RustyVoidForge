@@ -152,6 +152,7 @@ seed-reset:
 
 # Serves the API over voidforge_dev, never voidforge (decision log D-050), on localhost:8080 with
 # the local dex. Ctrl-C stops it with a final snapshot. RULES=fast uses rules/v0-fast.toml.
+# Exports to the stack's collector unless OTEL_EXPORTER_OTLP_ENDPOINT says otherwise (D-085).
 serve:
     .github/scripts/serve.sh
 

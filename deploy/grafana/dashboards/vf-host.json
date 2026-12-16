@@ -1182,7 +1182,7 @@
         "h": 1
       },
       "panels": [],
-      "description": "serve's verifier (P7.6e, D-085): serve replays its own log in the background, one interval between two snapshots of its own build per period (--verify-every-secs, 60 s by default), newest first after each new snapshot, then the rest oldest first. Intervals another build wrote are skipped, never verified; the tail after the newest snapshot isn't covered (recovery checks it at start). Report only: a finding never changes what serve does. Run voidforge-replay by hand to see what differs (RUNBOOK)."
+      "description": "serve's verifier (P7.6e, D-085): serve replays its own log in the background, one interval between two snapshots per period, whose records are all its own build's (--verify-every-secs, 60 s by default), newest first after each new snapshot, then the rest oldest first. Intervals another build wrote are skipped, never verified; the tail after the newest snapshot isn't covered (recovery checks it at start). Report only: a finding never changes what serve does. Run voidforge-replay by hand to see what differs (RUNBOOK)."
     },
     {
       "type": "stat",
@@ -1245,8 +1245,8 @@
                   "index": 3
                 },
                 "3": {
-                  "text": "refused",
-                  "color": "orange",
+                  "text": "REFUSED",
+                  "color": "red",
                   "index": 4
                 }
               }
@@ -1554,7 +1554,83 @@
           "noValue": "no data",
           "min": 0
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "verified"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "diverged"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "refused"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "error"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "none"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {

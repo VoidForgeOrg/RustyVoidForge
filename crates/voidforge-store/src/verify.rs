@@ -381,10 +381,45 @@ pub async fn load<S: LogStore>(
     from: Option<i64>,
     to: Option<i64>,
 ) -> Result<Loaded, VerifyError> {
-    let index = store.snapshot_index().await?;
+    load_with(store, from, to, VerifyError::from).await
+}
+
+/// A stored record that doesn't decode, as a finding: `diverged`, kind `malformed`, at its seq.
+/// serve's verifier reads a record of its own build's interval this way (P7.6e, RULING-2):
+/// damage to the history, which it must report. `voidforge-replay` keeps [`load`]'s mapping, an
+/// input error (exit 4). The finding's found value names no stored content.
+#[must_use]
+pub fn corrupt_is_malformed(e: LogError) -> VerifyError {
+    match e {
+        LogError::Corrupt { seq, .. } => VerifyError::diverged(
+            Some(seq),
+            "malformed",
+            "a well-formed record",
+            "a stored record that doesn't decode",
+        ),
+        other => VerifyError::from(other),
+    }
+}
+
+/// [`load`], with the caller's reading of a store error (`log_error`): [`VerifyError::from`]
+/// for an input error, or [`corrupt_is_malformed`].
+///
+/// # Errors
+/// As [`load`], each store error read through `log_error`.
+pub async fn load_with<S: LogStore>(
+    store: &mut S,
+    from: Option<i64>,
+    to: Option<i64>,
+    log_error: fn(LogError) -> VerifyError,
+) -> Result<Loaded, VerifyError> {
+    let index = store.snapshot_index().await.map_err(log_error)?;
     // A snapshot past the log head claims records the log does not hold (as recovery refuses,
     // D-038), wherever it is in the index.
-    let head = store.last().await?.map_or(0, |(seq, _)| seq);
+    let head = store
+        .last()
+        .await
+        .map_err(log_error)?
+        .map_or(0, |(seq, _)| seq);
     if let Some(past) = index.iter().find(|s| s.seq > head) {
         return Err(VerifyError::diverged(
             Some(past.seq),
@@ -404,19 +439,27 @@ pub async fn load<S: LogStore>(
     };
     let row = store
         .snapshot_at(start.seq)
-        .await?
+        .await
+        .map_err(log_error)?
         .ok_or_else(|| VerifyError::Input(format!("the snapshot at seq {} vanished", start.seq)))?;
     let records = match to {
-        Some(upto) => store.records_between(row.seq, upto).await?,
-        None => store.records_after(row.seq).await?,
-    };
+        Some(upto) => store.records_between(row.seq, upto).await,
+        None => store.records_after(row.seq).await,
+    }
+    .map_err(log_error)?;
     // Every later snapshot among the records is a checkpoint, read here and checked by `check`.
     let mut later = Vec::new();
     for meta in index.iter().filter(|s| s.seq > row.seq) {
         if records.last().is_some_and(|r| meta.seq <= r.seq) {
-            later.push(store.snapshot_at(meta.seq).await?.ok_or_else(|| {
-                VerifyError::Input(format!("the snapshot at seq {} vanished", meta.seq))
-            })?);
+            later.push(
+                store
+                    .snapshot_at(meta.seq)
+                    .await
+                    .map_err(log_error)?
+                    .ok_or_else(|| {
+                        VerifyError::Input(format!("the snapshot at seq {} vanished", meta.seq))
+                    })?,
+            );
         }
     }
     Ok(Loaded {

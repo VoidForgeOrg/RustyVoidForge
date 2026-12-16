@@ -228,3 +228,39 @@ async fn intervals_are_classified_by_build(pool: PgPool) {
     );
     read.finish().await;
 }
+
+/// RULING-2: a record of the interval that doesn't decode is, for serve's verifier, a finding
+/// (`diverged`, `malformed`, at its seq); `load`, the tool's reading, keeps it an input error.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_record_that_doesnt_decode_is_malformed_for_the_verifier_only(pool: PgPool) {
+    let seqs = written(&pool, 4).await;
+    let bad = seqs[1] - 1;
+    sqlx::query("UPDATE log_records SET outcome = '{\"shape\": \"wrong\"}'::jsonb WHERE seq = $1")
+        .bind(bad)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let replay = pool_for(&pool);
+    let mut read = ReadSnapshot::begin(&replay).await.unwrap();
+    let Err(strict) = verify::load_with(
+        &mut read,
+        Some(0),
+        Some(seqs[1]),
+        verify::corrupt_is_malformed,
+    )
+    .await
+    else {
+        panic!("a finding, not a load");
+    };
+    let finding = strict.finding().expect("diverged, not an input error");
+    assert_eq!((finding.seq, finding.what), (Some(bad), "malformed"));
+    assert!(matches!(strict, verify::VerifyError::Diverged(_)));
+    assert!(!finding.found.contains("wrong"), "no stored content");
+    let lenient = verify::load(&mut read, Some(0), Some(seqs[1])).await.err();
+    assert!(
+        matches!(lenient, Some(verify::VerifyError::Input(_))),
+        "{lenient:?}"
+    );
+    read.finish().await;
+}

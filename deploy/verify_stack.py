@@ -480,9 +480,11 @@ def check_grafana_provisioning():
              "deploy/grafana's mounts in place?" % (have, want, status))
     status, body, _ = http("http://localhost:3000/api/v1/provisioning/alert-rules")
     rules = {r["uid"]: r.get("folderUID") for r in json.loads(body)} if status == 200 else {}
-    # The two wanted rules (P7.5), serve's 5xx rule (P7.6a, D-081) and the world behind
-    # (P7.6b, D-082).
-    wanted = {"vf-serve-absent", "vf-pipeline-absent", "vf-api-5xx", "vf-world-behind"}
+    # The two wanted rules (P7.5), serve's 5xx rule (P7.6a, D-081), the world behind
+    # (P7.6b, D-082) and serve's verifier's divergence (P7.6e, D-085). A rule added to the
+    # repo loads only after `docker compose restart otel-lgtm` (README): this says it's missing.
+    wanted = {"vf-serve-absent", "vf-pipeline-absent", "vf-api-5xx", "vf-world-behind",
+              "vf-replay-diverged"}
     if not wanted <= set(rules):
         fail("otel-lgtm: the rules aren't all provisioned (rules: %s, status %s)"
              % (sorted(rules), status))
@@ -490,8 +492,9 @@ def check_grafana_provisioning():
         fail("otel-lgtm: the rules are in folder(s) %s, not the dashboards' %s"
              % (sorted({rules[u] for u in wanted}), folders[0]))
     else:
-        ok("otel-lgtm: the four rules are provisioned in the same folder "
-           "(vf-serve-absent, vf-pipeline-absent, vf-api-5xx, vf-world-behind); they notify no one")
+        ok("otel-lgtm: the five rules are provisioned in the same folder (vf-serve-absent, "
+           "vf-pipeline-absent, vf-api-5xx, vf-world-behind, vf-replay-diverged); they notify "
+           "no one")
 
 
 def main():

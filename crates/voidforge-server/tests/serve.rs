@@ -3528,6 +3528,57 @@ async fn the_verifier_finds_a_damaged_interval_behind_the_snapshots(pool: PgPool
     assert_eq!(code, 0);
 }
 
+/// RULING-2 (P7.6e, D-085): a record behind a snapshot that no longer decodes (well-formed JSON of
+/// the wrong shape) is a finding for serve's verifier, diverged and malformed at its seq, sticky,
+/// and the run records the interval it was reading (the read failed, the interval is still its).
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_record_that_no_longer_decodes_is_a_malformed_finding(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let (a, _) = two_intervals(&pool, &url, &dex).await;
+    let bad: i64 = sqlx::query_scalar(
+        "UPDATE log_records SET outcome = '{\"shape\": \"wrong\"}'::jsonb
+         WHERE seq = (SELECT min(seq) FROM log_records WHERE seq > 0) RETURNING seq",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(bad <= a);
+    let collector = Collector::start();
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--verify-every-secs", "10"],
+        collector.base(),
+    );
+    let spans = wait_for_replays(&collector, 2);
+    let found = spans
+        .iter()
+        .find(|s| attribute(&s.attributes, "result").as_deref() == Some("diverged"))
+        .expect("a diverged run");
+    assert_eq!(
+        attribute(&found.attributes, "kind").as_deref(),
+        Some("malformed")
+    );
+    assert_eq!(int_attribute(found, "seq"), Some(bad));
+    assert_eq!(
+        int_attribute(found, "from_seq"),
+        Some(0),
+        "the interval, though the read failed"
+    );
+    assert_eq!(int_attribute(found, "to_seq"), Some(a));
+    wait_for_metric(&collector, "voidforge.replay.verdict", &[], "2");
+    wait_for_metric(
+        &collector,
+        "voidforge.replay.finding",
+        &[("kind", "malformed")],
+        &bad.to_string(),
+    );
+    assert!(!format!("{:?}", replay_spans(&collector)).contains("wrong"));
+    s.signal("TERM");
+    assert_eq!(s.exit(PATIENCE).0, 0);
+}
+
 /// A3: another build's interval is skipped, never run and never refused; the verdict stays
 /// none, and the coverage says so.
 #[sqlx::test(migrations = false)]

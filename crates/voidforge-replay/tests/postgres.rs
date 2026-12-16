@@ -352,3 +352,19 @@ async fn later_snapshots_are_checked_at_their_own_time(pool: PgPool) {
         (1, Some(last.seq + 1), Some("snapshot"))
     );
 }
+
+/// A stored record that no longer decodes (well-formed JSON of the wrong shape) is an input error
+/// here, exit 4, never a verification: serve's verifier reads the same damage as a finding
+/// (P7.6e, RULING-2, D-085), and this tool's exit codes don't change.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_record_that_no_longer_decodes_is_an_input_error(pool: PgPool) {
+    load(&pool, "whole-loop").await;
+    sqlx::query("UPDATE log_records SET outcome = '{\"shape\": \"wrong\"}'::jsonb WHERE seq = 5")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, v) = replay(&pool, &GOLDEN_BUILD);
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(v["result"], "error");
+}
