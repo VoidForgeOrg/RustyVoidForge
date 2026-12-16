@@ -144,7 +144,7 @@ A signal before serving gives no ERROR: INFO `stopped before serving; nothing wa
 
 ## When players get "catching up"
 
-`vf-world-behind` (*the world is behind; reads are catching up*, [D-082](../docs/decision-log.md#d-082-host-progress-and-timing-and-the-world-behind-rule)) fires when the world is 1,000 ms or more behind what a read needs, held for 10 s. A read waits 1 s for the host, then is refused with 503 `catching_up`, so players are being refused. On vf-host:
+`vf-world-behind` (*the world is behind; reads are catching up*, [D-082](../docs/decision-log.md#d-082-host-progress-and-timing-and-the-world-behind-rule)) fires when the world is 1,000 ms or more behind what a read needs, held for 10 s. A read waits 1 s for the host, then is refused with 503 `catching_up`, so players are being refused. It counts from serve's start at the earliest: a restart's own catch-up is not "behind", so a deploy doesn't fire it; the downtime is `vf-serve-absent`'s. On vf-host:
 
 - **world behind (peak):** how far behind, as the peak of the last 20 to 30 s. It stays raised that long after the world catches up, and the rule resolves about 30 s after.
 - **current turn's age** rising with it: one turn is held. That is almost always the database: a lock on `log_records` or a slow append. Look at *slow database calls*, and at the `host.turn` span in Tempo once it ends (`{name="host.turn" && duration > 5s}`): its child `host.keys` or `host.append` names which.

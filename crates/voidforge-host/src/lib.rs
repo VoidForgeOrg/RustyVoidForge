@@ -568,6 +568,11 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                 return Ok(());
             }
         }
+        // World behind counts from here at the earliest: what came due while serve was down is
+        // start-up, not behind (QA's F1 on c1c168c).
+        self.gauges
+            .started_at
+            .store(self.game_now(), Ordering::Relaxed);
         // The read model names the log head from the start, so a host spawned on a non-empty
         // log (recovery always is) does not report seq 0 until its next append (carry e).
         self.publish.send_replace(Arc::new(ReadModel {
@@ -913,7 +918,7 @@ impl<S: LogStore, C: Clock> Host<S, C> {
         let now = self.game_now();
         let was = self.gauges.oldest_due.load(Ordering::Relaxed);
         self.gauges
-            .record_behind(now, instruments::lag_ms(now, was));
+            .record_behind(now, self.gauges.behind_since(now, was));
         let due = self.world.queue().first().map_or(NONE, |e| e.at_ms);
         self.gauges.oldest_due.store(due, Ordering::Relaxed);
         self.gauges.published.store(true, Ordering::Relaxed);

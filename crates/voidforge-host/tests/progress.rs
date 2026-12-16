@@ -72,7 +72,17 @@ async fn a_turn_held_in_the_database_shows_while_it_lasts() {
         .first()
         .map(|e| e.at_ms)
         .unwrap();
+    // The drill's turn is observed after its reply (the histogram is recorded once the turn
+    // returns), so wait for that state before counting: CI read the count too early once.
+    let observed = tokio::time::timeout(PATIENCE, async {
+        while turns().0 < 1 || value("voidforge.host.turn.running") != Some(0.0) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(observed.is_ok(), "the drill's turn is observed");
     let (before, _) = turns();
+    assert_eq!(before, 1, "one turn so far: the drill's");
     let held = tokio::spawn({
         let h = handle.clone();
         async move {

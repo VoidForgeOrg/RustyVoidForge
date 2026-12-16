@@ -26,7 +26,11 @@
 //! read. The gauge reports its peak over the last two to three 10 s slots, recorded at every turn
 //! (just before the first due entry moves on) and computed live at each collection, so a short
 //! excursion between two exports still shows, and a turn held in the database still grows it.
-//! Nothing is reported before the host's first publish (start-up, replay): absent, not 0.
+//! Nothing is reported before the host's first publish (start-up, replay): absent, not 0. And
+//! it counts from that publish, never from before it: an event that came due while serve was
+//! down is behind only from this host's start, so a restart's catch-up (milliseconds, finished
+//! before the API serves a read) reads as milliseconds, not as the downtime, while a catch-up
+//! still running once reads are served grows from the start (QA's F1 on c1c168c, D-082).
 //! It replaces `voidforge.host.event.lag` (P5.1), the same quantity read once per export, which
 //! missed every excursion shorter than the export interval (the evaluation's s3; D-082).
 
@@ -77,6 +81,9 @@ pub(crate) struct Gauges {
     peaks: [(AtomicI64, AtomicI64); PEAK_SLOTS],
     /// When the current turn started, in game ms, or [`NONE`] between turns.
     pub(crate) turn_started: AtomicI64,
+    /// The host's start publish, in game ms, or [`NONE`] before it: world behind counts from
+    /// here at the earliest.
+    pub(crate) started_at: AtomicI64,
 }
 
 impl Default for Gauges {
@@ -88,11 +95,22 @@ impl Default for Gauges {
             published: AtomicBool::new(false),
             peaks: std::array::from_fn(|_| (AtomicI64::new(NONE), AtomicI64::new(0))),
             turn_started: AtomicI64::new(NONE),
+            started_at: AtomicI64::new(NONE),
         }
     }
 }
 
 impl Gauges {
+    /// How far behind the world is at game time `now` with `due` its first due entry: how long
+    /// that entry has waited, counted from the host's start at the earliest.
+    pub(crate) fn behind_since(&self, now: i64, due: i64) -> i64 {
+        match (due, self.started_at.load(Ordering::Relaxed)) {
+            (NONE, _) => 0,
+            (due, NONE) => lag_ms(now, due),
+            (due, started) => lag_ms(now, due.max(started)),
+        }
+    }
+
     /// Records how far behind the world was at game time `now`, in `now`'s slot.
     pub(crate) fn record_behind(&self, now: i64, behind: i64) {
         let slot = now.div_euclid(PEAK_SLOT_MS);
@@ -117,7 +135,7 @@ impl Gauges {
             .filter(|(id, _)| (oldest..=slot).contains(&id.load(Ordering::SeqCst)))
             .map(|(_, peak)| peak.load(Ordering::SeqCst))
             .fold(
-                lag_ms(now, self.oldest_due.load(Ordering::Relaxed)),
+                self.behind_since(now, self.oldest_due.load(Ordering::Relaxed)),
                 i64::max,
             )
     }
@@ -391,6 +409,36 @@ mod tests {
         assert_eq!(g.behind(9_000), 8_000);
         g.oldest_due.store(NONE, Ordering::Relaxed);
         assert_eq!(g.behind(9_000), 4_000);
+    }
+
+    /// QA's F1 on c1c168c: an entry that came due while serve was down is behind only from the
+    /// host's start, so a restart's catch-up isn't the downtime.
+    #[test]
+    fn behind_counts_from_the_host_s_start_at_the_earliest() {
+        let g = Gauges::default();
+        assert_eq!(
+            g.behind_since(70_000, 10_000),
+            60_000,
+            "before the start: as is"
+        );
+        g.started_at.store(69_998, Ordering::Relaxed);
+        assert_eq!(
+            g.behind_since(70_000, 10_000),
+            2,
+            "due before the start: from the start"
+        );
+        assert_eq!(
+            g.behind_since(75_000, 72_000),
+            3_000,
+            "due after it: from the entry"
+        );
+        assert_eq!(g.behind_since(75_000, NONE), 0, "nothing due");
+        g.oldest_due.store(10_000, Ordering::Relaxed);
+        assert_eq!(
+            g.behind(80_000),
+            10_002,
+            "a catch-up still running grows from the start"
+        );
     }
 
     #[test]

@@ -30,8 +30,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_world_behind_milliseconds{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_world_behind_milliseconds{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
@@ -102,8 +102,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_turn_running_seconds{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_turn_running_seconds{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
@@ -281,8 +281,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (instance) (rate(process_cpu_time_seconds_total{job=\"voidforge-server\"}[1m]))",
-          "legendFormat": "used {{instance}}",
+          "expr": "label_replace(sum by (instance) (rate(process_cpu_time_seconds_total{job=\"voidforge-server\"}[1m])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "used {{serve}}",
           "range": true,
           "instant": false
         },
@@ -292,8 +292,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_process_cpu_limit{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "limit {{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_process_cpu_limit{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "limit {{serve}}",
           "range": true,
           "instant": false
         }
@@ -348,8 +348,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (instance) (rate(voidforge_process_cpu_throttled_periods_total{job=\"voidforge-server\"}[1m])) / sum by (instance) (rate(voidforge_process_cpu_periods_total{job=\"voidforge-server\"}[1m]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(sum by (instance) (rate(voidforge_process_cpu_throttled_periods_total{job=\"voidforge-server\"}[1m])) / sum by (instance) (rate(voidforge_process_cpu_periods_total{job=\"voidforge-server\"}[1m])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
@@ -403,8 +403,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_inbox_depth{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_inbox_depth{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
@@ -459,8 +459,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (last_over_time(voidforge_host_snapshot_age_seconds{job=\"voidforge-server\"}[30s]))",
-          "legendFormat": "{{instance}}",
+          "expr": "label_replace(max by (instance) (last_over_time(voidforge_host_snapshot_age_seconds{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{serve}}",
           "range": true,
           "instant": false
         }
