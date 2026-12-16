@@ -6,6 +6,11 @@ binaries its nextest filter names. Twice a new test file was left out of it (tim
 in P7.4, replay_read in P7.6e), and its tests then ran nowhere. This fails when a file
 `crates/*/tests/<name>.rs` marked `needs Postgres` has no `binary(=<name>)` in the filter.
 
+Two blind spots (R1's N1): a binary the filter names only with a `test(=…)` scope counts as
+covered (today `crash`, whose two Postgres tests run one here and one in the nightly), so a third
+marked test added there would pass this check and run nowhere; and only `crates/*/tests/*.rs` is
+scanned, so a mark on a lib's own unit test in `src/` isn't seen (none exist today).
+
     check-db-filter.py              check the repository
     check-db-filter.py --self-test  the check's own cases
 """

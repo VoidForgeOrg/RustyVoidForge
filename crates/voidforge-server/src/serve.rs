@@ -995,7 +995,7 @@ async fn serve(
                 Cause::HostFailed,
                 &"the host did not stop within 10 s: something still holds a host handle",
             ),
-            Ok(Err(e)) => fail(ServeExit::Unclean, Cause::HostFailed, &format_args!("the host thread: {e}")),
+            Ok(Err(e)) => fail(ServeExit::Unclean, Cause::HostFailed, &format_args!("the host thread {}", crate::panics::joined(&e))),
             Ok(Ok(Err(fatal))) => {
                 // The host's thread has ended, even though its shutdown failed.
                 held_until_exit = false;

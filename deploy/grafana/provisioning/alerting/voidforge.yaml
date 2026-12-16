@@ -271,7 +271,11 @@ groups:
   # (the gate's episodes 31 and 32), and the free-space panel fell for 60 to 140 s first with
   # nothing firing. This warns under twice the healthcheck's threshold, the collector's export of
   # VOIDFORGE_PG_MIN_FREE_MB, so the rule and the healthcheck share one setting and a small disk
-  # doesn't sit under a fixed line. A missing threshold (an invalid value) or collector is NoData.
+  # doesn't sit under a fixed line. The threshold is read over 1 h (R1-R1): it comes from a query
+  # on Postgres, so a full disk that has taken Postgres down would otherwise end it within 30 s and
+  # turn the firing rule into NoData at the worst moment. The knob is an environment constant; a
+  # lowered one takes up to 1 h to show. A missing threshold (an invalid value, or no collector for
+  # an hour) is NoData.
   - orgId: 1
     name: voidforge-disk
     folder: Voidforge
@@ -290,11 +294,11 @@ groups:
               expr: max(last_over_time(system_filesystem_usage_bytes{job="postgres", state="free"}[30s]))
           - refId: B
             datasourceUid: prometheus
-            relativeTimeRange: {from: 600, to: 0}
+            relativeTimeRange: {from: 3600, to: 0}
             model:
               refId: B
               instant: true
-              expr: max(last_over_time(voidforge_postgres_min_free_bytes{job="postgres"}[30s]))
+              expr: max(max_over_time(voidforge_postgres_min_free_bytes{job="postgres"}[1h]))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -316,6 +320,7 @@ groups:
             and it may not restart (the RUNBOOK's disk section). On a Docker named volume this is
             Docker's own disk, shared with everything on it: free space there (images, build cache,
             other volumes) before Postgres's data grows further. It notifies no one until the
-            deployment plan routes it (D-086).
+            deployment plan routes it (D-086). It keeps firing after the disk has taken Postgres
+            down: the threshold is the last hour's.
         labels:
           voidforge: disk
