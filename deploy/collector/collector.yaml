@@ -305,8 +305,13 @@ processors:
       - "set(log.attributes[\"vf.msg\"], \"webauthn: signature counter regression, possible cloned authenticator — rejecting\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"webauthn: signature counter regression, possible cloned authenticator — rejecting\\\"\""
       # END dex-errors
       # The error class: a fixed mapping over dex's `err=` value, which itself is never shipped.
+      # `err` only as a top-level key: whole key=value pairs are consumed from the start, so an
+      # `err=` inside another field's quoted value (a login someone typed) never matches (QA's F1).
+      # An unquoted value never starts with a quote (slog quotes any value with a space or quote),
+      # so a quoted value can't be read as a short unquoted one that ends before a typed `err=`.
+      # err's own quoted value may run to the end: Docker cuts a line over 16 KB mid-value.
       # Later statements win.
-      - 'merge_maps(log.cache, ExtractPatterns(log.cache["rest"], "(?:^| )err=(?P<err>\"(?:[^\"\\\\]|\\\\.)*\"|\\S+)"), "upsert") where log.attributes["vf.msg"] != nil and log.cache["rest"] != nil'
+      - 'merge_maps(log.cache, ExtractPatterns(log.cache["rest"], "^(?:[^\\s=]+=(?:\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s\"]\\S*) )*?err=(?P<err>\"(?:[^\"\\\\]|\\\\.)*(?:\"|$)|[^\\s\"]\\S*)"), "upsert") where log.attributes["vf.msg"] != nil and log.cache["rest"] != nil'
       - set(log.attributes["vf.class"], "none") where log.attributes["vf.msg"] != nil
       - set(log.attributes["vf.class"], "unclassified") where log.attributes["vf.msg"] != nil and log.cache["err"] != nil
       - set(log.attributes["vf.class"], "timeout") where log.cache["err"] != nil and IsMatch(log.cache["err"], "context deadline exceeded|i/o timeout")

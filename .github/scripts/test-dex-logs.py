@@ -84,6 +84,13 @@ CASES = [
      ("webauthn: signature counter regression, possible cloned authenticator — rejecting", "none")),
     (T + " level=ERROR msg=\"invalid 'state' parameter provided\" state=Canary-Secret-7f3a",
      ("invalid 'state' parameter provided", "none")),
+    # QA's F1: an `err=` someone typed into a field is never the error.
+    (T + ' level=ERROR msg="failed login attempt: Invalid credentials." user="a err=pq:(53300)"',
+     ("failed login attempt: Invalid credentials.", "none")),
+    (T + ' level=ERROR msg="failed to create password" user="b err=pq:(28P01)" err="pq: the database system is shutting down (08006)"',
+     ("failed to create password", "storage_connection")),
+    (T + ' level=ERROR msg="failed login attempt: Invalid credentials." user="x\\" err=pq:(53300)"',
+     ("failed login attempt: Invalid credentials.", "none")),
     # Not shipped.
     (T + ' level=ERROR msg="user canary_user_7f3a not found" err="canary-7f3a@example.test"', "unlisted"),
     (T + ' level=ERROR msg="failed to login user canary_user_7f3a"', "unlisted"),
@@ -136,6 +143,10 @@ MUTANTS = {
     ),
     # Keeps the receiver's and the parse's attributes.
     "keep every attribute": ('      - keep_keys(log.attributes, ["error.type"])\n', ""),
+    # The error found anywhere in the record, a typed field's value included (QA's F1).
+    "err anywhere": ('"^(?:[^\\\\s=]+=(?:\\"(?:[^\\"\\\\\\\\]|\\\\\\\\.)*\\"|[^\\\\s\\"]\\\\S*) )*?err=', '"(?:^| )err='),
+    # QA's own pattern: an unquoted value may start with a quote, so `user="a err=…"` splits.
+    "a quoted value read as unquoted": ('|[^\\\\s\\"]\\\\S*) )*?err=', '|\\\\S+) )*?err='),
     # A listed message at any level.
     "any level": ('where log.cache[\\"level\\"] == \\"ERROR\\" and log.cache[\\"msg\\"]', 'where log.cache[\\"msg\\"]'),
 }
@@ -171,11 +182,16 @@ def run(args, check=True, **kw):
 def network_with_subnet(name):
     """A network whose subnet we set: `--ip` needs one on Docker engines before 29 (CI's).
     Tries a few rarely used private /24s until one doesn't overlap the host's."""
+    last = ""
     for third in random.sample(range(16, 240), 12):
         subnet = "10.217.%d.0/24" % third
-        if run(["docker", "network", "create", "--subnet", subnet, name], check=False).returncode == 0:
+        r = run(["docker", "network", "create", "--subnet", subnet, name], check=False)
+        if r.returncode == 0:
             return subnet
-    raise SystemExit("error: no free 10.217.x.0/24 for the test network")
+        last = (r.stderr or r.stdout).strip()
+        if "overlap" not in last:
+            break  # not a taken subnet: no point trying another (QA's nit)
+    raise SystemExit("error: couldn't create the test network: %s" % last[-400:])
 
 
 def expected():

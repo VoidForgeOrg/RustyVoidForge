@@ -20,6 +20,7 @@ of the stack's pinned image (no published port), through each state it must tell
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -237,10 +238,24 @@ COMPOSE_MUTANTS = {
 }
 
 
+def threshold_passes_through():
+    """VOIDFORGE_PG_MIN_FREE_MB reaches postgres's environment, 1024 unset (QA's F2)."""
+    failures = []
+    for value, want in ((None, "1024"), ("500", "500")):
+        env = {k: v for k, v in os.environ.items() if k != "VOIDFORGE_PG_MIN_FREE_MB"}
+        if value:
+            env["VOIDFORGE_PG_MIN_FREE_MB"] = value
+        out = run(["docker", "compose", "-f", str(COMPOSE), "config", "--format", "json"], env=env).stdout
+        got = (json.loads(out)["services"]["postgres"].get("environment") or {}).get("VOIDFORGE_PG_MIN_FREE_MB")
+        if got != want:
+            failures.append("the threshold: with VOIDFORGE_PG_MIN_FREE_MB=%s postgres gets %r, want %r" % (value, got, want))
+    return failures
+
+
 def main(argv):
     script = healthcheck_script()
     if len(argv) == 1:
-        failures = check(script, "the healthcheck")
+        failures = threshold_passes_through() + check(script, "the healthcheck")
         for f in failures:
             print("FAIL " + f)
         if failures:
