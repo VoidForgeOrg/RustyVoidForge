@@ -79,8 +79,9 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # PromQL functions, aggregations and keywords: an identifier followed by `(` is one of these,
 # and these words alone are operators.
 # Counters a new process exports with its first burst already in them (P-0, D-081).
-# Counters born with their process: counted from birth, never rate(). The cgroup's CPU counters
-# are not on this list on purpose: a cgroup can outlive serve, so they are rate()d (D-082).
+# Counters born with their process: counted from birth, never rate(). The CPU counters are not on
+# this list on purpose: they're drawn as a rate (CPU seconds a second), where a new series' first
+# window reading low is harmless; the cgroup's can also outlive serve (D-082).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total",
         "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total",

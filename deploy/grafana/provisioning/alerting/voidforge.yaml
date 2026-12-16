@@ -1,12 +1,14 @@
-# Voidforge's local alert rules: absence (P7.5, D-080) and serve's 5xx (P7.6a, D-081). They fire in Grafana and notify no
-# one: no contact point or policy is provisioned here, and otel-lgtm's default policy routes to
-# its `empty` receiver. The deployment plan routes them by adding a contact point and a policy
-# beside this file. Rules are read when Grafana starts: after a change,
-# `docker compose restart otel-lgtm` (the data is kept; a recreate loses it).
+# Voidforge's local alert rules: absence (P7.5, D-080), serve's 5xx (P7.6a, D-081), the world
+# behind (P7.6b, D-082), the replay verdict (P7.6e, D-085) and Postgres's disk (D-086). They fire
+# in Grafana and notify no one: no contact point or policy is provisioned here, and otel-lgtm's
+# default policy routes to its `empty` receiver. The deployment plan routes them by adding a
+# contact point and a policy beside this file. Rules are read when Grafana starts: after a change,
+# `docker compose -f deploy/compose.yaml restart otel-lgtm` (the data is kept; a recreate loses it).
 #
-# Each query turns absence into an explicit 0 (`or vector(0)`), so absence fires through the
-# condition, not through no-data handling; a query that fails is Grafana's Error state, not
-# "absent" (R2-4).
+# The absence rules' queries turn absence into an explicit 0 (`or vector(0)`), so absence fires
+# through the condition, not through no-data handling. Every other rule is the opposite: no
+# `or vector(0)`, and no data reads NoData, neither healthy nor firing. A query that fails is
+# Grafana's Error state in every rule, never "absent" (R2-4).
 apiVersion: 1
 groups:
   - orgId: 1
