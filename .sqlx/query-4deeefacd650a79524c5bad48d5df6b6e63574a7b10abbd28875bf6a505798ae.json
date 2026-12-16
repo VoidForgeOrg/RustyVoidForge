@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT seq, kind, game_time,\n                      (extract(epoch FROM wall_time) * 1000)::bigint AS \"wall_time_ms!\",\n                      player_id::text AS player_id, idempotency_key,\n                      payload::text AS \"payload!\", outcome::text AS \"outcome!\",\n                      events::text AS \"events!\", rules_version, engine_build\n               FROM log_records WHERE seq > $1 ORDER BY seq",
+  "query": "SELECT seq, kind, game_time,\n                      (extract(epoch FROM wall_time) * 1000)::bigint AS \"wall_time_ms!\",\n                      player_id::text AS player_id, idempotency_key,\n                      payload::text AS \"payload!\", outcome::text AS \"outcome!\",\n                      events::text AS \"events!\", rules_version, engine_build\n               FROM log_records WHERE seq > $1 AND seq <= $2 ORDER BY seq",
   "describe": {
     "columns": [
       {
@@ -102,6 +102,7 @@
     ],
     "parameters": {
       "Left": [
+        "Int8",
         "Int8"
       ]
     },
@@ -119,5 +120,5 @@
       false
     ]
   },
-  "hash": "34b11cd4f9826cf8d40b996689bb49382044f4081c4b673e41bcbbb33e28f80e"
+  "hash": "4deeefacd650a79524c5bad48d5df6b6e63574a7b10abbd28875bf6a505798ae"
 }

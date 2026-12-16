@@ -71,7 +71,8 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # are not on this list on purpose: a cgroup can outlive serve, so they are rate()d (D-082).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total",
-        "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total")
+        "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total",
+        "voidforge_replay_runs_total")
 START = "voidforge_process_start_time_seconds"
 BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
 GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<\s*[^()]*?\+\s*60\)"
@@ -261,9 +262,11 @@ def check(root, queries=None):
                                   % (here, r["dashboardUid"]))
                 kind = (r.get("labels") or {}).get("voidforge")
                 absence = kind == "absence"
-                symptom = kind in ("errors", "progress")
-                if kind not in ("absence", "errors", "progress"):
-                    errors.append("%s: label voidforge isn't absence, errors or progress" % here)
+                # replay: serve's verifier's verdict (P7.6e, D-085), a symptom rule like these.
+                symptom = kind in ("errors", "progress", "replay")
+                if kind not in ("absence", "errors", "progress", "replay"):
+                    errors.append("%s: label voidforge isn't absence, errors, progress or replay"
+                                  % here)
                 if symptom and r.get("noDataState") != "NoData":
                     errors.append("%s: %s %s rule's noDataState isn't NoData: no traffic or "
                                   "telemetry must not read as healthy or as firing (D-081)"

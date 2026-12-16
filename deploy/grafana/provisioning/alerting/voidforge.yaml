@@ -219,3 +219,49 @@ groups:
             it on purpose. It notifies no one until the deployment plan routes it (D-082).
         labels:
           voidforge: progress
+  # serve's verifier (P7.6e, D-085): it fires on a diverged interval only. refused (a record the
+  # verifier's classification called this build's that replay found otherwise) and a verifier that
+  # couldn't run are vf-host's panel states, not this alert: D-085 says why.
+  - orgId: 1
+    name: voidforge-replay
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-replay-diverged
+        title: the log behind a snapshot doesn't replay
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(voidforge_replay_verdict{job="voidforge-server"}[30s]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: math
+              expression: $A == 2
+        noDataState: NoData
+        execErrState: Error
+        for: 0s
+        dashboardUid: vf-host
+        panelId: 22
+        annotations:
+          summary: >-
+            serve's verifier found an interval of its own log that doesn't replay (vf-host's
+            'finding' has the seq and kind)
+          description: >-
+            serve replays its own log behind each snapshot in the background. A divergence means
+            a record at or before a snapshot no longer reproduces what it recorded: damage that
+            recovery never reads (it starts from the newest snapshot). serve keeps serving: the
+            state it serves from was verified at start. Run `just replay postgres --from <from>
+            --to <to>` with vf-host's last interval to see what differs, then the RUNBOOK's
+            recovery guidance. The verdict is held while that serve runs; a restart re-finds it
+            within one full pass on the same build, and a rebuild skips it (another build's
+            interval). With serve gone it is NoData. It notifies no one until the deployment plan
+            routes it (D-085).
+        labels:
+          voidforge: replay

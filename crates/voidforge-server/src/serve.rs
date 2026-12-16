@@ -187,6 +187,16 @@ pub struct ServeArgs {
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_ACCOUNTS_CONNECTIONS))
     )]
     pub accounts_connections: u32,
+    /// How often serve's verifier replays one interval between snapshots of its own log, in
+    /// seconds: 0, or 10 to 86,400 (P7.6e, D-085). 0 turns it off, which the startup line and the
+    /// `voidforge.replay.period` gauge (0) say. The 10 s floor bounds its load (slice 71's §9).
+    #[arg(
+        long,
+        env = "VOIDFORGE_VERIFY_EVERY_SECS",
+        default_value_t = crate::verifier::DEFAULT_VERIFY_EVERY_SECS,
+        value_parser = crate::verifier::parse_period
+    )]
+    pub verify_every_secs: u64,
     /// Each player's steady read rate, a second (1 to 1,000; D-054).
     #[arg(
         long,
@@ -864,6 +874,8 @@ async fn serve(
             return lock_lost(&loss, fence);
         }
     };
+    // The verifier's copy of the rules (P7.6e, D-085): it replays with the host's own.
+    let verify_rules = rules.clone();
     // From here the host runs. A signal while it starts and the listener binds is remembered by
     // the stream and taken at the select after `ready:`: the clean shutdown, with its snapshot.
     let mut start = runtime.handle().spawn(
@@ -920,6 +932,14 @@ async fn serve(
     tracing::info!(%addr, seq, "serving");
     println!("ready: listening on {addr}, epoch {epoch_text}, seq {seq}");
     let _ = std::io::stdout().flush();
+    // serve's verifier (P7.6e, D-085): its own read-only connection, a blocking thread, its own
+    // root spans. Dropped (cancelled) before the drain, and on every early return.
+    let verifier = crate::verifier::start(
+        &runtime.handle(),
+        url,
+        verify_rules,
+        Duration::from_secs(args.verify_every_secs),
+    );
 
     let stop = tokio::select! {
         name = signals.next() => Stop::Signal(name),
@@ -936,6 +956,8 @@ async fn serve(
         }
     };
     drop(watch);
+    // The verifier stops first: no run starts, and one in flight ends within a record (A1).
+    drop(verifier);
     match stop {
         Stop::Signal(name) => {
             tracing::info!(signal = name, drain_secs = args.drain_secs, "shutting down");
@@ -1384,6 +1406,32 @@ mod tests {
         }
         for bad in [0, MAX_ACCOUNTS_CONNECTIONS + 1] {
             assert!(parse(&["--accounts-connections", &bad.to_string()]).is_err());
+        }
+    }
+
+    /// The verifier's period (P7.6e, D-085): 60 s unless set, 0 (off) or 10 s to a day inclusive;
+    /// anything else is a usage error (exit 2).
+    #[test]
+    fn the_verify_every_secs_flag() {
+        use crate::verifier::{
+            DEFAULT_VERIFY_EVERY_SECS, MAX_VERIFY_EVERY_SECS, MIN_VERIFY_EVERY_SECS,
+        };
+        assert_eq!(
+            parse(&[]).unwrap().verify_every_secs,
+            DEFAULT_VERIFY_EVERY_SECS
+        );
+        assert_eq!(DEFAULT_VERIFY_EVERY_SECS, 60);
+        assert_eq!(MIN_VERIFY_EVERY_SECS, 10);
+        for ok in [0, MIN_VERIFY_EVERY_SECS, 60, MAX_VERIFY_EVERY_SECS] {
+            let set = parse(&["--verify-every-secs", &ok.to_string()]).unwrap();
+            assert_eq!(set.verify_every_secs, ok);
+        }
+        for bad in [1, MIN_VERIFY_EVERY_SECS - 1, MAX_VERIFY_EVERY_SECS + 1] {
+            let err = parse(&["--verify-every-secs", &bad.to_string()]).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}");
+        }
+        for bad in ["-1", "ten", ""] {
+            assert!(parse(&["--verify-every-secs", bad]).is_err(), "{bad:?}");
         }
     }
 

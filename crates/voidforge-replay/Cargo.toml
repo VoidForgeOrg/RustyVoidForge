@@ -25,6 +25,8 @@ voidforge-telemetry.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 voidforge-rules.workspace = true
+# The replay span's attributes, through the fake collector (P7.6e, D-085).
+voidforge-telemetry = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

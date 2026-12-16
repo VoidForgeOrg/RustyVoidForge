@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH s AS (SELECT seq, lead(seq) OVER (ORDER BY seq) AS next FROM snapshots)\n               SELECT s.seq AS \"seq!\", s.next AS \"next!\",\n                      (SELECT count(*) FROM log_records r\n                        WHERE r.seq > s.seq AND r.seq <= s.next AND r.engine_build <> $1)\n                        AS \"other!\"\n               FROM s WHERE s.next IS NOT NULL AND s.seq >= $2 ORDER BY s.seq",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "snapshots",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "next!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "other!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "bcb4c6784b9f0b207fbde77286b5606b4e9ac4461b3ee591c9d1bdd61df2bc42"
+}

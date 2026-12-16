@@ -3174,7 +3174,8 @@ async fn the_database_calls_and_pools_reach_the_collector(pool: PgPool) {
         }
     }
 
-    // The pools, by name: count, max and waiting for each of the three.
+    // The pools, by name: count, max and waiting for each of the four (the verifier's `replay`
+    // since P7.6e, D-085).
     let points = collector.metric_points();
     let pools_of = |metric: &str| {
         let mut names: Vec<String> = points
@@ -3193,7 +3194,7 @@ async fn the_database_calls_and_pools_reach_the_collector(pool: PgPool) {
     ] {
         assert_eq!(
             pools_of(metric),
-            ["accounts", "log", "usernames"],
+            ["accounts", "log", "replay", "usernames"],
             "{metric}"
         );
     }
@@ -3208,6 +3209,11 @@ async fn the_database_calls_and_pools_reach_the_collector(pool: PgPool) {
             .map(|(_, _, v)| v.clone())
     };
     assert_eq!(max("log").as_deref(), Some("1"));
+    assert_eq!(
+        max("replay").as_deref(),
+        Some("1"),
+        "the verifier's one connection"
+    );
     assert_eq!(max("accounts").as_deref(), Some("10"), "the default");
     assert!(!pools_of("db.client.connection.wait_time").is_empty());
 
@@ -3281,4 +3287,315 @@ async fn accounts_connections_sizes_the_accounts_pool(pool: PgPool) {
             .map(|(m, a, v)| format!("{m} {a:?} {v}"))
             .collect::<Vec<_>>()
     );
+}
+
+// --- serve's verifier (P7.6e, D-085) ---
+
+/// The value planted into a record behind a snapshot: a valid rejection reason other than the one
+/// replay finds (`unknown_ship_build`). The verifier finds the record; neither value may reach a
+/// span, log record, metric or line (D-047).
+const PLANTED: &str = "not_owner";
+/// The idempotency keys of the commands `two_intervals` sends.
+const KEYS: [&str; 6] = ["v00", "v01", "v02", "v10", "v11", "v12"];
+
+/// Two clean runs of serve, each ending in a snapshot at the head: snapshots 0, `a` and `b`, so
+/// two closed intervals of this build, `(0, a]` and `(a, b]`. Returns (a, b).
+async fn two_intervals(pool: &PgPool, url: &str, dex: &DexServer) -> (i64, i64) {
+    for round in 0..2 {
+        let s = serve(url, &dex.issuer, &["--verify-every-secs", "0"]);
+        for i in 0..3 {
+            let r = call(
+                "POST",
+                s.url("/commands"),
+                Some(dex.token(ALICE_SUB)),
+                Some(KEYS[round * 3 + i]),
+            );
+            assert_eq!(r.status, 422);
+        }
+        s.signal("TERM");
+        assert_eq!(s.exit(PATIENCE).0, 0);
+    }
+    let seqs: Vec<i64> = sqlx::query_scalar("SELECT seq FROM snapshots ORDER BY seq")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(seqs.len(), 3, "snapshots {seqs:?}");
+    (seqs[1], seqs[2])
+}
+
+fn replay_spans(collector: &Collector) -> Vec<Span> {
+    collector
+        .spans()
+        .into_iter()
+        .map(|(_, span)| span)
+        .filter(|span| span.name == "replay")
+        .collect()
+}
+
+/// Waits until `n` replay spans are exported, bounded: the first run is at once, then one each
+/// 10 s (the floor), plus the span export's own interval.
+fn wait_for_replays(collector: &Collector, n: usize) -> Vec<Span> {
+    let deadline = Instant::now() + PATIENCE + Duration::from_secs(10 * n as u64);
+    loop {
+        let spans = replay_spans(collector);
+        if spans.len() >= n {
+            return spans;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} replay spans, wanted {n}",
+            spans.len()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn int_attribute(span: &Span, key: &str) -> Option<i64> {
+    attribute(&span.attributes, key).and_then(|v| {
+        v.trim_start_matches("IntValue(")
+            .trim_end_matches(')')
+            .parse()
+            .ok()
+    })
+}
+
+/// Waits, bounded, until metric `name` with `labels` is last exported as `want`.
+fn wait_for_metric(collector: &Collector, name: &str, labels: &[(&str, &str)], want: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let got = latest(collector, name, labels);
+        if got.as_deref() == Some(want) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{name} {labels:?}: last {got:?}, wanted {want}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The latest exported value of metric `name` with `labels`.
+fn latest(collector: &Collector, name: &str, labels: &[(&str, &str)]) -> Option<String> {
+    collector
+        .metric_points()
+        .into_iter()
+        .filter(|(n, l, _)| {
+            n == name
+                && labels
+                    .iter()
+                    .all(|(k, v)| l.get(*k).map(String::as_str) == Some(*v))
+        })
+        .map(|(_, _, v)| v)
+        .next_back()
+}
+
+/// G7.2 and G7.3 (P7.6e, D-085), through the fake collector: serve's verifier takes the newest
+/// interval first (verified: OK), then the older, tampered one (diverged: error, with seq and
+/// kind), and holds the verdict; each run is a root `replay` span; the metrics say so; the
+/// tampered text reaches nothing; serve keeps serving, and a stop is still clean and prompt.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_verifier_finds_a_damaged_interval_behind_the_snapshots(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let (a, b) = two_intervals(&pool, &url, &dex).await;
+    // s7 `old`: a record behind a snapshot, which recovery never reads.
+    let tampered: i64 = sqlx::query_scalar(
+        "UPDATE log_records SET outcome = jsonb_build_object('result', 'rejected', 'reason', $1::text)
+         WHERE seq = (SELECT min(seq) FROM log_records WHERE outcome->>'result' = 'rejected')
+         RETURNING seq",
+    )
+    .bind(PLANTED)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(tampered <= a);
+    let collector = Collector::start();
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--verify-every-secs", "10"],
+        collector.base(),
+    );
+    let spans = wait_for_replays(&collector, 3);
+    // The newest first, verified.
+    let first = &spans[0];
+    assert_eq!(int_attribute(first, "from_seq"), Some(a), "{first:?}");
+    assert_eq!(int_attribute(first, "to_seq"), Some(b));
+    assert_eq!(
+        attribute(&first.attributes, "result").as_deref(),
+        Some("verified")
+    );
+    assert_ne!(
+        first.status.as_ref().map(|s| s.code),
+        Some(StatusCode::Error as i32)
+    );
+    // Then the older one: diverged at the tampered record.
+    let diverged = spans
+        .iter()
+        .find(|s| attribute(&s.attributes, "result").as_deref() == Some("diverged"))
+        .expect("a diverged run");
+    assert_eq!(int_attribute(diverged, "from_seq"), Some(0));
+    assert_eq!(int_attribute(diverged, "seq"), Some(tampered));
+    assert_eq!(
+        attribute(&diverged.attributes, "kind").as_deref(),
+        Some("outcome")
+    );
+    assert_eq!(
+        attribute(&diverged.attributes, "error.type").as_deref(),
+        Some("diverged")
+    );
+    assert_eq!(
+        diverged.status.as_ref().map(|s| s.code),
+        Some(StatusCode::Error as i32)
+    );
+    // Every run is its own root (A1), never a child of `serve`.
+    assert!(
+        spans.iter().all(|s| s.parent_span_id.is_empty()),
+        "root spans"
+    );
+    // The verdict sticks while later intervals verify (§1).
+    let _ = wait_for_replays(&collector, 5);
+    wait_for_metric(&collector, "voidforge.replay.verdict", &[], "2");
+    assert_eq!(
+        latest(
+            &collector,
+            "voidforge.replay.finding",
+            &[("kind", "outcome")]
+        ),
+        Some(tampered.to_string())
+    );
+    wait_for_metric(
+        &collector,
+        "voidforge.replay.intervals.verifiable",
+        &[],
+        "2",
+    );
+    wait_for_metric(
+        &collector,
+        "voidforge.replay.intervals.other_build",
+        &[],
+        "0",
+    );
+    wait_for_metric(&collector, "voidforge.replay.period", &[], "10");
+    for result in ["verified", "diverged", "refused", "error", "none"] {
+        assert!(
+            latest(&collector, "voidforge.replay.runs", &[("result", result)]).is_some(),
+            "runs {result} born"
+        );
+    }
+    // Report only (A2): serve still answers.
+    let r = call(
+        "POST",
+        s.url("/commands"),
+        Some(dex.token(ALICE_SUB)),
+        Some("after"),
+    );
+    assert_eq!(r.status, 422);
+    // Never the tampered text (D-047): no span, log record, metric or line carries it.
+    let everything = format!(
+        "{:?}{:?}{:?}{}",
+        collector.spans(),
+        collector.logs(),
+        collector.metric_points(),
+        s.stderr()
+    );
+    assert!(!everything.contains(PLANTED), "the planted value leaked");
+    // The value replay found is a real rejection serve's own API telemetry may name; the
+    // verifier's signals never do.
+    let verifier = format!(
+        "{:?}{:?}{:?}{}",
+        replay_spans(&collector),
+        collector.logs_saying("replay"),
+        collector
+            .metric_points()
+            .into_iter()
+            .filter(|(n, _, _)| n.starts_with("voidforge.replay"))
+            .collect::<Vec<_>>(),
+        s.stderr()
+            .lines()
+            .filter(|l| l.contains("verifier") || l.contains("replay"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        !verifier.contains("unknown_ship_build"),
+        "the found value leaked"
+    );
+    // A1: the stop is clean and prompt, the verifier running.
+    s.signal("TERM");
+    let (code, _) = s.exit(PATIENCE);
+    assert_eq!(code, 0);
+}
+
+/// A3: another build's interval is skipped, never run and never refused; the verdict stays
+/// none, and the coverage says so.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_verifier_skips_another_build_s_intervals(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let (a, _) = two_intervals(&pool, &url, &dex).await;
+    sqlx::query("UPDATE log_records SET engine_build = '0.0.9+p76etamper' WHERE seq <= $1")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let collector = Collector::start();
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--verify-every-secs", "10"],
+        collector.base(),
+    );
+    let spans = wait_for_replays(&collector, 3);
+    assert!(
+        spans
+            .iter()
+            .all(|s| attribute(&s.attributes, "result").as_deref() == Some("verified")),
+        "only the newest, this build's interval runs: {:?}",
+        spans
+            .iter()
+            .map(|s| attribute(&s.attributes, "result"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        spans
+            .iter()
+            .all(|s| int_attribute(s, "from_seq") == Some(a))
+    );
+    wait_for_metric(
+        &collector,
+        "voidforge.replay.intervals.other_build",
+        &[],
+        "1",
+    );
+    wait_for_metric(
+        &collector,
+        "voidforge.replay.intervals.verifiable",
+        &[],
+        "1",
+    );
+    wait_for_metric(&collector, "voidforge.replay.verdict", &[], "1");
+    s.signal("TERM");
+    assert_eq!(s.exit(PATIENCE).0, 0);
+}
+
+/// `--verify-every-secs 0`: off, said at start, a period of 0 and verdict none, no run.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_verifier_off_says_so(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let collector = Collector::start();
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--verify-every-secs", "0"],
+        collector.base(),
+    );
+    s.logged("the verifier is off");
+    wait_for_metric(&collector, "voidforge.replay.period", &[], "0");
+    wait_for_metric(&collector, "voidforge.replay.verdict", &[], "0");
+    assert!(replay_spans(&collector).is_empty());
+    s.signal("TERM");
+    assert_eq!(s.exit(PATIENCE).0, 0);
 }

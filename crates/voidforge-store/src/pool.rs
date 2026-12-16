@@ -9,7 +9,7 @@
 //! transaction is the acquire, then `begin` on that connection, the two awaits sqlx's own
 //! `Pool::begin` makes (sqlx-core 0.9.0 `pool/mod.rs:371`).
 //!
-//! **The metrics**, for a named pool only ([`PoolName`]: `log`, `accounts`, `usernames`; the
+//! **The metrics**, for a named pool only ([`PoolName`]: `log`, `accounts`, `usernames`, `replay`; the
 //! label is the enum's text, never a URL, host, user or database):
 //!
 //! | Metric | Type | |
@@ -54,6 +54,8 @@ pub enum PoolName {
     Accounts,
     /// Registration's usernames.
     Usernames,
+    /// serve's verifier (P7.6e, D-085): one read-only connection, open only while a run reads.
+    Replay,
 }
 
 impl PoolName {
@@ -64,6 +66,7 @@ impl PoolName {
             Self::Log => "log",
             Self::Accounts => "accounts",
             Self::Usernames => "usernames",
+            Self::Replay => "replay",
         }
     }
 }

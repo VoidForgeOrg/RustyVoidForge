@@ -194,6 +194,28 @@ Only dex's ERROR records whose message is on dex's own constant list reach Loki:
 
 *dex records not shipped* counts the rest: `level` (INFO and WARN, normal), `unlisted` (an ERROR whose message isn't on the list: after a dex upgrade, regenerate it, see docs/versions.md), `unparsed` (not dex's text form; dex's start-up failure prints a bare line). For any of them, `just logs dex` has dex's full line, on this host only.
 
+## When the log behind a snapshot doesn't replay
+
+serve verifies its own log in the background ([D-085](../docs/decision-log.md#d-085-serves-replay-verifier)): every period (`--verify-every-secs`, env `VOIDFORGE_VERIFY_EVERY_SECS`: 0, or 10 to 86400, default 60; **0 turns it off**) it replays one interval between two snapshots, newest first after each new snapshot, then the rest oldest first, in one read-only transaction on its own connection. It never takes the universe's lock and never changes what serve does: it only reports. vf-host's *Replay verification* row shows it.
+
+`vf-replay-diverged` (*the log behind a snapshot doesn't replay*) fires when an interval diverged: a record at or before a snapshot no longer reproduces what it recorded. Recovery never reads that far back (it starts from the newest snapshot), so serve keeps serving correctly from state it verified at start; the damage is in the history, which a restore from an older snapshot or an audit would read.
+
+1. Note vf-host's *finding* (the seq and its kind) and *coverage and the last interval* (from and to).
+2. Run the check by hand, from the same checkout (the same build) for what differs (the record's expected and found values, which never go to telemetry): `DATABASE_URL=<serve's database> just replay postgres --rules <serve's rules> --from <from> --to <to>`. For `just serve` that is `postgres://voidforge:voidforge-local-test-password@localhost:5432/voidforge_dev` and `rules/v0.toml` (`rules/v0-fast.toml` under `RULES=fast`). Exit 1 is the divergence, with its record.
+3. Then the recovery guidance in [Backup and restore](#backup-and-restore): restore the newest backup taken before the damage and verify it (step 4), or keep serving and investigate the record, since the live state is not affected. Report only: nothing here repairs a record.
+
+The other states, which this rule doesn't fire on:
+
+| vf-host shows | It means | Do |
+|---|---|---|
+| verdict **refused** | replay refused an interval it was told was this build's: a record's build or rules version disagrees with its snapshot. Not damage to the world, but the log isn't what serve thinks it is (D-085 says why it doesn't alert) | the same `just replay postgres … --from <from> --to <to>`: it names the record |
+| verdict **off** | `--verify-every-secs 0` | nothing, if meant |
+| verdict **none yet** | no interval of this build to verify yet: two snapshots by this build are needed | nothing; on a dev checkout every commit is a new build, so coverage restarts after each rebuild |
+| *runs by result* `error`, last run old | the verifier couldn't read (Postgres slow or unreachable, its 30 s statement timeout) | the same as any database trouble: [When the pools are starved](#when-the-pools-are-starved), [When Postgres is unhealthy](#when-postgres-is-unhealthy-or-filling) |
+| *time since its last run* above *stuck above* (five periods), serve present | the verifier is stuck | serve's log for `verifier`; a restart starts it again |
+
+Known limits: the verdict is not sticky across a restart or a rebuild (a restart re-finds a divergence within one full pass on the same build; a rebuild skips the old build's intervals); intervals another build wrote are skipped, never verified, so a per-commit dev checkout has small coverage; the tail after the newest snapshot isn't covered here (recovery replays and checks it at every start).
+
 ## When serve answers server errors
 
 `vf-api-5xx` (*serve is answering server errors*, [D-081](../docs/decision-log.md#d-081-api-and-registration-signals-and-the-5xx-rule)) fires at 3 or more 500, 502 or 504 answers in 5 minutes, held for 1 minute. Its summary names the commonest cause, which is the `error_type` on vf-api's *5xx by status and cause* panel and on each request's `api.request` span:
