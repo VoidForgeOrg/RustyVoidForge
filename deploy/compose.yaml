@@ -24,7 +24,8 @@ services:
     # Healthy means a write could still land and a client could still connect (P7.6d, D-084). It
     # writes nothing:
     # - the disk: available bytes and inodes at PGDATA (pg_wal is under it; no tablespaces), as
-    #   the postgres user sees them, against VOIDFORGE_PG_MIN_FREE_MB (default 1024) and 1%. A df
+    #   the postgres user sees them, against VOIDFORGE_PG_MIN_FREE_MB (default 1024; a whole number
+#   without a leading zero, D-086) and 1%. A df
     #   that fails or gives no number is unhealthy ("disk: the check failed: …"), never "full" or
     #   healthy; a filesystem with no inode count (`-` or 0, as btrfs gives) skips the inode test
     #   and says so. `set -u`: an unset variable fails the check;
@@ -42,6 +43,7 @@ services:
           number() { case "$$1" in ''|*[!0-9]*) return 1 ;; esac; }
           threshold=$${VOIDFORGE_PG_MIN_FREE_MB:-1024}
           number "$$threshold" || failed "VOIDFORGE_PG_MIN_FREE_MB is not a whole number of MB: $$threshold"
+          case "$$threshold" in 0?*) failed "VOIDFORGE_PG_MIN_FREE_MB has a leading zero, which the shell would read as octal: $$threshold" ;; esac
           min_kb=$$(( threshold * 1024 ))
           k=$$(df -Pk "$$PGDATA") || failed "df -Pk exited $$?: $$(df -Pk "$$PGDATA" 2>&1 >/dev/null | head -n 1)"
           free_kb=$$(printf '%s\n' "$$k" | awk 'NR == 2 { print $$4 }')
@@ -147,6 +149,9 @@ services:
     entrypoint: ["/otel-lgtm/otelcol-contrib/otelcol-contrib", "--config=file:/etc/voidforge/collector.yaml"]
     environment:
       VOIDFORGE_PG_PASSWORD: voidforge-local-test-password
+      # The healthcheck's free-space threshold, exported for the free-space rule (D-086): the same
+      # variable and default as postgres's, so the two can't disagree.
+      VOIDFORGE_PG_MIN_FREE_MB: ${VOIDFORGE_PG_MIN_FREE_MB:-1024}
     ports:
       - "127.0.0.1:24224:24224"   # fluent forward, for Docker's log driver (dex)
     volumes:
