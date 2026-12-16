@@ -32,6 +32,7 @@ emitter's shell).
 
 import ipaddress
 import json
+import random
 import pathlib
 import re
 import subprocess
@@ -160,7 +161,21 @@ def dex_log_opts(compose_text, address):
 
 
 def run(args, check=True, **kw):
-    return subprocess.run(args, check=check, capture_output=True, text=True, **kw)
+    r = subprocess.run(args, check=False, capture_output=True, text=True, **kw)
+    if check and r.returncode != 0:
+        raise SystemExit("error: %s exited %d: %s" % (" ".join(args[:6]), r.returncode,
+                                                     (r.stderr or r.stdout).strip()[-600:]))
+    return r
+
+
+def network_with_subnet(name):
+    """A network whose subnet we set: `--ip` needs one on Docker engines before 29 (CI's).
+    Tries a few rarely used private /24s until one doesn't overlap the host's."""
+    for third in random.sample(range(16, 240), 12):
+        subnet = "10.217.%d.0/24" % third
+        if run(["docker", "network", "create", "--subnet", subnet, name], check=False).returncode == 0:
+            return subnet
+    raise SystemExit("error: no free 10.217.x.0/24 for the test network")
 
 
 def expected():
@@ -289,8 +304,7 @@ def collector_down(config_text, label, compose_text=COMPOSE):
     (work / "overlay.yaml").write_text(OVERLAY, encoding="utf-8")
     failures = []
     try:
-        run(["docker", "network", "create", net])
-        subnet = json.loads(run(["docker", "network", "inspect", net]).stdout)[0]["IPAM"]["Config"][0]["Subnet"]
+        subnet = network_with_subnet(net)
         ip = str(list(ipaddress.ip_network(subnet).hosts())[-2])  # unused until the collector takes it
         opts = dex_log_opts(compose_text, "%s:24224" % ip)
         script = 'i=0; while [ $i -lt 40 ]; do echo \'%s\'; i=$((i+1)); sleep 0.5; done' % LISTED
