@@ -37,13 +37,15 @@ def missing(script: str, files: dict[str, str]) -> list[str]:
 
 
 def self_test() -> int:
+    # The mark as the test files write it, not MARK: a changed MARK must fail these cases.
+    LITERAL = '#[ignore = "needs Postgres: just db-test"]'
     script = ("cargo nextest run -E 'test(=crash_nightly_postgres)'\n"
               "cargo nextest run -E 'binary(=database) | (binary(=crash) & test(=x)) | binary(=serve)'\n")
     cases = [
-        ("every marked file named", {"a/tests/database.rs": MARK, "b/tests/serve.rs": MARK}, []),
-        ("a test-scoped binary counts", {"a/tests/crash.rs": MARK}, []),
+        ("every marked file named", {"a/tests/database.rs": LITERAL, "b/tests/serve.rs": LITERAL}, []),
+        ("a test-scoped binary counts", {"a/tests/crash.rs": LITERAL}, []),
         ("an unmarked file is not needed", {"a/tests/line.rs": "#[test]"}, []),
-        ("a marked file missing", {"a/tests/replay_read.rs": MARK, "a/tests/database.rs": MARK},
+        ("a marked file missing", {"a/tests/replay_read.rs": LITERAL, "a/tests/database.rs": LITERAL},
          ["replay_read"]),
     ]
     failures = 0

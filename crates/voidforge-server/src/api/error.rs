@@ -219,6 +219,74 @@ pub async fn catch_panic(req: Request, next: Next) -> Response {
 mod tests {
     use super::*;
 
+    /// D-086: a panicking handler answers 500 and logs where it panicked, never what the panic
+    /// said (its payload can quote anything the handler held).
+    #[test]
+    fn a_handler_panic_is_logged_by_location_never_by_payload() {
+        const SECRET: &str = "canary-handler-secret@example.test";
+
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        async fn boom() -> &'static str {
+            panic!("{SECRET}")
+        }
+
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // A current-thread runtime: the server's tasks run on this thread, under the subscriber.
+        let reply = tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let app = axum::Router::new()
+                        .route("/boom", axum::routing::get(boom))
+                        .layer(axum::middleware::from_fn(catch_panic));
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    tokio::task::spawn_blocking(move || {
+                        use std::io::{Read, Write};
+                        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+                        stream
+                            .write_all(
+                                b"GET /boom HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
+                            )
+                            .unwrap();
+                        let mut reply = String::new();
+                        stream.read_to_string(&mut reply).unwrap();
+                        reply
+                    })
+                    .await
+                    .unwrap()
+                })
+        });
+        let logged = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 500"), "{reply}");
+        // The control: the line was captured, and it names the panic.
+        assert!(
+            logged.contains("internal error") && logged.contains("a handler panicked at"),
+            "{logged}"
+        );
+        assert!(!logged.contains(SECRET), "{logged}");
+        assert!(!reply.contains(SECRET), "{reply}");
+    }
+
     /// P7.6a (D-081; R1's bar 2): each kind of `ApiError` carries its code and cause to the span
     /// and the metrics, its status unchanged.
     #[tokio::test]

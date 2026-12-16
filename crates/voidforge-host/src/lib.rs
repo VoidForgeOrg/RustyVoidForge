@@ -1248,6 +1248,55 @@ mod tests {
 
     use super::*;
 
+    /// D-086 (R2's HIGH): a snapshot header's or a record's stored text never reaches
+    /// `telemetry()`, though `Display` keeps it for a local reader; a build in the workspace's
+    /// own form is still named.
+    #[test]
+    fn stored_header_text_is_withheld_from_telemetry() {
+        const SECRET: &str = "canary-header-secret@example.test";
+        let ours = || "0.1.0+abcdef0".to_owned();
+        let cases = [
+            RecoverError::Snapshot {
+                seq: 7,
+                error: SnapshotError::InvalidBuild(SECRET.to_owned()),
+            },
+            RecoverError::Snapshot {
+                seq: 7,
+                error: SnapshotError::BadHeader(SECRET.to_owned()),
+            },
+            RecoverError::Snapshot {
+                seq: 7,
+                error: SnapshotError::BuildMismatch {
+                    expected: ours(),
+                    found: SECRET.to_owned(),
+                },
+            },
+            RecoverError::Replay(ReplayError::CrossBuildRecord {
+                seq: 9,
+                expected: ours(),
+                found: SECRET.to_owned(),
+            }),
+        ];
+        for e in &cases {
+            assert!(e.to_string().contains(SECRET), "control: {e}");
+            let text = e.telemetry();
+            assert!(!text.contains(SECRET), "{text}");
+            assert!(text.contains("withheld"), "{text}");
+        }
+        let named = RecoverError::Snapshot {
+            seq: 7,
+            error: SnapshotError::BuildMismatch {
+                expected: ours(),
+                found: "0.1.0+1234567".to_owned(),
+            },
+        };
+        assert!(
+            named.telemetry().contains("build 0.1.0+1234567"),
+            "{}",
+            named.telemetry()
+        );
+    }
+
     /// Publish, then reply (D-036 as corrected by D-055; review-r1's R1-G5): when a command's
     /// reply arrives, `read()` already shows its effect. Phase 3 relies on it: read-your-writes,
     /// and a new player's first view after its join.

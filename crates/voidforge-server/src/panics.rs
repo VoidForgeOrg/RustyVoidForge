@@ -74,6 +74,48 @@ mod tests {
     use super::*;
 
     const SECRET: &str = "canary-panic-secret@example.test";
+    /// Set in a child run of [`the_hook_prints_the_location_not_the_payload`]: `hook` or `std`.
+    const CHILD: &str = "VOIDFORGE_PANICS_TEST_CHILD";
+
+    /// The hook's own stderr line names the location, never the payload, which std's default
+    /// hook prints. A hook writes to the process's stderr, so the test runs itself as a child.
+    #[test]
+    fn the_hook_prints_the_location_not_the_payload() {
+        if let Some(mode) = std::env::var_os(CHILD) {
+            if mode == "hook" {
+                install();
+            }
+            let _ = std::thread::Builder::new()
+                .name("boom".to_owned())
+                .spawn(|| panic!("{SECRET}"))
+                .unwrap()
+                .join();
+            return;
+        }
+        let run = |mode: &str| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "panics::tests::the_hook_prints_the_location_not_the_payload",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, mode)
+                .env_remove("RUST_BACKTRACE")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        // The control: std's own hook prints the payload, and the child's stderr is read.
+        let std_line = run("std");
+        assert!(std_line.contains(SECRET), "control: {std_line}");
+        let line = run("hook");
+        assert!(
+            line.contains(&format!("thread 'boom' panicked at {}:", file!()))
+                && line.contains("(its message is withheld, D-086)"),
+            "{line}"
+        );
+        assert!(!line.contains(SECRET), "{line}");
+    }
 
     /// A panicking task is named by its location, never its payload; a cancelled one says so.
     #[tokio::test]
