@@ -2053,11 +2053,12 @@ async fn a_corrupt_tail_row_is_named_by_seq_and_field_never_by_what_it_holds(poo
     );
 }
 
-/// The same for the newest snapshot's header (the lead's addendum): a header naming a build that
-/// isn't of this workspace's form stops recovery with the build withheld.
+/// The same for the newest snapshot's header (the lead's addendum), in the workspace's own form
+/// (R2's second round: a form is not provenance): a header naming another build than its row's
+/// stops recovery with both withheld.
 #[sqlx::test(migrations = false)]
 #[ignore = "needs Postgres: just db-test"]
-async fn a_snapshot_header_naming_a_strange_build_is_withheld(pool: PgPool) {
+async fn a_snapshot_header_naming_another_build_is_withheld(pool: PgPool) {
     use voidforge_store::snapshot::{self, EngineBuild};
     let (url, dex) = seeded(&pool).await;
     let (seq, bytes): (i64, Vec<u8>) =
@@ -2066,7 +2067,7 @@ async fn a_snapshot_header_naming_a_strange_build_is_withheld(pool: PgPool) {
             .await
             .unwrap();
     let world = snapshot::decode_any(&bytes).unwrap().world;
-    let planted = EngineBuild::new(format!("{CANARY_EMAIL}+{CANARY_SECRET}")).unwrap();
+    let planted = EngineBuild::new(format!("0.1.0-{CANARY_SECRET}+deadbee")).unwrap();
     let snap = snapshot::encode(&world, &planted).unwrap();
     // The control: under the old rendering the mismatch quotes the planted build.
     let expected = EngineBuild::new(
@@ -2085,9 +2086,59 @@ async fn a_snapshot_header_naming_a_strange_build_is_withheld(pool: PgPool) {
         },
     )
     .unwrap_err();
-    assert!(e.to_string().contains(CANARY_EMAIL), "control: {e}");
+    assert!(e.to_string().contains(CANARY_SECRET), "control: {e}");
     sqlx::query("UPDATE snapshots SET payload = $1 WHERE seq = $2")
         .bind(&snap.bytes)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let collector = Collector::start();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    let (code, stderr) = s.exit(PATIENCE);
+    withheld(&collector, code, &stderr, &snapshot_builds_differ(seq));
+}
+
+/// What recovery names when a snapshot's header and row disagree on the build: never either.
+fn snapshot_builds_differ(seq: i64) -> String {
+    format!(
+        "the snapshot at seq {seq} is invalid: its header and its row name different engine builds"
+    )
+}
+
+/// R2's second round (D-086): the snapshot row's own `engine_build` is stored text too. A row
+/// naming a planted build, its header kept, stops recovery with the row's build withheld (it was
+/// rendered raw as the build recovery expected).
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_snapshot_row_naming_another_build_than_its_header_is_withheld(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let seq: i64 = sqlx::query_scalar("SELECT max(seq) FROM snapshots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE snapshots SET engine_build = $1 WHERE seq = $2")
+        .bind(format!("{CANARY_EMAIL}+{CANARY_SECRET}"))
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let collector = Collector::start();
+    let s = spawn_exporting(&url, &dex.issuer, &[], collector.base());
+    let (code, stderr) = s.exit(PATIENCE);
+    withheld(&collector, code, &stderr, &snapshot_builds_differ(seq));
+}
+
+/// R2's second round (D-086), the log's side: a tail record naming a planted build, in the
+/// workspace's own form, stops recovery naming the record and serve's own running build, never
+/// the record's.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_tail_record_naming_another_build_is_withheld(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let seq = tail_record(&pool, &url, &dex).await;
+    sqlx::query("UPDATE log_records SET engine_build = $1 WHERE seq = $2")
+        .bind(format!("0.1.0-{CANARY_SECRET}+deadbee"))
         .bind(seq)
         .execute(&pool)
         .await
@@ -2100,7 +2151,8 @@ async fn a_snapshot_header_naming_a_strange_build_is_withheld(pool: PgPool) {
         code,
         &stderr,
         &format!(
-            "the snapshot at seq {seq} is invalid: the snapshot was written by a build identity not of this workspace's form"
+            "record {seq} was written by another engine build than the running {}",
+            voidforge_store::snapshot::ENGINE_BUILD
         ),
     );
 }

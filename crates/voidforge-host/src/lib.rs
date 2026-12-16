@@ -1060,10 +1060,12 @@ pub enum RecoverError {
 
 impl RecoverError {
     /// The error for serve's exit line and telemetry: what failed and where, never stored text
-    /// (the Phase 7 gate, R2's HIGH; D-086). A corrupt row is named by seq and field; a stored
-    /// build identity only when it has this workspace's own form ([`snapshot::is_build_form`]);
-    /// a snapshot header's own words are withheld. `Display` keeps the detail for a local
-    /// reader. Every variant is matched by name, so a new one must be decided here.
+    /// (the Phase 7 gate, R2's HIGH and its second round; D-086). A corrupt row is named by seq
+    /// and field. A build mismatch names which stored sides disagreed and the seq, and the
+    /// running build when it is one side; a stored build is never named, whatever its form (a
+    /// row's, a header's or a record's: a form is not provenance). A snapshot header's own words
+    /// are withheld. `Display` keeps the detail for a local reader (`voidforge-replay inspect`).
+    /// Every variant is matched by name, so a new one must be decided here.
     #[must_use]
     pub fn telemetry(&self) -> String {
         match self {
@@ -1083,29 +1085,20 @@ impl RecoverError {
     }
 }
 
-/// A stored build identity, if it is safe to name (see [`RecoverError::telemetry`]).
-fn stored_build(found: &str) -> String {
-    if snapshot::is_build_form(found) {
-        format!("build {found}")
-    } else {
-        "a build identity not of this workspace's form (withheld; read it with voidforge-replay \
-         inspect)"
-            .to_owned()
-    }
-}
-
 fn snapshot_telemetry(e: &SnapshotError) -> String {
     match e {
-        SnapshotError::InvalidBuild(_) => "an invalid engine build identity (withheld)".to_owned(),
+        // Recovery reads a row's build with `EngineBuild::new`; a header's invalid build is
+        // BadHeader.
+        SnapshotError::InvalidBuild(_) => {
+            "its row's engine build identity is invalid (withheld)".to_owned()
+        }
         SnapshotError::BadHeader(_) => {
             "the snapshot header is malformed (detail withheld)".to_owned()
         }
-        SnapshotError::BuildMismatch { expected, found } => {
-            format!(
-                "the snapshot was written by {}, expected {expected}",
-                stored_build(found)
-            )
-        }
+        // Recovery decodes against the row's own build, so both sides are stored text.
+        SnapshotError::BuildMismatch { .. } => "its header and its row name different engine \
+             builds (both withheld; read them with voidforge-replay inspect)"
+            .to_owned(),
         SnapshotError::Poisoned
         | SnapshotError::Encode(_)
         | SnapshotError::Truncated(_)
@@ -1124,16 +1117,12 @@ fn snapshot_telemetry(e: &SnapshotError) -> String {
 
 fn replay_telemetry(e: &ReplayError) -> String {
     match e {
-        ReplayError::CrossBuildRecord {
-            seq,
-            expected,
-            found,
-        } => {
-            format!(
-                "record {seq} was written by {}, not {expected}",
-                stored_build(found)
-            )
-        }
+        // `expected` is the running build replay was given (serve's own, `ENGINE_BUILD`); `found`
+        // is the record's stored text.
+        ReplayError::CrossBuildRecord { seq, expected, .. } => format!(
+            "record {seq} was written by another engine build than the running {expected} (the \
+             record's is withheld; read it with voidforge-replay inspect)"
+        ),
         // Their text is numbers, a record kind, fixed words and the engine's own error: no stored
         // text (Diverged's recorded and replayed values are not in its Display).
         ReplayError::Gap { .. }
@@ -1248,53 +1237,60 @@ mod tests {
 
     use super::*;
 
-    /// D-086 (R2's HIGH): a snapshot header's or a record's stored text never reaches
-    /// `telemetry()`, though `Display` keeps it for a local reader; a build in the workspace's
-    /// own form is still named.
+    /// D-086 (R2's HIGH and its second round): a snapshot row's, its header's or a record's
+    /// stored text never reaches `telemetry()`, whatever its form, though `Display` keeps it for
+    /// a local reader. The seq and which sides disagreed are named, and the running build.
     #[test]
-    fn stored_header_text_is_withheld_from_telemetry() {
+    fn stored_build_and_header_text_are_withheld_from_telemetry() {
         const SECRET: &str = "canary-header-secret@example.test";
-        let ours = || "0.1.0+abcdef0".to_owned();
-        let cases = [
-            RecoverError::Snapshot {
-                seq: 7,
-                error: SnapshotError::InvalidBuild(SECRET.to_owned()),
-            },
-            RecoverError::Snapshot {
-                seq: 7,
-                error: SnapshotError::BadHeader(SECRET.to_owned()),
-            },
-            RecoverError::Snapshot {
-                seq: 7,
-                error: SnapshotError::BuildMismatch {
-                    expected: ours(),
-                    found: SECRET.to_owned(),
-                },
-            },
-            RecoverError::Replay(ReplayError::CrossBuildRecord {
-                seq: 9,
-                expected: ours(),
-                found: SECRET.to_owned(),
-            }),
-        ];
-        for e in &cases {
-            assert!(e.to_string().contains(SECRET), "control: {e}");
-            let text = e.telemetry();
-            assert!(!text.contains(SECRET), "{text}");
-            assert!(text.contains("withheld"), "{text}");
+        // A hand-made string in the workspace's own form: a form is not provenance.
+        const FORMED: &str = "0.1.0-canarySecretXYZ+deadbee";
+        const RUNNING: &str = "0.1.0+abcdef0";
+        for stored in [SECRET, FORMED] {
+            let cases = [
+                (
+                    RecoverError::Snapshot {
+                        seq: 7,
+                        error: SnapshotError::InvalidBuild(stored.to_owned()),
+                    },
+                    "seq 7 is invalid: its row's engine build",
+                ),
+                (
+                    RecoverError::Snapshot {
+                        seq: 7,
+                        error: SnapshotError::BadHeader(stored.to_owned()),
+                    },
+                    "seq 7 is invalid: the snapshot header is malformed",
+                ),
+                // Recovery's mismatch: the row's build against the header's, both stored.
+                (
+                    RecoverError::Snapshot {
+                        seq: 7,
+                        error: SnapshotError::BuildMismatch {
+                            expected: stored.to_owned(),
+                            found: format!("{stored}x"),
+                        },
+                    },
+                    "seq 7 is invalid: its header and its row name different engine builds",
+                ),
+                (
+                    RecoverError::Replay(ReplayError::CrossBuildRecord {
+                        seq: 9,
+                        expected: RUNNING.to_owned(),
+                        found: stored.to_owned(),
+                    }),
+                    "record 9 was written by another engine build than the running 0.1.0+abcdef0",
+                ),
+            ];
+            for (e, named) in &cases {
+                assert!(e.to_string().contains(stored), "control: {e}");
+                let text = e.telemetry();
+                assert!(!text.contains(stored), "{text}");
+                assert!(!text.contains("canary"), "{text}");
+                assert!(text.contains("withheld"), "{text}");
+                assert!(text.contains(named), "{named:?} in {text}");
+            }
         }
-        let named = RecoverError::Snapshot {
-            seq: 7,
-            error: SnapshotError::BuildMismatch {
-                expected: ours(),
-                found: "0.1.0+1234567".to_owned(),
-            },
-        };
-        assert!(
-            named.telemetry().contains("build 0.1.0+1234567"),
-            "{}",
-            named.telemetry()
-        );
     }
 
     /// Publish, then reply (D-036 as corrected by D-055; review-r1's R1-G5): when a command's

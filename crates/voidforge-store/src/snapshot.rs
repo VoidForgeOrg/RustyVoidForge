@@ -34,35 +34,6 @@ pub const ENGINE_BUILD: &str = env!("VOIDFORGE_ENGINE_BUILD");
 /// The longest engine build identity.
 pub const ENGINE_BUILD_MAX: usize = 64;
 
-/// Whether `id` has the form this workspace's builds give themselves (`build.rs`):
-/// `<major>.<minor>.<patch>[-<pre>]+<commit>`, the commit 7 to 40 lowercase hex digits or
-/// `unknown`. A stored build of that form can be named in telemetry; any other stored text is
-/// withheld, because a damaged or planted row or header can hold anything printable, an email
-/// included (D-086).
-#[must_use]
-pub fn is_build_form(id: &str) -> bool {
-    let Some((version, commit)) = id.split_once('+') else {
-        return false;
-    };
-    let commit_ok = commit == "unknown"
-        || ((7..=40).contains(&commit.len())
-            && commit
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-    let (core, pre) = version
-        .split_once('-')
-        .map_or((version, None), |(c, p)| (c, Some(p)));
-    let parts: Vec<&str> = core.split('.').collect();
-    let core_ok = parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()));
-    let pre_ok = pre.is_none_or(|p| {
-        !p.is_empty() && p.len() <= 20 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
-    });
-    commit_ok && core_ok && pre_ok
-}
-
 /// The identity of the engine build that wrote a snapshot: 1 to 64 bytes of printable ASCII,
 /// without spaces. Recovery uses only snapshots of its own build; replays never cross builds.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
