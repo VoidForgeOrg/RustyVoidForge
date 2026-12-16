@@ -169,10 +169,8 @@ async fn an_internal_error_is_the_retry_page_at_500_without_retry_after() {
 
 #[tokio::test]
 async fn an_unreachable_api_is_the_retry_page_at_502_never_a_trace() {
-    let closed = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
-    };
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let closed = refused.address();
     let w = World::start_with(
         Options {
             api_url: Some(format!("http://{closed}")),

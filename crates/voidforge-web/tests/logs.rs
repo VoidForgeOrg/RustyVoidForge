@@ -232,10 +232,8 @@ async fn no_failure_logs_or_shows_the_token() {
         stand_in.reply("/commands", reply);
         errors.push(api.command(&token(), &key(), &build()).await.unwrap_err());
     }
-    let closed = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
-    };
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let closed = refused.address();
     errors.push(
         client(&format!("http://{closed}"))
             .me(&token())

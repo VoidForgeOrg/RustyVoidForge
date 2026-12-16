@@ -240,10 +240,8 @@ async fn retry_after_is_kept_on_429_and_503_only_and_bounded() {
 
 #[tokio::test]
 async fn nothing_listening_is_unreachable_and_reported_within_the_connect_bound() {
-    let closed = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
-    };
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let closed = refused.address();
     let api = client(&format!("http://{closed}"));
     let started = std::time::Instant::now();
     assert_eq!(

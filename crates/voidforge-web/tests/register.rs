@@ -424,10 +424,8 @@ async fn email_taken_links_log_in() {
 
 #[tokio::test]
 async fn an_api_that_can_t_be_reached_is_502_and_says_nothing_was_created() {
-    let closed = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
-    };
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let closed = refused.address();
     let w = World::start_with(
         Options {
             api_url: Some(format!("http://{closed}")),

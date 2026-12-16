@@ -98,10 +98,8 @@ async fn a_full_server_is_named_not_reported_as_a_pool_timeout() {
 
 #[tokio::test]
 async fn a_closed_port_says_connection_refused() {
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let port = refused.port();
     let error = open_universe_within(&url_at(port), ACQUIRE)
         .await
         .unwrap_err();

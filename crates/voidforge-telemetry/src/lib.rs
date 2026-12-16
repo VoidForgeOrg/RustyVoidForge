@@ -690,6 +690,8 @@ pub fn meter(name: &'static str) -> metrics::Meter {
     opentelemetry::global::meter(name)
 }
 
+#[cfg(any(test, feature = "testing"))]
+mod refused;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -892,12 +894,9 @@ mod tests {
             .any(|window| window == needle.as_bytes())
     }
 
-    /// A port where nothing listens: bind one, then release it.
-    fn closed_port_base() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
-        let base = format!("http://{}", listener.local_addr().expect("local address"));
-        drop(listener);
-        base
+    /// A port where every connection is refused, held for the test (`RefusedPort`).
+    fn closed_port() -> refused::RefusedPort {
+        refused::RefusedPort::new()
     }
 
     #[test]
@@ -1150,7 +1149,8 @@ mod tests {
 
     #[test]
     fn shutdown_reports_spans_it_could_not_deliver() {
-        let base = closed_port_base();
+        let refused = closed_port();
+        let base = refused.base();
         let (subscriber, telemetry) = build(test_version(), Some(&base), &[]).expect("build");
         tracing::subscriber::with_default(subscriber, || {
             tracing::info_span!("undeliverable").in_scope(|| tracing::info!("nobody listens"));
