@@ -63,10 +63,12 @@ class Stub(http.server.BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["query"][0]
         s = SCENARIO
         selected = re.search(r'instance="([^"]*)"', q)
-        if q.startswith("target_info"):
+        if "target_info" in q:
             run = re.search(r'voidforge_nightly_run="([^"]*)"', q)
-            result = vector([(t, 1) for t in s.get("targets", TARGETS)
-                             if run and t.get("voidforge_nightly_run") == run.group(1)])
+            # serve stopped long before the read: only a range read still sees its target_info.
+            stale = s.get("stale") and not q.startswith("last_over_time(")
+            result = [] if stale else vector([(t, 1) for t in s.get("targets", TARGETS)
+                                              if run and t.get("voidforge_nightly_run") == run.group(1)])
         elif not selected or selected.group(1) != UUID:
             result = []  # Prometheus has serve's series under its UUID only (issue #91).
         elif "_count" in q:
@@ -141,6 +143,8 @@ CASES = [
     ("another run's serve beside it is not read", with_(targets=[OTHER, *TARGETS]), BOUNDS, 0, f'"instance": "{UUID}"'),
     ("no serve for the run fails, not fast", with_(targets=[]), BOUNDS, 1, "no serve with voidforge_nightly_run=run1"),
     ("another run's serve only fails", with_(targets=[OTHER]), BOUNDS, 1, "no serve with voidforge_nightly_run=run1"),
+    ("serve stopped over 5 min before the read is still found", with_(stale=True), BOUNDS, 0,
+     f'"instance": "{UUID}"'),
     ("two serve starts for the run fail", with_(targets=[*TARGETS, dict(OTHER, voidforge_nightly_run="run1")]),
      BOUNDS, 1, "more than one serve start for run run1"),
     ("no append quantile fails", with_(append={"p50": "NaN", "p99": "NaN"}), BOUNDS, 1, "append p50, append p99"),

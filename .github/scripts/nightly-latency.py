@@ -96,7 +96,9 @@ def main(argv):
         deadline = time.monotonic() + WAIT
         # Which serve start is this run's: its UUID, from target_info (issue #91).
         while True:
-            targets = query(f'target_info{{{RUN_LABEL}="{run}"}}', deadline)
+            # Over the run's window, not an instant read: serve stopped before the replays and
+            # invariants, and an instant read only looks back 5 min (QA's LOW on #96).
+            targets = query(f'last_over_time(target_info{{{RUN_LABEL}="{run}"}}[{window}])', deadline)
             instances = sorted({s["metric"].get("instance", "") for s in targets})
             if len(instances) > 1:
                 print(f"@nightly-latency {json.dumps({'run': run, 'error': 'more than one serve', 'instances': instances})}")
