@@ -129,11 +129,17 @@ echo "--- sqlx offline metadata check"
 DATABASE_URL="$cli_url" cargo sqlx prepare --workspace --check -- --all-targets
 
 echo "--- store, host and server tests against Postgres"
-# Only the Postgres binaries (store's database, timing, checked, calls and replay_read, host's, replay's and the
+# Only the Postgres tests (store's database, timing, checked, calls and replay_read, host's, replay's and the
 # server's postgres, host's crash, the server's accounts, routes and serve): the other ignored tests are the
 # determinism suites' two-process runs, the crash harnesses' children and the nightly run. timing and checked
 # (P7.4) were missing here until P7.6c, and replay_read (P7.6e) until the Phase 7 gate (R1's G-1), so
-# check-db-filter.py now fails CI when a test file marked "needs Postgres" isn't named here.
-SQLX_OFFLINE=true cargo nextest run --workspace --run-ignored only --no-fail-fast --locked \
-    -E 'binary(=database) | binary(=timing) | binary(=calls) | binary(=checked) | binary(=postgres) | binary(=replay_read) | (binary(=crash) & test(=every_retried_command_ends_with_exactly_one_outcome_on_postgres)) | (binary(=accounts) & !test(=accounts_child)) | binary(=routes) | binary(=serve)'
+# check-db-filter.py first compares what this filter selects, as nextest lists it, with every test marked
+# "needs Postgres" in the source (R2's second round): one left out fails the run.
+filter='binary(=database) | binary(=timing) | binary(=calls) | binary(=checked) | binary(=postgres) | binary(=replay_read) | (binary(=crash) & test(=every_retried_command_ends_with_exactly_one_outcome_on_postgres)) | (binary(=accounts) & !test(=accounts_child)) | binary(=routes) | binary(=serve)'
+selection=$(mktemp)
+SQLX_OFFLINE=true cargo nextest list --workspace --run-ignored only --locked --message-format json \
+    -E "$filter" > "$selection" || { rm -f "$selection"; fail "cargo nextest list failed"; }
+python3 "$(dirname "$0")/check-db-filter.py" "$selection" || { rm -f "$selection"; exit 1; }
+rm -f "$selection"
+SQLX_OFFLINE=true cargo nextest run --workspace --run-ignored only --no-fail-fast --locked -E "$filter"
 
