@@ -85,7 +85,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (step, outcome, reason) (((voidforge_web_logins_total{job=\"voidforge-web\"} - voidforge_web_logins_total{job=\"voidforge-web\"} offset $__interval) or ((voidforge_web_logins_total{job=\"voidforge-web\"} unless voidforge_web_logins_total{job=\"voidforge-web\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
+          "expr": "sum by (step, outcome, reason) (((voidforge_web_logins_total{job=\"voidforge-web\"} - voidforge_web_logins_total{job=\"voidforge-web\"} offset $__interval) or ((voidforge_web_logins_total{job=\"voidforge-web\"} unless voidforge_web_logins_total{job=\"voidforge-web\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "{{step}} {{outcome}} {{reason}}",
           "range": true,
           "instant": false
@@ -142,7 +142,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} - voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} offset 30m) or ((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} unless voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} offset 30m) and on(instance) ((time() - voidforge_process_start_time_seconds < 1800 + 15) or voidforge_process_start_time_seconds offset 30m)))) / sum(((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} - voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} offset 30m) or ((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} unless voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} offset 30m) and on(instance) ((time() - voidforge_process_start_time_seconds < 1800 + 15) or voidforge_process_start_time_seconds offset 30m))))",
+          "expr": "sum(((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} - voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} offset 30m) or ((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} unless voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"completed\"} offset 30m) and on(instance) ((time() - voidforge_process_start_time_seconds < 1800 + 60) or voidforge_process_start_time_seconds offset 30m)))) / sum(((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} - voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} offset 30m) or ((voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} unless voidforge_web_logins_total{job=\"voidforge-web\", outcome=\"started\"} offset 30m) and on(instance) ((time() - voidforge_process_start_time_seconds < 1800 + 60) or voidforge_process_start_time_seconds offset 30m))))",
           "legendFormat": "completed / started",
           "range": true,
           "instant": false
@@ -198,7 +198,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
+          "expr": "sum(((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_route=\"/register\", http_response_status_code=\"201\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "created",
           "range": true,
           "instant": false
@@ -255,7 +255,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (code) (((voidforge_register_refusals_total{job=\"voidforge-server\"} - voidforge_register_refusals_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_register_refusals_total{job=\"voidforge-server\"} unless voidforge_register_refusals_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
+          "expr": "sum by (code) (((voidforge_register_refusals_total{job=\"voidforge-server\"} - voidforge_register_refusals_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_register_refusals_total{job=\"voidforge-server\"} unless voidforge_register_refusals_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "{{code}}",
           "range": true,
           "instant": false
@@ -312,7 +312,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(((voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} - voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} offset $__interval) or ((voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} unless voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
+          "expr": "sum(((voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} - voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} offset $__interval) or ((voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} unless voidforge_api_refusals_total{job=\"voidforge-server\", error_code=\"no_free_homeworld\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "full",
           "range": true,
           "instant": false
@@ -369,7 +369,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
+          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-web\", http_response_status_code=~\"5..\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "{{http_response_status_code}} {{error_type}}",
           "range": true,
           "instant": false

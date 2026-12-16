@@ -30,7 +30,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (class) (label_replace(((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))), \"class\", \"${1}xx\", \"http_response_status_code\", \"(.)..\"))",
+          "expr": "sum by (class) (label_replace(((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))), \"class\", \"${1}xx\", \"http_response_status_code\", \"(.)..\"))",
           "legendFormat": "{{class}}",
           "range": true,
           "instant": false
@@ -75,7 +75,7 @@
     {
       "type": "timeseries",
       "title": "requests by route",
-      "description": "Source: the request duration histogram's count, by route template. A request that matched no route (a 404, a HEAD) has no route: `(none)`.",
+      "description": "Source: the request duration histogram's count, by route template. A request that matched no route has none and reads `(unrouted: fenced, 404, HEAD)`: a 404, a HEAD, and serve's write fence's 503s, which answer before routing (D-081).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -87,7 +87,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "label_replace(sum by (http_route) (((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval)))), \"http_route\", \"(no route)\", \"http_route\", \"\")",
+          "expr": "label_replace(sum by (http_route) (((http_server_request_duration_seconds_count{job=\"voidforge-server\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval)))), \"http_route\", \"(unrouted: fenced, 404, HEAD)\", \"http_route\", \"\")",
           "legendFormat": "{{http_route}}",
           "range": true,
           "instant": false
@@ -210,7 +210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval))))",
+          "expr": "sum by (http_response_status_code, error_type) (((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} - http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) or ((http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} unless http_server_request_duration_seconds_count{job=\"voidforge-server\", http_response_status_code=~\"5..\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
           "legendFormat": "{{http_response_status_code}} {{error_type}}",
           "range": true,
           "instant": false
@@ -267,7 +267,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "topk(10, sum by (error_code) (((voidforge_api_refusals_total{job=\"voidforge-server\"} - voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_api_refusals_total{job=\"voidforge-server\"} unless voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 15) or voidforge_process_start_time_seconds offset $__interval)))))",
+          "expr": "topk(10, sum by (error_code) (((voidforge_api_refusals_total{job=\"voidforge-server\"} - voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) or ((voidforge_api_refusals_total{job=\"voidforge-server\"} unless voidforge_api_refusals_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval)))))",
           "legendFormat": "{{error_code}}",
           "range": true,
           "instant": false

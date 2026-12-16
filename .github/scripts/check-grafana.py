@@ -28,8 +28,8 @@ mounts in deploy/compose.yaml, it fails on:
 8. rate(), irate() or increase() over one of P7.6a's counters or the request duration count
    (P-0, D-081): a series is born with its first burst already in it, which those read as 0.
    Panels and rules count from birth, `(X - X offset w) or ((X unless X offset w) and
-   on(instance) ((time() - START < w + 15) or START offset w))`; a birth term without that
-   guard fails, since it reads a total Prometheus missed during a gap as new (QA's F1).
+   on(instance) ((time() - START < w + 60) or START offset w))`; a birth term without that
+   guard, or with a slack other than 60 s, fails, since it reads a total Prometheus missed during a gap as new (QA's F1).
    Quantiles keep rate() on the buckets.
 9. a query using a dashboard variable (`$player`) that the board's templating doesn't define:
    Grafana leaves it literal, so the panel has no box to type into and never matches.
@@ -70,7 +70,8 @@ BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_to
         "voidforge_register_refusals_total", "voidforge_web_logins_total")
 START = "voidforge_process_start_time_seconds"
 BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
-GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<" % START)
+GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<\s*[^()]*?\+\s*60\)"
+                   % START)
 NO_RATE = re.compile(r"\b(rate|irate|increase)\(\s*(%s)\b" % "|".join(BORN))
 KEYWORDS = {"or", "and", "unless", "by", "without", "on", "ignoring", "group_left",
             "group_right", "offset", "bool", "inf", "nan"}
@@ -143,9 +144,11 @@ def check(root, queries=None):
             queries.append((where, grafana_vars(expr)))
         for m in BIRTH.finditer(expr):
             if not GUARD.match(expr, m.end()):
-                errors.append("%s: a birth term over %s without the process guard reads a total "
+                errors.append("%s: a birth term over %s without the process guard (or with a slack "
+                              "other than 60 s) reads a total "
                               "Prometheus missed during a gap as new: `and on(instance) "
-                              "((time() - %s < w + 15) or %s offset w)` (QA's F1, D-081)"
+                              "((time() - %s < w + 60) or %s offset w)`, 60 s being 6 export intervals "
+                              "(QA's F1, R1-1, D-081)"
                               % (where, m.group(1), START, START))
         for m in NO_RATE.finditer(expr):
             errors.append("%s: %s() over %s reads a new series' first burst as 0: count from "
@@ -450,6 +453,9 @@ def self_test():
              expr='sum(increase(http_server_request_duration_seconds_count[5m]))'))),
         ("a dashboard variable that isn't defined", "isn't in the dashboard's templating",
          lambda d: edit_json(board(d, "vf-api.json"), lambda b: b["templating"].update(list=[]))),
+        ("a birth term with a 15 s slack", "without the process guard",
+         lambda d: edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
+             expr=api_5xx(b)["targets"][0]["expr"].replace("+ 60)", "+ 15)")))),
         ("a birth term without the process guard", "without the process guard",
          lambda d: edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
              expr=unguard(api_5xx(b)["targets"][0]["expr"])))),
@@ -507,6 +513,22 @@ def self_test():
             else:
                 failed += 1
                 print("FAIL the unguarded birth form passed born.test.yaml: %s" % errors)
+        # R1-1's mutant: the guard with a 15 s slack, past check 8's regex.
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copytree(os.path.join(repo, "deploy"), os.path.join(d, "deploy"))
+            narrow = lambda e: e.replace("+ 60)", "+ 15)")
+            edit_yaml(rules(d), lambda r: [m["model"].update(expr=narrow(m["model"]["expr"]))
+                                           for m in errors_rule(r)["data"] if "expr" in m["model"]])
+            edit_json(board(d, "vf-api.json"), lambda b: api_5xx(b)["targets"][0].update(
+                expr=narrow(api_5xx(b)["targets"][0]["expr"])))
+            errors = born_tests(d)
+            # Both late cases evaluate the panel at 11m; no other case does.
+            late = errors and errors[0].count('panel_5xx", time: 11m,') == 2
+            if late:
+                print("ok   a 15 s slack fails born.test.yaml's late-first-export cases (R1-1)")
+            else:
+                failed += 1
+                print("FAIL a 15 s slack passed born.test.yaml's late-export cases: %s" % errors)
     return 1 if failed else 0
 
 
