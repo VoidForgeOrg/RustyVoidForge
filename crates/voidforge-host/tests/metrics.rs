@@ -59,6 +59,12 @@ async fn the_five_metrics_move_with_the_game() {
     assert_eq!(value("voidforge.host.inbox.depth"), Some(0.0));
     assert_eq!(
         value("voidforge.host.world.behind"),
+        None,
+        "not serving yet: absent"
+    );
+    handle.serving();
+    assert_eq!(
+        value("voidforge.host.world.behind"),
         Some(0.0),
         "nothing due"
     );

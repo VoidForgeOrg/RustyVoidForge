@@ -1,7 +1,7 @@
-//! QA's F1 on c1c168c (D-082): a restart's catch-up that is still running once reads are served
-//! is behind, counted from the host's start. The catch-up's append is held; 5 s pass; world
-//! behind reads 5 s (not the minute down plus 5 s), and holds that peak once released. Its own
-//! binary: the gauges are on the process's global meter.
+//! QA's F1 on c1c168c, RULING-3 (D-082): a restart's catch-up that is still running once reads
+//! are served is behind, counted from that moment. The catch-up's append is held; the API starts
+//! serving; 5 s pass; world behind reads 5 s (not the minute down plus 5 s), live, and holds
+//! that peak once released. Its own binary: the gauges are on the process's global meter.
 
 mod common;
 
@@ -53,18 +53,24 @@ async fn a_restart_s_catch_up_still_running_is_behind_from_the_start() {
         common::config(),
     )
     .unwrap();
-    // The catch-up turn waits in its append: the API may be serving reads now.
+    // The catch-up turn waits in its append, and the API starts serving reads.
     log.entered(1).await;
     assert_eq!(
         value("voidforge.host.world.behind"),
+        None,
+        "start-up: absent"
+    );
+    handle.serving();
+    assert_eq!(
+        value("voidforge.host.world.behind"),
         Some(0.0),
-        "from the start"
+        "from serving"
     );
     clock.set(EPOCH + due + 65_000);
     assert_eq!(
         value("voidforge.host.world.behind"),
         Some(5_000.0),
-        "still catching up 5 s after the start: behind by 5 s, live"
+        "still catching up 5 s after serving began: behind by 5 s, live"
     );
     log.release(16);
     let done = tokio::time::timeout(PATIENCE, async {
@@ -79,7 +85,7 @@ async fn a_restart_s_catch_up_still_running_is_behind_from_the_start() {
     assert_eq!(
         value("voidforge.host.world.behind"),
         Some(5_000.0),
-        "the peak held is the 5 s since the start"
+        "the peak held is the 5 s since serving began"
     );
     drop(handle);
     task.join().unwrap();

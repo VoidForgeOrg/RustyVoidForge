@@ -56,7 +56,8 @@ async fn a_turn_held_in_the_database_shows_while_it_lasts() {
         common::config(),
     )
     .unwrap();
-    // Published: present, and nothing is due.
+    // Serving reads: present, and nothing is due.
+    handle.serving();
     assert_eq!(value("voidforge.host.world.behind"), Some(0.0));
     assert_eq!(value("voidforge.host.turn.running"), Some(0.0));
 

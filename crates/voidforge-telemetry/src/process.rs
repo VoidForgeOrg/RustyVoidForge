@@ -15,8 +15,14 @@
 //! counters aren't born with it: rate() them, never D-081's birth form. Their one label is
 //! `cgroup.version` (`1` or `2`); never a path.
 //!
-//! Anything unreadable (not Linux, no `/proc`, no `cpu` controller, a malformed file) is not
-//! observed: the series is absent, never a healthy 0. Nothing here is needed to serve. `unsafe`
+//! The cgroup's directory is found through `/proc/self/mountinfo`: the cgroup mount whose root
+//! holds the process's cgroup path, at that mount's point plus the path below its root. That is
+//! the host's own path under a mount of the whole hierarchy, and the mount point itself in a
+//! container whose mount is rebased onto its own cgroup. A cgroup no mount here holds is not
+//! read: no fallback to some other group's numbers (R2 on f1399d7, RULING-3).
+//!
+//! Anything unreadable (not Linux, no `/proc`, no `cpu` controller, our cgroup not mounted here,
+//! a malformed file) is not observed: the series is absent, never a healthy 0. Nothing here is needed to serve. `unsafe`
 //! is forbidden, so there's no `getrusage`: a native Mac process exports none of these.
 
 use std::fs;
@@ -77,37 +83,112 @@ pub(crate) struct CgroupCpu {
     pub(crate) limit: Option<f64>,
 }
 
-/// Reads the process's cgroup's CPU figures: `proc_root` is `/proc`, `cgroup_root` is
-/// `/sys/fs/cgroup`. None if there's no cgroup with a `cpu` controller to read.
-pub(crate) fn cgroup_cpu(proc_root: &Path, cgroup_root: &Path) -> Option<CgroupCpu> {
+/// Reads the process's cgroup's CPU figures: `proc_root` is `/proc`, and the mount points in
+/// its `mountinfo` are under `fs_root` (`/`). None if there's no cgroup with a `cpu` controller
+/// to read, or ours isn't mounted here.
+pub(crate) fn cgroup_cpu(proc_root: &Path, fs_root: &Path) -> Option<CgroupCpu> {
     let own = fs::read_to_string(proc_root.join("self/cgroup")).ok()?;
+    let mounts = mounts(proc_root)?;
     // v2: one line, "0::<path>". A container with its own cgroup namespace sees "0::/".
     if let Some(path) = own.lines().find_map(|l| l.strip_prefix("0::"))
-        && let Some(cpu) = v2(&dir_or_root(cgroup_root, path))
+        && let Some(cpu) = mounts
+            .iter()
+            .filter(|m| m.fs_type == "cgroup2")
+            .find_map(|m| v2(&m.dir_of(fs_root, path)?))
     {
         return Some(cpu);
     }
-    // v1: "<id>:<controllers>:<path>", the line whose controllers include cpu.
-    let (controllers, path) = own.lines().find_map(|l| {
+    // v1: "<id>:<controllers>:<path>", the line whose controllers include cpu; its mount is the
+    // cgroup (v1) one whose options name cpu.
+    let path = own.lines().find_map(|l| {
         let mut parts = l.splitn(3, ':');
         let (_, controllers, path) = (parts.next()?, parts.next()?, parts.next()?);
-        controllers
-            .split(',')
-            .any(|c| c == "cpu")
-            .then(|| (controllers.to_owned(), path.to_owned()))
+        controllers.split(',').any(|c| c == "cpu").then_some(path)
     })?;
-    v1(&dir_or_root(&cgroup_root.join(controllers), &path))
+    mounts
+        .iter()
+        .filter(|m| m.fs_type == "cgroup" && m.options.split(',').any(|o| o == "cpu"))
+        .find_map(|m| v1(&m.dir_of(fs_root, path)?))
 }
 
-/// The cgroup's directory, or the hierarchy's root if that isn't mounted here (a container sees
-/// its own cgroup as the root, while its `/proc/self/cgroup` may still name the host's path).
-fn dir_or_root(root: &Path, path: &str) -> PathBuf {
-    let dir = root.join(path.trim_start_matches('/'));
-    if dir.join("cpu.stat").is_file() {
-        dir
-    } else {
-        root.to_path_buf()
+/// A cgroup mount, from `/proc/self/mountinfo`.
+#[derive(Debug, PartialEq)]
+struct Mount {
+    /// The cgroup path the mount shows at its point: `/` for the whole hierarchy, the
+    /// container's own cgroup for a rebased mount.
+    root: String,
+    point: String,
+    fs_type: String,
+    /// The superblock's options: v1's name its controllers.
+    options: String,
+}
+
+impl Mount {
+    /// The directory of cgroup `path` under this mount, if the mount holds it: the mount's root
+    /// is `path` or one of its ancestors. Otherwise None, never another group's directory.
+    fn dir_of(&self, fs_root: &Path, path: &str) -> Option<PathBuf> {
+        let below = if self.root == "/" {
+            path.strip_prefix('/')?
+        } else {
+            let rest = path.strip_prefix(self.root.as_str())?;
+            if rest.is_empty() {
+                rest
+            } else {
+                rest.strip_prefix('/')?
+            }
+        };
+        if below.split('/').any(|c| c == "..") {
+            return None;
+        }
+        Some(fs_root.join(self.point.trim_start_matches('/')).join(below))
     }
+}
+
+/// The cgroup mounts in `/proc/self/mountinfo`: "id parent dev root point options [optional...]
+/// - type source superoptions", with spaces and the like escaped as octal (`\040`).
+fn mounts(proc_root: &Path) -> Option<Vec<Mount>> {
+    let text = fs::read_to_string(proc_root.join("self/mountinfo")).ok()?;
+    Some(
+        text.lines()
+            .filter_map(|l| {
+                let (front, back) = l.split_once(" - ")?;
+                let front: Vec<&str> = front.split(' ').collect();
+                let mut back = back.split(' ');
+                let (fs_type, _source, options) = (back.next()?, back.next()?, back.next()?);
+                if !fs_type.starts_with("cgroup") {
+                    return None;
+                }
+                Some(Mount {
+                    root: unescape(front.get(3)?),
+                    point: unescape(front.get(4)?),
+                    fs_type: fs_type.to_owned(),
+                    options: options.to_owned(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// mountinfo's octal escapes (`\040` a space, `\011` a tab, `\012` a newline, `\134` a
+/// backslash).
+fn unescape(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        let code = rest
+            .get(i + 1..i + 4)
+            .and_then(|o| u8::from_str_radix(o, 8).ok());
+        if let Some(c) = code {
+            out.push(char::from(c));
+            rest = &rest[i + 4..];
+        } else {
+            out.push('\\');
+            rest = &rest[i + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn stat(dir: &Path) -> Option<Vec<(String, u64)>> {
@@ -174,13 +255,13 @@ pub(crate) struct ProcessMetrics {
     _limit: ObservableGauge<f64>,
 }
 
-/// Registers the process metrics on `meter`, reading `/proc` and `/sys/fs/cgroup`.
+/// Registers the process metrics on `meter`, reading `/proc` and the cgroup mounts it names.
 pub(crate) fn register(meter: &Meter) -> ProcessMetrics {
-    register_at(meter, Path::new("/proc"), Path::new("/sys/fs/cgroup"))
+    register_at(meter, Path::new("/proc"), Path::new("/"))
 }
 
-fn register_at(meter: &Meter, proc_root: &Path, cgroup_root: &Path) -> ProcessMetrics {
-    let roots = || (proc_root.to_path_buf(), cgroup_root.to_path_buf());
+fn register_at(meter: &Meter, proc_root: &Path, fs_root: &Path) -> ProcessMetrics {
+    let roots = || (proc_root.to_path_buf(), fs_root.to_path_buf());
     let version = |c: &CgroupCpu| [KeyValue::new("cgroup.version", i64::from(c.version))];
     let cpu = {
         let (p, _) = roots();
@@ -262,7 +343,7 @@ fn register_at(meter: &Meter, proc_root: &Path, cgroup_root: &Path) -> ProcessMe
 mod tests {
     use super::*;
 
-    /// A fake `/proc` and `/sys/fs/cgroup` under a directory of its own, removed when dropped.
+    /// A fake `/proc` and file system root under a directory of its own, removed when dropped.
     struct Tree(PathBuf);
 
     impl Tree {
@@ -286,16 +367,31 @@ mod tests {
         fn proc(&self) -> PathBuf {
             self.0.join("proc")
         }
-        fn cgroup(&self) -> PathBuf {
-            self.0.join("cgroup")
-        }
         fn read(&self) -> Option<CgroupCpu> {
-            cgroup_cpu(&self.proc(), &self.cgroup())
+            cgroup_cpu(&self.proc(), &self.0)
         }
     }
 
     const V2_STAT: &str = "usage_usec 23853\nuser_usec 18128\nsystem_usec 5724\nnr_periods 40\n\
                            nr_throttled 7\nthrottled_usec 2500000\nnr_bursts 0\nburst_usec 0\n";
+    /// R2's probe: an unrelated group's figures, which must never be reported as ours.
+    const OTHER_STAT: &str = "nr_periods 100\nnr_throttled 50\nthrottled_usec 5000000\n";
+    /// The whole v2 hierarchy at /sys/fs/cgroup (a host; a container with its own namespace).
+    const V2_HOST: &str = "46 43 0:29 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:7 - \
+                           cgroup2 cgroup2 rw,nsdelegate,memory_recursiveprot\n";
+    /// v1: the cpu controller's hierarchy, and another controller's.
+    const V1_HOST: &str = "30 25 0:26 / /sys/fs/cgroup/cpu,cpuacct rw,nosuid shared:11 - cgroup \
+                           cgroup rw,cpu,cpuacct\n\
+                           31 25 0:27 / /sys/fs/cgroup/memory rw,nosuid shared:12 - cgroup cgroup \
+                           rw,memory\n";
+    const V1_STAT: &str = "nr_periods 10\nnr_throttled 3\nthrottled_time 1500000000\n";
+    /// R2's probe in v1's form: another group's figures.
+    const OTHER_V1_STAT: &str = "nr_periods 100\nnr_throttled 50\nthrottled_time 5000000000\n";
+
+    /// A mount of `fs_type` with root `root` at `point`, and superblock options `options`.
+    fn mount(root: &str, point: &str, fs_type: &str, options: &str) -> String {
+        format!("1400 1390 0:29 {root} {point} rw,nosuid master:7 - {fs_type} cgroup {options}\n")
+    }
 
     /// An auxiliary vector: (key, value) word pairs, ending with `AT_NULL`.
     fn auxv(pairs: &[(u64, u64)]) -> Vec<u8> {
@@ -356,9 +452,13 @@ mod tests {
     #[test]
     fn v2_reads_the_process_s_own_cgroup() {
         let t = Tree::new();
-        t.put("proc/self/cgroup", "0::/user.slice/serve.scope\n")
-            .put("cgroup/user.slice/serve.scope/cpu.stat", V2_STAT)
-            .put("cgroup/user.slice/serve.scope/cpu.max", "50000 100000\n");
+        t.put("proc/self/mountinfo", V2_HOST)
+            .put("proc/self/cgroup", "0::/user.slice/serve.scope\n")
+            .put("sys/fs/cgroup/user.slice/serve.scope/cpu.stat", V2_STAT)
+            .put(
+                "sys/fs/cgroup/user.slice/serve.scope/cpu.max",
+                "50000 100000\n",
+            );
         assert_eq!(
             t.read(),
             Some(CgroupCpu {
@@ -369,48 +469,103 @@ mod tests {
                 limit: Some(0.5),
             })
         );
-        t.put("cgroup/user.slice/serve.scope/cpu.max", "max 100000\n");
+        t.put(
+            "sys/fs/cgroup/user.slice/serve.scope/cpu.max",
+            "max 100000\n",
+        );
         assert_eq!(t.read().unwrap().limit, None, "no quota");
     }
 
     #[test]
-    fn v2_in_a_container_reads_the_root() {
+    fn v2_in_a_container_reads_its_own_cgroup() {
+        // Its own cgroup namespace: the path is "/", the whole (namespaced) hierarchy's root.
         let t = Tree::new();
-        t.put("proc/self/cgroup", "0::/\n")
-            .put("cgroup/cpu.stat", V2_STAT)
-            .put("cgroup/cpu.max", "200000 100000\n");
+        t.put("proc/self/mountinfo", V2_HOST)
+            .put("proc/self/cgroup", "0::/\n")
+            .put("sys/fs/cgroup/cpu.stat", V2_STAT)
+            .put("sys/fs/cgroup/cpu.max", "200000 100000\n");
         assert_eq!(t.read().unwrap().limit, Some(2.0));
-        // A host path not mounted here: the hierarchy's root is the container's own cgroup.
-        t.put("proc/self/cgroup", "0::/system.slice/docker-abc.scope\n");
-        assert_eq!(t.read().unwrap().periods, 40);
+        // No namespace: the host's path, and a mount rebased onto it (root = that path).
+        let path = "/system.slice/docker-abc.scope";
+        t.put("proc/self/cgroup", &format!("0::{path}\n")).put(
+            "proc/self/mountinfo",
+            &mount(path, "/sys/fs/cgroup", "cgroup2", "rw"),
+        );
+        assert_eq!(t.read().unwrap().periods, 40, "the rebased mount is ours");
+    }
+
+    /// R2 on f1399d7: our cgroup isn't mounted here, but the hierarchy's root has a cpu.stat.
+    /// Those are another group's numbers: absent, never reported as ours.
+    #[test]
+    fn v2_an_unrelated_root_is_absent() {
+        let t = Tree::new();
+        t.put("proc/self/mountinfo", V2_HOST)
+            .put("proc/self/cgroup", "0::/unmounted-own-group\n")
+            .put("sys/fs/cgroup/cpu.stat", OTHER_STAT)
+            .put("sys/fs/cgroup/cpu.max", "50000 100000\n");
+        assert_eq!(t.read(), None, "the hierarchy's root is not our group");
+        let own = "0::/system.slice/docker-abc.scope\n";
+        t.put("proc/self/cgroup", own).put(
+            "proc/self/mountinfo",
+            &mount(
+                "/system.slice/docker-other.scope",
+                "/sys/fs/cgroup",
+                "cgroup2",
+                "rw",
+            ),
+        );
+        assert_eq!(t.read(), None, "a mount rebased onto another group");
+        t.put("proc/self/cgroup", "0::/\n").put(
+            "proc/self/mountinfo",
+            &mount("/..", "/sys/fs/cgroup", "cgroup2", "rw"),
+        );
+        assert_eq!(t.read(), None, "a mount from outside our namespace");
+        t.put("proc/self/cgroup", "0::/system.slice/docker-abcd.scope\n")
+            .put(
+                "proc/self/mountinfo",
+                &mount(
+                    "/system.slice/docker-abc",
+                    "/sys/fs/cgroup",
+                    "cgroup2",
+                    "rw",
+                ),
+            );
+        assert_eq!(
+            t.read(),
+            None,
+            "a name that only starts like the mount's root"
+        );
     }
 
     #[test]
     fn without_the_cpu_controller_there_is_nothing_to_report() {
         let t = Tree::new();
-        t.put("proc/self/cgroup", "0::/app.slice/tmux.scope\n").put(
-            "cgroup/app.slice/tmux.scope/cpu.stat",
-            "usage_usec 28747666439\nuser_usec 25447527643\nsystem_usec 3300138796\n",
+        t.put("proc/self/mountinfo", V2_HOST)
+            .put("proc/self/cgroup", "0::/app.slice/tmux.scope\n")
+            .put(
+                "sys/fs/cgroup/app.slice/tmux.scope/cpu.stat",
+                "usage_usec 28747666439\nuser_usec 25447527643\nsystem_usec 3300138796\n",
+            )
+            .put("sys/fs/cgroup/cpu.stat", OTHER_STAT);
+        assert_eq!(
+            t.read(),
+            None,
+            "usage only: absent, never a 0, never the root's"
         );
-        assert_eq!(t.read(), None, "usage only: absent, never a 0");
     }
 
     #[test]
     fn v1_reads_the_cpu_controller_s_hierarchy() {
         let t = Tree::new();
-        t.put(
-            "proc/self/cgroup",
-            "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/\n",
-        )
-        .put(
-            "cgroup/cpu,cpuacct/docker/abc/cpu.stat",
-            "nr_periods 10\nnr_throttled 3\nthrottled_time 1500000000\n",
-        )
-        .put("cgroup/cpu,cpuacct/docker/abc/cpu.cfs_quota_us", "25000\n")
-        .put(
-            "cgroup/cpu,cpuacct/docker/abc/cpu.cfs_period_us",
-            "100000\n",
-        );
+        let dir = "sys/fs/cgroup/cpu,cpuacct/docker/abc";
+        t.put("proc/self/mountinfo", V1_HOST)
+            .put(
+                "proc/self/cgroup",
+                "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/\n",
+            )
+            .put(&format!("{dir}/cpu.stat"), V1_STAT)
+            .put(&format!("{dir}/cpu.cfs_quota_us"), "25000\n")
+            .put(&format!("{dir}/cpu.cfs_period_us"), "100000\n");
         assert_eq!(
             t.read(),
             Some(CgroupCpu {
@@ -421,17 +576,92 @@ mod tests {
                 limit: Some(0.25),
             })
         );
-        t.put("cgroup/cpu,cpuacct/docker/abc/cpu.cfs_quota_us", "-1\n");
+        t.put(&format!("{dir}/cpu.cfs_quota_us"), "-1\n");
         assert_eq!(t.read().unwrap().limit, None, "v1's -1: no quota");
+    }
+
+    #[test]
+    fn v1_in_a_container_reads_its_rebased_mount() {
+        let t = Tree::new();
+        t.put(
+            "proc/self/mountinfo",
+            &mount(
+                "/docker/abc",
+                "/sys/fs/cgroup/cpu,cpuacct",
+                "cgroup",
+                "rw,cpu,cpuacct",
+            ),
+        )
+        .put("proc/self/cgroup", "4:cpu,cpuacct:/docker/abc\n")
+        .put("sys/fs/cgroup/cpu,cpuacct/cpu.stat", V1_STAT);
+        assert_eq!(t.read().unwrap().periods, 10);
+    }
+
+    #[test]
+    fn v1_an_unrelated_root_is_absent() {
+        let t = Tree::new();
+        t.put("proc/self/mountinfo", V1_HOST)
+            .put("proc/self/cgroup", "4:cpu,cpuacct:/docker/abc\n")
+            .put("sys/fs/cgroup/cpu,cpuacct/cpu.stat", OTHER_V1_STAT)
+            .put("sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us", "50000\n")
+            .put("sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us", "100000\n");
+        assert_eq!(t.read(), None, "the controller's root is not our group");
+        t.put(
+            "proc/self/mountinfo",
+            &mount(
+                "/docker/other",
+                "/sys/fs/cgroup/cpu,cpuacct",
+                "cgroup",
+                "rw,cpu,cpuacct",
+            ),
+        );
+        assert_eq!(t.read(), None, "a mount rebased onto another group");
+        t.put(
+            "proc/self/mountinfo",
+            &mount(
+                "/docker/abc",
+                "/sys/fs/cgroup/memory",
+                "cgroup",
+                "rw,memory",
+            ),
+        )
+        .put("sys/fs/cgroup/memory/cpu.stat", V1_STAT);
+        assert_eq!(t.read(), None, "our group, but another controller's mount");
+    }
+
+    #[test]
+    fn mountinfo_s_escapes_are_read() {
+        assert_eq!(unescape("/sys/fs/my\\040cgroup"), "/sys/fs/my cgroup");
+        assert_eq!(unescape("/a\\134b"), "/a\\b");
+        assert_eq!(unescape("/trailing\\"), "/trailing\\");
+        let t = Tree::new();
+        t.put(
+            "proc/self/mountinfo",
+            &mount("/", "/sys/fs/my\\040cgroup", "cgroup2", "rw"),
+        )
+        .put("proc/self/cgroup", "0::/a\n")
+        .put("sys/fs/my cgroup/a/cpu.stat", V2_STAT);
+        assert_eq!(t.read().unwrap().periods, 40);
+    }
+
+    #[test]
+    fn this_process_s_mounts_parse() {
+        if cfg!(target_os = "linux") {
+            assert!(mounts(Path::new("/proc")).is_some());
+        }
     }
 
     #[test]
     fn missing_or_malformed_files_are_absent() {
         let t = Tree::new();
         assert_eq!(t.read(), None, "no /proc at all (a Mac)");
-        t.put("proc/self/cgroup", "0::/a\n");
+        t.put("proc/self/cgroup", "0::/a\n")
+            .put("sys/fs/cgroup/a/cpu.stat", V2_STAT);
+        assert_eq!(t.read(), None, "no mountinfo");
+        t.put("proc/self/mountinfo", "");
         assert_eq!(t.read(), None, "no cgroup mount");
-        t.put("cgroup/a/cpu.stat", "nr_periods x\nnr_throttled 1\n");
+        t.put("proc/self/mountinfo", V2_HOST)
+            .put("sys/fs/cgroup/a/cpu.stat", "nr_periods x\nnr_throttled 1\n");
         assert_eq!(t.read(), None, "a malformed field");
     }
 
@@ -439,11 +669,12 @@ mod tests {
     fn a_counter_that_goes_back_is_reported_as_it_is() {
         // A cgroup recreated under a running reader: Prometheus's rate() treats it as a reset.
         let t = Tree::new();
-        t.put("proc/self/cgroup", "0::/\n")
-            .put("cgroup/cpu.stat", V2_STAT);
+        t.put("proc/self/mountinfo", V2_HOST)
+            .put("proc/self/cgroup", "0::/\n")
+            .put("sys/fs/cgroup/cpu.stat", V2_STAT);
         assert_eq!(t.read().unwrap().periods, 40);
         t.put(
-            "cgroup/cpu.stat",
+            "sys/fs/cgroup/cpu.stat",
             "nr_periods 2\nnr_throttled 0\nthrottled_usec 0\n",
         );
         assert_eq!(t.read().unwrap().periods, 2);
@@ -464,10 +695,11 @@ mod tests {
         fs::create_dir_all(&p).unwrap();
         fs::write(p.join("auxv"), auxv(&[(AT_CLKTCK, 100)])).unwrap();
         t.put("proc/self/stat", STAT)
+            .put("proc/self/mountinfo", V2_HOST)
             .put("proc/self/cgroup", "0::/\n")
-            .put("cgroup/cpu.stat", V2_STAT)
-            .put("cgroup/cpu.max", "50000 100000\n");
-        let _m = register_at(&local.meter("test"), &t.proc(), &t.cgroup());
+            .put("sys/fs/cgroup/cpu.stat", V2_STAT)
+            .put("sys/fs/cgroup/cpu.max", "50000 100000\n");
+        let _m = register_at(&local.meter("test"), &t.proc(), &t.0);
         let get = |name: &str| local.points(name).into_iter().next();
         let mut cpu = local.points("process.cpu.time");
         cpu.sort_by(|a, b| a.1.cmp(&b.1));

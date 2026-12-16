@@ -1,7 +1,8 @@
-//! QA's F1 on c1c168c (D-082): a restart's catch-up is start-up, not "behind". An event came due
-//! while serve was down for a minute; the host's first turn catches it up at once, as it does
-//! before the API serves a read, and world behind reads 0, holding no minute-long peak. Its own
-//! binary: the gauges are on the process's global meter.
+//! QA's F1 on c1c168c, R2 on f1399d7 and RULING-3 (D-082): start-up is not behind, however long.
+//! An event came due while serve was down for a minute; the host's catch-up turn is held in its
+//! append for 40 s, longer than the peak window, before the API serves reads. Throughout,
+//! world behind is absent; once reads are served it reads 0, holding no peak. Its own binary:
+//! the gauges are on the process's global meter.
 
 mod common;
 
@@ -21,7 +22,7 @@ fn value(name: &str) -> Option<f64> {
 }
 
 #[tokio::test]
-async fn a_restart_s_catch_up_is_not_behind() {
+async fn a_long_catch_up_before_serving_leaves_no_peak() {
     capture();
     // A world with a drill under way: its completion is queued.
     let mut b = WorldBuilder::new();
@@ -43,7 +44,6 @@ async fn a_restart_s_catch_up_is_not_behind() {
     // serve was down for a minute after the construction came due.
     let clock = clock_at(due + 60_000);
     let log = GatedLog::closed(MemoryLog::new());
-    log.release(16);
     let (handle, task) = voidforge_host::spawn(
         world,
         v0_rules(),
@@ -55,7 +55,20 @@ async fn a_restart_s_catch_up_is_not_behind() {
         common::config(),
     )
     .unwrap();
-    // The catch-up turn: the construction completes and the queue moves on.
+    // The catch-up turn waits in its append, the listener not yet bound, for 40 s.
+    log.entered(1).await;
+    assert_eq!(
+        value("voidforge.host.world.behind"),
+        None,
+        "start-up: absent"
+    );
+    clock.set(EPOCH + due + 100_000);
+    assert_eq!(
+        value("voidforge.host.world.behind"),
+        None,
+        "40 s on: still start-up"
+    );
+    log.release(16);
     let caught_up = tokio::time::timeout(PATIENCE, async {
         while handle.read().world.queue().first().map(|e| e.at_ms) == Some(due)
             || value("voidforge.host.turn.running") != Some(0.0)
@@ -65,17 +78,15 @@ async fn a_restart_s_catch_up_is_not_behind() {
     })
     .await;
     assert!(caught_up.is_ok(), "the host caught up");
+    // The API serves reads now.
+    handle.serving();
     assert_eq!(
         value("voidforge.host.world.behind"),
         Some(0.0),
-        "the minute down is start-up, not behind: no peak held"
+        "the minute down and the 40 s catch-up are start-up: no peak held"
     );
-    assert_eq!(clock_now(&clock), EPOCH + due + 60_000, "no time passed");
+    clock.set(EPOCH + due + 105_000);
+    assert_eq!(value("voidforge.host.world.behind"), Some(0.0), "nor later");
     drop(handle);
     task.join().unwrap();
-}
-
-fn clock_now(clock: &voidforge_host::ManualClock) -> i64 {
-    use voidforge_host::Clock as _;
-    clock.now_unix_ms()
 }

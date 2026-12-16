@@ -26,16 +26,17 @@
 //! read. The gauge reports its peak over the last two to three 10 s slots, recorded at every turn
 //! (just before the first due entry moves on) and computed live at each collection, so a short
 //! excursion between two exports still shows, and a turn held in the database still grows it.
-//! Nothing is reported before the host's first publish (start-up, replay): absent, not 0. And
-//! it counts from that publish, never from before it: an event that came due while serve was
-//! down is behind only from this host's start, so a restart's catch-up (milliseconds, finished
-//! before the API serves a read) reads as milliseconds, not as the downtime, while a catch-up
-//! still running once reads are served grows from the start (QA's F1 on c1c168c, D-082).
+//! Nothing is reported, or recorded, before the API starts serving reads
+//! ([`crate::HostHandle::serving`], which serve calls once its listener is bound): start-up
+//! (recovery, the catch-up of what came due while serve was down, the leaderboard's first
+//! build) is not behind, however long it takes, and leaves no peak. From then on it counts from
+//! that moment at the earliest, so a catch-up still running once reads are served grows from it
+//! (QA's F1 on c1c168c; R2 on f1399d7 and RULING-3, D-082).
 //! It replaces `voidforge.host.event.lag` (P5.1), the same quantity read once per export, which
 //! missed every excursion shorter than the export interval (the evaluation's s3; D-082).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use voidforge_core::command::Action;
@@ -74,15 +75,15 @@ pub(crate) struct Gauges {
     pub(crate) oldest_due: AtomicI64,
     /// The newest snapshot's game time, or [`NONE`].
     pub(crate) snapshot_at: AtomicI64,
-    /// Set at the host's first publish: before it, `world.behind` reports nothing.
-    pub(crate) published: AtomicBool,
     /// `world.behind`'s peaks: per slot, its number and the largest value recorded in it.
     /// Written by the host's thread only; read by the exporter's.
     peaks: [(AtomicI64, AtomicI64); PEAK_SLOTS],
     /// When the current turn started, in game ms, or [`NONE`] between turns.
     pub(crate) turn_started: AtomicI64,
-    /// The host's start publish, in game ms, or [`NONE`] before it: world behind counts from
-    /// here at the earliest.
+    /// When the API started serving reads ([`crate::HostHandle::serving`]), in game ms, or
+    /// [`NONE`] before: world behind counts from here at the earliest, and before it is absent
+    /// and records nothing. Set once, from NONE: a turn reads it NONE (and records nothing) or
+    /// set (and counts from it), so no lock is needed.
     pub(crate) started_at: AtomicI64,
 }
 
@@ -92,7 +93,6 @@ impl Default for Gauges {
             depth: AtomicI64::new(0),
             oldest_due: AtomicI64::new(NONE),
             snapshot_at: AtomicI64::new(NONE),
-            published: AtomicBool::new(false),
             peaks: std::array::from_fn(|_| (AtomicI64::new(NONE), AtomicI64::new(0))),
             turn_started: AtomicI64::new(NONE),
             started_at: AtomicI64::new(NONE),
@@ -102,12 +102,13 @@ impl Default for Gauges {
 
 impl Gauges {
     /// How far behind the world is at game time `now` with `due` its first due entry: how long
-    /// that entry has waited, counted from the host's start at the earliest.
-    pub(crate) fn behind_since(&self, now: i64, due: i64) -> i64 {
+    /// that entry has waited, counted from when reads were first served at the earliest. None
+    /// before then: start-up, not behind.
+    pub(crate) fn behind_since(&self, now: i64, due: i64) -> Option<i64> {
         match (due, self.started_at.load(Ordering::Relaxed)) {
-            (NONE, _) => 0,
-            (due, NONE) => lag_ms(now, due),
-            (due, started) => lag_ms(now, due.max(started)),
+            (_, NONE) => None,
+            (NONE, _) => Some(0),
+            (due, started) => Some(lag_ms(now, due.max(started))),
         }
     }
 
@@ -135,7 +136,8 @@ impl Gauges {
             .filter(|(id, _)| (oldest..=slot).contains(&id.load(Ordering::SeqCst)))
             .map(|(_, peak)| peak.load(Ordering::SeqCst))
             .fold(
-                self.behind_since(now, self.oldest_due.load(Ordering::Relaxed)),
+                self.behind_since(now, self.oldest_due.load(Ordering::Relaxed))
+                    .unwrap_or(0),
                 i64::max,
             )
     }
@@ -221,7 +223,7 @@ impl Instruments {
                      first due event, 0 when none is due): the peak over the last 20 to 30 s",
                 )
                 .with_callback(move |o| {
-                    if g.published.load(Ordering::Relaxed) {
+                    if g.started_at.load(Ordering::Relaxed) != NONE {
                         o.observe(g.behind(now()), &[]);
                     }
                 })
@@ -400,6 +402,7 @@ mod tests {
     #[test]
     fn the_peak_is_the_largest_and_the_live_value_counts() {
         let g = Gauges::default();
+        g.started_at.store(0, Ordering::Relaxed);
         g.record_behind(1_000, 500);
         g.record_behind(2_000, 4_000);
         g.record_behind(3_000, 1_000);
@@ -411,33 +414,30 @@ mod tests {
         assert_eq!(g.behind(9_000), 4_000);
     }
 
-    /// QA's F1 on c1c168c: an entry that came due while serve was down is behind only from the
-    /// host's start, so a restart's catch-up isn't the downtime.
+    /// QA's F1 on c1c168c, RULING-3: before reads are served nothing counts; after, an entry
+    /// that came due earlier is behind only from that moment.
     #[test]
-    fn behind_counts_from_the_host_s_start_at_the_earliest() {
+    fn behind_counts_from_serving_at_the_earliest() {
         let g = Gauges::default();
-        assert_eq!(
-            g.behind_since(70_000, 10_000),
-            60_000,
-            "before the start: as is"
-        );
+        assert_eq!(g.behind_since(70_000, 10_000), None, "start-up: not behind");
+        g.oldest_due.store(10_000, Ordering::Relaxed);
+        assert_eq!(g.behind(70_000), 0, "and the live value is none either");
         g.started_at.store(69_998, Ordering::Relaxed);
         assert_eq!(
             g.behind_since(70_000, 10_000),
-            2,
-            "due before the start: from the start"
+            Some(2),
+            "due before: from serving"
         );
         assert_eq!(
             g.behind_since(75_000, 72_000),
-            3_000,
-            "due after it: from the entry"
+            Some(3_000),
+            "due after: from the entry"
         );
-        assert_eq!(g.behind_since(75_000, NONE), 0, "nothing due");
-        g.oldest_due.store(10_000, Ordering::Relaxed);
+        assert_eq!(g.behind_since(75_000, NONE), Some(0), "nothing due");
         assert_eq!(
             g.behind(80_000),
             10_002,
-            "a catch-up still running grows from the start"
+            "a catch-up still running grows from serving"
         );
     }
 
@@ -489,7 +489,7 @@ mod tests {
         }
         assert!(
             captured.points("voidforge.host.world.behind").is_empty(),
-            "nothing published (start-up, replay): absent, not 0"
+            "not serving yet (start-up, replay): absent, not 0"
         );
         let (_, turn) = captured.buckets("voidforge.host.turn.duration").remove(0);
         assert_eq!(turn.last(), Some(&1), "45 s is above the last bound, 30 s");

@@ -250,9 +250,33 @@ pub struct HostHandle {
     read: watch::Receiver<Arc<ReadModel>>,
     stats: Arc<HostStats>,
     gauges: Arc<Gauges>,
+    game_now: GameNow,
+}
+
+/// Game time now by the host's clock, for [`HostHandle::serving`].
+#[derive(Clone)]
+struct GameNow(Arc<dyn Fn() -> i64 + Send + Sync>);
+
+impl std::fmt::Debug for GameNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GameNow")
+    }
 }
 
 impl HostHandle {
+    /// Marks the moment the API starts serving reads (serve: once its listener is bound). Until
+    /// then `voidforge.host.world.behind` is absent and records nothing: start-up, however long
+    /// its catch-up, is not behind. From then on it counts from this moment at the earliest
+    /// (D-082, RULING-3). Only the first call counts.
+    pub fn serving(&self) {
+        let _ = self.gauges.started_at.compare_exchange(
+            NONE,
+            (self.game_now.0)(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
     /// Submits a command and waits until its record is durable.
     ///
     /// # Errors
@@ -391,6 +415,10 @@ pub fn spawn<S: LogStore, C: Clock>(
     let gauges = Arc::new(Gauges::default());
     let clock = Arc::new(clock);
     let instruments = Instruments::new(&gauges, &clock, config.epoch_unix_ms);
+    let game_now = {
+        let (clock, epoch) = (clock.clone(), config.epoch_unix_ms);
+        GameNow(Arc::new(move || clock.now_unix_ms().saturating_sub(epoch)))
+    };
     let (started, started_rx) = std::sync::mpsc::sync_channel(1);
     let stats_host = stats.clone();
     let gauges_host = gauges.clone();
@@ -437,6 +465,7 @@ pub fn spawn<S: LogStore, C: Clock>(
                 read,
                 stats,
                 gauges,
+                game_now,
             },
             task,
         )),
@@ -568,11 +597,6 @@ impl<S: LogStore, C: Clock> Host<S, C> {
                 return Ok(());
             }
         }
-        // World behind counts from here at the earliest: what came due while serve was down is
-        // start-up, not behind (QA's F1 on c1c168c).
-        self.gauges
-            .started_at
-            .store(self.game_now(), Ordering::Relaxed);
         // The read model names the log head from the start, so a host spawned on a non-empty
         // log (recovery always is) does not report seq 0 until its next append (carry e).
         self.publish.send_replace(Arc::new(ReadModel {
@@ -917,11 +941,12 @@ impl<S: LogStore, C: Clock> Host<S, C> {
         // moves on: the top of a short excursion that no 10 s collection would see (G3.4).
         let now = self.game_now();
         let was = self.gauges.oldest_due.load(Ordering::Relaxed);
-        self.gauges
-            .record_behind(now, self.gauges.behind_since(now, was));
+        // Before reads are served: start-up, nothing recorded (RULING-3).
+        if let Some(behind) = self.gauges.behind_since(now, was) {
+            self.gauges.record_behind(now, behind);
+        }
         let due = self.world.queue().first().map_or(NONE, |e| e.at_ms);
         self.gauges.oldest_due.store(due, Ordering::Relaxed);
-        self.gauges.published.store(true, Ordering::Relaxed);
     }
 
     /// Game time now by the host's clock (wall − epoch), as the API and the gauges count it.
