@@ -161,7 +161,7 @@ serve holds three database pools ([D-083](../docs/decision-log.md#d-083-database
 - Find the cause in a slow request's trace before sizing anything: the `api.request`'s `store.account_lookup` shows whether its time is `store.acquire` (the wait: starved) or `store.select` (each call is slow: Postgres is, and more connections won't help). *slow database calls in traces* lists them.
 - **Starved, Postgres quick:** more connections. Raise `--accounts-connections` within what Postgres's `max_connections` leaves after the other pools, dex and your tools, and restart serve.
 - **Postgres slow:** locks (`pg_stat_activity`'s `wait_event`), the disk, or the network between them. Waiting rises here too, since every connection is held longer.
-- **The log pool** never waits more than a turn at a time (one connection, one turn): a long `store.acquire` under `host.append` is Postgres slow to open its connection; a long `store.insert` or `store.commit` is the write itself. *current turn's age* shows a held turn.
+- **The log pool** never waits more than a turn at a time (one connection, one turn): a long `store.acquire` under `host.append` is its connection's two checks, sqlx's on the previous call's release and ours before handing it out, each one Postgres round trip, so it grows with Postgres's latency as the statements do (about 400 ms at +0.2 s); a long `store.insert` or `store.commit` is the write itself. *current turn's age* shows a held turn.
 
 The waiting count is a peak held 20 to 30 s, so it stays up that long after the wait ends. A pool not used yet reads 0 used and 0 idle. With serve gone the panels read no data: vf-pipeline's *serve present* says which.
 

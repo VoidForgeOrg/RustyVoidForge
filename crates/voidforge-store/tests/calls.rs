@@ -583,6 +583,166 @@ async fn a_quick_pool_reads_no_waiting(pool: PgPool) {
     );
 }
 
+/// A caller that finds a connection idle at entry can still go without one: here the idle
+/// connection fails its check (its backend was terminated) and the caller opens another, through
+/// a relay that delays Postgres's replies 30 ms, so the open takes over [`WAITING_AFTER`] and
+/// counts (RULING-2). An entry gate (`num_idle() == 0`, the first build) never counted this caller,
+/// nor QA's race where another caller takes the idle connection first (`proof/qa/qa_race.rs`).
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn a_caller_whose_idle_connection_fails_its_check_counts_while_it_opens_another(
+    pool: PgPool,
+) {
+    let captured = capture();
+    let options = (*pool.connect_options()).clone();
+    let relay = delaying_relay(
+        format!("{}:{}", options.get_host(), options.get_port()),
+        Duration::from_millis(30),
+    )
+    .await;
+    let single = voidforge_store::timing::pool_options()
+        .max_connections(1)
+        .connect_with(options.host("127.0.0.1").port(relay))
+        .await
+        .unwrap();
+    // Opened, and the account created, through an unnamed pool, which counts nothing.
+    PgAccounts::new(single.clone())
+        .lookup_or_create("https://issuer.test", "subject-1", PLAYER)
+        .await
+        .unwrap();
+    let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&single)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while single.num_idle() == 0 {
+        assert!(Instant::now() < deadline, "the connection never went idle");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Its backend ended from outside, so the idle connection fails its check.
+    let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(backend)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(ended);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let alive: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE pid = $1")
+            .bind(backend)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if alive == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the backend never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        single.num_idle(),
+        1,
+        "the caller must find the connection idle at entry"
+    );
+    let accounts = PgAccounts::new(single.clone()).metered();
+    accounts
+        .lookup_or_create("https://issuer.test", "subject-1", PLAYER)
+        .await
+        .unwrap();
+    let label = "db.client.connection.pool.name=accounts".to_owned();
+    assert_eq!(
+        captured.points("voidforge.db.pool.waiting"),
+        vec![(1.0, vec![label])],
+        "the caller that opened a new connection after a failed check was not counted"
+    );
+}
+
+/// Our check of an idle connection (one round trip, `check_idle`) is not waiting: the caller holds
+/// the connection. A relay delays Postgres's replies by 30 ms, so the check takes longer than
+/// [`WAITING_AFTER`]; counting it (no hold) reads 1 here.
+#[sqlx::test(migrator = "MIGRATOR")]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_idle_check_is_not_waiting(pool: PgPool) {
+    let captured = capture();
+    let options = (*pool.connect_options()).clone();
+    let relay = delaying_relay(
+        format!("{}:{}", options.get_host(), options.get_port()),
+        Duration::from_millis(30),
+    )
+    .await;
+    let single = voidforge_store::timing::pool_options()
+        .max_connections(1)
+        .connect_with(options.host("127.0.0.1").port(relay))
+        .await
+        .unwrap();
+    // Opened, and the account created, through an unnamed pool, which counts nothing.
+    PgAccounts::new(single.clone())
+        .lookup_or_create("https://issuer.test", "subject-1", PLAYER)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while single.num_idle() == 0 {
+        assert!(Instant::now() < deadline, "the connection never went idle");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let accounts = PgAccounts::new(single.clone()).metered();
+    let lookup = tracing::info_span!("lookup");
+    tracing::Instrument::instrument(
+        accounts.lookup_or_create("https://issuer.test", "subject-1", PLAYER),
+        lookup.clone(),
+    )
+    .await
+    .unwrap();
+    // The check ran, and took longer than the threshold.
+    let spans = spans_under(lookup);
+    let acquire = one_named(&spans, "store.acquire");
+    let (start, end) = interval(acquire);
+    let took = end.duration_since(start).unwrap();
+    assert!(
+        took >= Duration::from_millis(25),
+        "the idle check was not slow: {took:?}"
+    );
+    let label = "db.client.connection.pool.name=accounts".to_owned();
+    assert_eq!(
+        captured.points("voidforge.db.pool.waiting"),
+        vec![(0.0, vec![label])],
+        "the idle check ({took:?}) counted as waiting"
+    );
+}
+
+/// A TCP relay to `upstream` on a free local port, holding each reply from Postgres `delay`.
+async fn delaying_relay(upstream: String, delay: Duration) -> u16 {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            let (mut client_read, mut client_write) = client.into_split();
+            let (mut server_read, mut server_write) = server.into_split();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut client_read, &mut server_write).await;
+                let _ = server_write.shutdown().await;
+            });
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 64 * 1024];
+                while let Ok(read) = server_read.read(&mut buffer).await {
+                    if read == 0 {
+                        break;
+                    }
+                    tokio::time::sleep(delay).await;
+                    if client_write.write_all(&buffer[..read]).await.is_err() {
+                        break;
+                    }
+                }
+                // Postgres closed: so does the relay, as a dropped connection would.
+                let _ = client_write.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
 /// Four UUIDv7 players.
 const PLAYER_FOR: [PlayerId; 4] = [
     PlayerId(0x0189_0a5d_ac96_774b_bcce_b302_0999_8001),

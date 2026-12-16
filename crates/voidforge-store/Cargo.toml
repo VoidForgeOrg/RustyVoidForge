@@ -29,8 +29,9 @@ voidforge-telemetry.workspace = true
 voidforge-testkit.workspace = true
 voidforge-worldgen.workspace = true
 proptest.workspace = true
-# Drives verify_log over MemoryLog in its tests (P2.7, D-041).
-tokio.workspace = true
+# Drives verify_log over MemoryLog in its tests (P2.7, D-041); net and io-util for the
+# delaying relay that makes an idle check slow (P7.6c, D-083).
+tokio = { workspace = true, features = ["net", "io-util"] }
 # The spans and metrics the store's tests capture (P7.6c).
 voidforge-telemetry = { workspace = true, features = ["testing"] }
 

@@ -62,7 +62,8 @@ fn check_idle(
 ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, sqlx::Error>> + Send + '_>> {
     Box::pin(async move {
         use sqlx::Connection as _;
-        match connection.ping().await {
+        // Not waiting while this runs: the connection is in hand (D-083, `pool::checking`).
+        match crate::pool::checking(connection.ping()).await {
             Ok(()) => Ok(true),
             Err(e) => {
                 tracing::info!(

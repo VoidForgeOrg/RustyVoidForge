@@ -16,7 +16,7 @@
 //! |---|---|---|
 //! | `db.client.connection.count` | gauge, `{connection}`, `db.client.connection.state` = `used` / `idle` | sqlx's `size − num_idle` and `num_idle`: atomic loads |
 //! | `db.client.connection.max` | gauge, `{connection}` | the pool's `max_connections` |
-//! | `voidforge.db.pool.waiting` | gauge, `{request}` | callers that found no idle connection and have had none for [`WAITING_AFTER`] (10 ms): queued for one, or opening one; the peak of the last 20 to 30 s, live included |
+//! | `voidforge.db.pool.waiting` | gauge, `{request}` | callers that have gone [`WAITING_AFTER`] (10 ms) without a connection, on every path: queued for one, or opening one; not while our check of an idle connection in hand runs ([`checking`]); the peak of the last 20 to 30 s, live included |
 //! | `db.client.connection.wait_time` | histogram, `s` | each acquire; `error.type` when it failed (`pool_timeout`, `pool_closed`, …) |
 //! | `db.client.connection.timeouts` | counter, `{timeout}` | acquires that timed out |
 //!
@@ -155,27 +155,27 @@ impl Pool {
         );
         let acquiring = async {
             let started = Instant::now();
-            // Waiting is a starved pool's sign, so it counts only a caller that found no idle
-            // connection and still has none WAITING_AFTER later: one queued for a connection or
-            // opening one. An instant hand-off, and the ping sqlx sends an idle connection
-            // before handing it out, are in the wait histogram, not here. Counting every caller
-            // from entry held a 1 on the log pool's gauge, and the bots' bursts of 8 on a quick
-            // accounts pool, for 30 s at a time (slice 69's first starvation run).
-            let queued = metered.pool.num_idle() == 0;
-            let acquire = metered.pool.acquire();
+            // Waiting is a starved pool's sign: a caller counts once it has gone WAITING_AFTER
+            // without a connection, queued for one or opening one, on every path (RULING-2).
+            // An instant hand-off is under the threshold. The one wait not counted is our check
+            // of an idle connection already handed to this caller (`check_idle`, one round
+            // trip): the caller holds a connection then, and the check tells its own `Call`
+            // through the task-local, since sqlx runs it inside this acquire's future. If the
+            // check fails the caller is without one again and counts again. Counting every
+            // caller from entry held a 1 on the log pool's gauge, and the bots' bursts of 8 on a
+            // quick accounts pool, for 30 s at a time (slice 69's first starvation run).
+            let call = Arc::new(Call::new(Arc::clone(&self.0)));
+            let acquire = CALL.scope(Arc::clone(&call), metered.pool.acquire());
             tokio::pin!(acquire);
-            let acquired = if queued {
-                tokio::select! {
-                    biased;
-                    acquired = &mut acquire => acquired,
-                    () = tokio::time::sleep(WAITING_AFTER) => {
-                        let _waiting = Waiting::enter(metered);
-                        acquire.await
-                    }
+            let acquired = tokio::select! {
+                biased;
+                acquired = &mut acquire => acquired,
+                () = tokio::time::sleep(WAITING_AFTER) => {
+                    call.due();
+                    acquire.await
                 }
-            } else {
-                acquire.await
             };
+            drop(call);
             let elapsed = started.elapsed();
             let failed = acquired.as_ref().err().map(error_type);
             match &acquired {
@@ -208,20 +208,76 @@ pub const WAITING_AFTER: std::time::Duration = std::time::Duration::from_millis(
 
 /// Counts a caller as waiting until it is dropped: when the acquire returns, fails, or the call
 /// is cancelled, so the count never sticks.
-struct Waiting<'a>(&'a Metered);
+/// One acquire's part in the waiting count: due once [`WAITING_AFTER`] has passed, holding while
+/// [`checking`] its idle connection, counted when due and not holding. Dropped (the acquire done or
+/// cancelled) it leaves the count.
+struct Call {
+    metered: Arc<Metered>,
+    state: Mutex<CallState>,
+}
 
-impl<'a> Waiting<'a> {
-    fn enter(metered: &'a Metered) -> Self {
-        let now = metered.waiting.fetch_add(1, Ordering::SeqCst) + 1;
-        metered.peak.record(metered.now_ms(), now);
-        Self(metered)
+#[derive(Default)]
+struct CallState {
+    due: bool,
+    holding: bool,
+    counted: bool,
+}
+
+impl Call {
+    fn new(metered: Arc<Metered>) -> Self {
+        Self {
+            metered,
+            state: Mutex::new(CallState::default()),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut CallState)) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut state);
+        let count = state.due && !state.holding;
+        if count != state.counted {
+            state.counted = count;
+            if count {
+                let now = self.metered.waiting.fetch_add(1, Ordering::SeqCst) + 1;
+                self.metered.peak.record(self.metered.now_ms(), now);
+            } else {
+                self.metered.waiting.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn due(&self) {
+        self.update(|state| state.due = true);
     }
 }
 
-impl Drop for Waiting<'_> {
+impl Drop for Call {
     fn drop(&mut self) {
-        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if state.counted {
+            self.metered.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
     }
+}
+
+tokio::task_local! {
+    /// The acquire in progress on this task, for [`checking`].
+    static CALL: Arc<Call>;
+}
+
+/// Run by the idle check (`timing::check_idle`) around its ping: the acquire it serves holds a
+/// connection for that time, and is not waiting; if the check fails, it is again. Outside an
+/// acquire (a pool used without [`Pool`]) it just runs `check`.
+pub(crate) async fn checking<T, E>(check: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+    let Ok(call) = CALL.try_with(Arc::clone) else {
+        return check.await;
+    };
+    call.update(|state| state.holding = true);
+    let checked = check.await;
+    if checked.is_err() {
+        call.update(|state| state.holding = false);
+    }
+    checked
 }
 
 /// The named pools alive: taken by [`Pool::named`] and by the exporter's callbacks only.

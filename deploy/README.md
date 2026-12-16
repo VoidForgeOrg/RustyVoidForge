@@ -109,7 +109,7 @@ Binaries export traces, metrics and logs when `OTEL_EXPORTER_OTLP_ENDPOINT=http:
   | Snapshot age (game-time s) | `voidforge_host_snapshot_age_seconds` |
   | A pool's connections, by `db_client_connection_state` (used, idle) (P7.6c) | `db_client_connection_count` (label `db_client_connection_pool_name`: log, accounts, usernames) |
   | A pool's most connections | `db_client_connection_max` |
-  | Callers that found no idle connection and waited over 10 ms (the peak of the last 20 to 30 s) | `voidforge_db_pool_waiting` |
+  | Callers that have gone over 10 ms without a connection: queued, or opening one (the peak of the last 20 to 30 s; a fresh start shows a short blip) | `voidforge_db_pool_waiting` |
   | Connection wait, p99 by pool (buckets to 60 s) | `histogram_quantile(0.99, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket[5m])))` |
   | Connection timeouts (sqlx's 30 s), counted from birth | `db_client_connection_timeouts_total` |
   | Leaderboard builds failing | `rate(voidforge_leaderboard_failures_total[5m])` (exported once a build fails; the name follows the collector's counter rule, not yet seen live) |

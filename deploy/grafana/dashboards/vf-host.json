@@ -958,7 +958,7 @@
     {
       "type": "timeseries",
       "title": "waiting for a connection (peak)",
-      "description": "Callers that found no idle connection and have waited over 10 ms for one, opening a new one included (an instant hand-off doesn't count): the peak of the last 20 to 30 s, so a burst between two 10 s exports still shows, and it stays up to 30 s after the wait ends (D-083). Above 0 for long: the pool is starved, or Postgres is slow to answer.\n\nEmpty until: a starved pool: serve --accounts-connections 2 with 8 bots and a slow Postgres (P7.6c's starvation case)",
+      "description": "Callers that have gone over 10 ms without a connection, queued for one or opening one (an instant hand-off doesn't count): the peak of the last 20 to 30 s, so a burst between two 10 s exports still shows, and it stays up to 30 s after the wait ends (D-083). A fresh start reads a short blip while connections open. Above 0 for long: the pool is starved, or Postgres is slow to answer.\n\nEmpty until: a starved pool: serve --accounts-connections 2 with 8 bots and a slow Postgres (P7.6c's starvation case)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
