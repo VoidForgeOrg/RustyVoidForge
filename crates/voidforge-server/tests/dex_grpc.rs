@@ -87,10 +87,8 @@ fn encode(bytes: &[u8]) -> String {
 /// Nothing listens: `Unavailable`, within the connect timeout.
 #[tokio::test]
 async fn dex_down_is_unavailable() {
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let port = refused.port();
     let client = DexClient::with_timeouts(
         &format!("http://127.0.0.1:{port}"),
         Duration::from_millis(500),
@@ -477,11 +475,8 @@ async fn multibyte_passwords_at_both_bounds_log_in() {
 /// dex down for the resolution calls: `Unavailable`, as for a create.
 #[tokio::test]
 async fn the_resolution_calls_report_dex_down() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let port = refused.port();
     let down = DexClient::with_timeouts(
         &format!("http://127.0.0.1:{port}"),
         Duration::from_millis(500),

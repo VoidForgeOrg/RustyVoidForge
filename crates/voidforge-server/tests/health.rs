@@ -108,11 +108,8 @@ fn a_hung_server_is_not_healthy_within_the_bound() {
 
 #[test]
 fn a_closed_port_is_not_healthy() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let port = refused.port();
     let (code, stderr, _) = health(&format!("http://127.0.0.1:{port}/openapi.json"), &[]);
     assert_eq!(code, 1, "{stderr}");
 }

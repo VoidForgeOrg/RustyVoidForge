@@ -1815,9 +1815,7 @@ async fn losing_the_lock_stops_serve_at_once_and_nothing_is_written_after(pool: 
 
 // --- Every exit reaches the collector, within its bound, behind the write fence (P7.3, D-078) ---
 
-use voidforge_telemetry::testing::collector::{
-    Collector, Span, StatusCode, attribute, refused_base, text,
-};
+use voidforge_telemetry::testing::collector::{Collector, Span, StatusCode, attribute, text};
 
 /// `serve` exporting to `collector`, waited for `ready:`.
 fn serve_exporting(url: &str, issuer: &str, extra: &[&str], collector: &str) -> Serve {
@@ -2372,7 +2370,8 @@ async fn a_dead_collector_holds_no_exit_beyond_the_bound(pool: PgPool) {
         "{stderr}"
     );
 
-    let s = spawn_exporting(&url, &dex.issuer, &[], &refused_base());
+    let refused = voidforge_telemetry::testing::RefusedPort::new();
+    let s = spawn_exporting(&url, &dex.issuer, &[], &refused.base());
     s.logged("recovery failed");
     let started = Instant::now();
     let (code, stderr) = s.exit(PATIENCE);
