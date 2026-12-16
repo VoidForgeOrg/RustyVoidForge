@@ -2547,9 +2547,12 @@ async fn a_dead_collector_holds_no_exit_beyond_the_bound(pool: PgPool) {
     let (code, stderr) = s.exit(PATIENCE);
     let took = started.elapsed();
     assert_eq!(code, 6, "{stderr}");
-    // The watch notices within its own bound; the exit then takes at most EXIT_BOUND.
+    // pg_terminate_backend fails the watch's connection at once: the exit takes EXIT_BOUND (3 s)
+    // from there (3.1 s in all, measured 3 times at the gate repair; R1 read about 3.7 s), so
+    // nothing new may block before `end()`
+    // (R1's G-5 at the Phase 7 gate: the old 5 s of the watch's own bound was pure slack).
     assert!(
-        took < Duration::from_secs(5) + Duration::from_secs(3) + slack,
+        took < Duration::from_secs(3) + Duration::from_millis(700) + slack,
         "{took:?}"
     );
     in_order(
