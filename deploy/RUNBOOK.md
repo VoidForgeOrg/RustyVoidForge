@@ -147,11 +147,23 @@ A signal before serving gives no ERROR: INFO `stopped before serving; nothing wa
 `vf-world-behind` (*the world is behind; reads are catching up*, [D-082](../docs/decision-log.md#d-082-host-progress-and-timing-and-the-world-behind-rule)) fires when the world is 1,000 ms or more behind what a read needs, held for 10 s. A read waits 1 s for the host, then is refused with 503 `catching_up`, so players are being refused. It counts from when serve starts serving reads (its listener bound) at the earliest: a restart's own catch-up before that is not "behind", however long, so a deploy doesn't fire it; the downtime is `vf-serve-absent`'s. A catch-up still running once serve is ready shows, climbing from 0. On vf-host:
 
 - **world behind (peak):** how far behind, as the peak of the last 20 to 30 s. It stays raised that long after the world catches up, and the rule resolves about 30 s after.
-- **current turn's age** rising with it: one turn is held. That is almost always the database: a lock on `log_records` or a slow append. Look at *slow database calls*, and at the `host.turn` span in Tempo once it ends (`{name="host.turn" && duration > 5s}`): its child `host.keys` or `host.append` names which.
+- **current turn's age** rising with it: one turn is held. That is almost always the database: a lock on `log_records` or a slow append. Look at *slow database calls*, and at the `host.turn` span in Tempo once it ends (`{name="host.turn" && duration > 5s}`): its child `host.keys` or `host.append` names which, and the append's own children (`store.acquire`, `store.begin`, `store.insert`, `store.commit`) name the phase ([D-083](../docs/decision-log.md#d-083-database-calls-and-pools)).
 - **CPU throttled** near 100%, and *CPU used* at its *limit*: serve is starved of CPU by its container's or scope's quota. Give it more, or find what else shares the cgroup. Where the files aren't readable (a native Mac process, a terminal's scope without a `cpu` controller) these panels have no data, which is not "not throttled".
 - Neither: turns are quick but many, or a slow database answers every turn late; the *turn duration* p99 shows it.
 
 Reading the 503s: vf-api's *5xx by status and cause* panel counts `catching_up`. Before serve serves reads (start-up, replay) or with serve gone, the rule reads **No data**, which Grafana's alertmanager holds as an active `DatasourceNoData` alert: route or mute it on purpose. A whole-process stop (SIGSTOP) exports nothing at all; `vf-serve-absent` covers it.
+
+## When the pools are starved
+
+serve holds three database pools ([D-083](../docs/decision-log.md#d-083-database-calls-and-pools)): **log** (the host's one connection: its key lookups, appends and snapshots), **accounts** (the lookup on every authenticated request; `--accounts-connections`, env `VOIDFORGE_ACCOUNTS_CONNECTIONS`, 1 to 100, default 10) and **usernames** (registration; sqlx's 10). Requests are slow and vf-host's Database row shows:
+
+- **waiting for a connection (peak)** above 0 for minutes, *connections by pool* with *used* at its *max*, and the *connection wait* p99 climbing: the pool is starved. Callers wait for a connection, up to 30 s; then the request fails (*connection timeouts*; the request gets 503 `unavailable`, and serve logs `account lookup failed`).
+- Find the cause in a slow request's trace before sizing anything: the `api.request`'s `store.account_lookup` shows whether its time is `store.acquire` (the wait: starved) or `store.select` (each call is slow: Postgres is, and more connections won't help). *slow database calls in traces* lists them.
+- **Starved, Postgres quick:** more connections. Raise `--accounts-connections` within what Postgres's `max_connections` leaves after the other pools, dex and your tools, and restart serve.
+- **Postgres slow:** locks (`pg_stat_activity`'s `wait_event`), the disk, or the network between them. Waiting rises here too, since every connection is held longer.
+- **The log pool** never waits more than a turn at a time (one connection, one turn): a long `store.acquire` under `host.append` is its connection's two checks, sqlx's on the previous call's release and ours before handing it out, each one Postgres round trip, so it grows with Postgres's latency as the statements do (about 400 ms at +0.2 s); a long `store.insert` or `store.commit` is the write itself. *current turn's age* shows a held turn.
+
+The waiting count is a peak held 20 to 30 s, so it stays up that long after the wait ends. A pool not used yet reads 0 used and 0 idle. With serve gone the panels read no data: vf-pipeline's *serve present* says which.
 
 ## When serve answers server errors
 

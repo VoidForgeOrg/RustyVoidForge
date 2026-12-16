@@ -38,3 +38,8 @@ voidforge_process_cpu_periods_total
 voidforge_process_cpu_throttled_periods_total
 voidforge_process_cpu_throttled_time_seconds_total
 voidforge_process_cpu_limit
+db_client_connection_count   # P7.6c (D-083): seen live on p76c (slice 69's proof)
+db_client_connection_max
+voidforge_db_pool_waiting
+db_client_connection_wait_time_seconds_bucket
+db_client_connection_timeouts_total

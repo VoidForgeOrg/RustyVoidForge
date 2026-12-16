@@ -241,11 +241,31 @@ async fn two_commands_in_one_turn_each_show_the_shared_append() {
     for s in sent {
         in_time(s).await.unwrap().unwrap();
     }
+    // The real append, in the turn's trace: the store's spans are its children (P7.6c).
+    let real: Vec<SpanData> = captured
+        .spans()
+        .into_iter()
+        .filter(|s| s.name == "host.append" && int(s, "batch.size") == Some(2))
+        .filter(|s| !traces.contains(&s.span_context.trace_id().to_string()))
+        .collect();
+    assert_eq!(real.len(), 1, "one real append for the batch");
+    let real = &real[0];
+    let mut linked = Vec::new();
     for trace in traces {
         let spans = captured.trace(&trace);
         let command = one(&spans, "host.command");
         let append = one(&spans, "host.append");
         assert_eq!(append.parent_span_id, id(command));
+        // Each command's append links to the real one (P7.6c, D-083).
+        let links: Vec<_> = append
+            .links
+            .iter()
+            .map(|l| l.span_context.clone())
+            .collect();
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(links[0].span_id(), real.span_context.span_id());
+        assert_eq!(links[0].trace_id(), real.span_context.trace_id());
+        linked.push(links[0].span_id());
         assert_eq!(
             attr(append, "batch.size").as_deref(),
             Some("2"),
@@ -258,6 +278,7 @@ async fn two_commands_in_one_turn_each_show_the_shared_append() {
             "a record per command, an integer"
         );
     }
+    assert_eq!(linked.len(), 2);
     drop(handle);
     task.join().unwrap();
 }

@@ -37,7 +37,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+
 use std::time::Duration;
+use voidforge_telemetry::peak::Peak;
 
 use voidforge_core::command::Action;
 use voidforge_telemetry::KeyValue;
@@ -45,23 +47,9 @@ use voidforge_telemetry::metrics::{Histogram, ObservableGauge};
 
 use crate::clock::Clock;
 
-/// The latency histograms' bucket boundaries, in seconds: from 0.1 ms to 30 s, so a step's
-/// sub-millisecond time and an append's few milliseconds each land in buckets of their own, and
-/// a quantile follows them. The SDK's defaults (0 to 10,000) are millisecond-scale: every sample
-/// in seconds fell in one bucket, and every p99 read 4.95 s (QA's F1 on 0acb1e6). Between 0.5 and
-/// 30 s they are close enough that a slow database's 1 s append no longer reads 2.4 s, and a
-/// minute-long stuck turn lands above 30 s, not in 10 s (G6.2, P7.6b).
-pub(crate) const LATENCY_BOUNDS_S: [f64; 25] = [
-    0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0,
-    1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 30.0,
-];
-
-/// `world.behind` keeps its peaks in slots of this much game time.
-pub(crate) const PEAK_SLOT_MS: i64 = 10_000;
-
-/// The current slot and the two before it: a peak is held 20 to 30 s, at least two 10 s metric
-/// exports, so one of them carries it whenever it was recorded.
-const PEAK_SLOTS: usize = 3;
+/// The latency histograms' bucket boundaries, in seconds: D-082's, in
+/// [`voidforge_telemetry::peak::LATENCY_BOUNDS_S`] since P7.6c shares them with the store.
+pub(crate) const LATENCY_BOUNDS_S: [f64; 25] = voidforge_telemetry::peak::LATENCY_BOUNDS_S;
 
 /// No value yet: no due entry, or no snapshot known.
 pub(crate) const NONE: i64 = i64::MIN;
@@ -75,9 +63,9 @@ pub(crate) struct Gauges {
     pub(crate) oldest_due: AtomicI64,
     /// The newest snapshot's game time, or [`NONE`].
     pub(crate) snapshot_at: AtomicI64,
-    /// `world.behind`'s peaks: per slot, its number and the largest value recorded in it.
+    /// `world.behind`'s peaks ([`voidforge_telemetry::peak`], D-082's, shared since P7.6c).
     /// Written by the host's thread only; read by the exporter's.
-    peaks: [(AtomicI64, AtomicI64); PEAK_SLOTS],
+    peaks: Peak,
     /// When the current turn started, in game ms, or [`NONE`] between turns.
     pub(crate) turn_started: AtomicI64,
     /// When the API started serving reads ([`crate::HostHandle::serving`]), in game ms, or
@@ -93,7 +81,7 @@ impl Default for Gauges {
             depth: AtomicI64::new(0),
             oldest_due: AtomicI64::new(NONE),
             snapshot_at: AtomicI64::new(NONE),
-            peaks: std::array::from_fn(|_| (AtomicI64::new(NONE), AtomicI64::new(0))),
+            peaks: Peak::default(),
             turn_started: AtomicI64::new(NONE),
             started_at: AtomicI64::new(NONE),
         }
@@ -114,32 +102,16 @@ impl Gauges {
 
     /// Records how far behind the world was at game time `now`, in `now`'s slot.
     pub(crate) fn record_behind(&self, now: i64, behind: i64) {
-        let slot = now.div_euclid(PEAK_SLOT_MS);
-        let (id, peak) = &self.peaks[slot_index(slot)];
-        if id.load(Ordering::SeqCst) == slot {
-            peak.fetch_max(behind, Ordering::SeqCst);
-        } else {
-            // A new slot: its first value, then its number, so a reader never pairs the new
-            // number with the old slot's peak.
-            peak.store(behind, Ordering::SeqCst);
-            id.store(slot, Ordering::SeqCst);
-        }
+        self.peaks.record(now, behind);
     }
 
     /// `world.behind` at game time `now`: the larger of now's value and the peaks recorded in
-    /// the last [`PEAK_SLOTS`] slots. Slots after now (a clock set back) are ignored.
+    /// the last [`voidforge_telemetry::peak::SLOTS`] slots. Slots after now (a clock set back) are ignored.
     pub(crate) fn behind(&self, now: i64) -> i64 {
-        let slot = now.div_euclid(PEAK_SLOT_MS);
-        let oldest = slot.saturating_sub(i64::try_from(PEAK_SLOTS).unwrap_or(i64::MAX) - 1);
-        self.peaks
-            .iter()
-            .filter(|(id, _)| (oldest..=slot).contains(&id.load(Ordering::SeqCst)))
-            .map(|(_, peak)| peak.load(Ordering::SeqCst))
-            .fold(
-                self.behind_since(now, self.oldest_due.load(Ordering::Relaxed))
-                    .unwrap_or(0),
-                i64::max,
-            )
+        let live = self
+            .behind_since(now, self.oldest_due.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        self.peaks.read(now, live)
     }
 
     /// How long the current turn has run at game time `now`, in seconds; 0 between turns.
@@ -150,10 +122,6 @@ impl Gauges {
             started => now.saturating_sub(started).max(0) as f64 / 1000.0,
         }
     }
-}
-
-fn slot_index(slot: i64) -> usize {
-    usize::try_from(slot.rem_euclid(i64::try_from(PEAK_SLOTS).unwrap_or(i64::MAX))).unwrap_or(0)
 }
 
 /// Marks a turn as running until it is dropped: on success, on error, when the host's task is

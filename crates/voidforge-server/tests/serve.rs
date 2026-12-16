@@ -1816,7 +1816,7 @@ async fn losing_the_lock_stops_serve_at_once_and_nothing_is_written_after(pool: 
 // --- Every exit reaches the collector, within its bound, behind the write fence (P7.3, D-078) ---
 
 use voidforge_telemetry::testing::collector::{
-    Collector, Span, StatusCode, attribute, refused_base,
+    Collector, Span, StatusCode, attribute, refused_base, text,
 };
 
 /// `serve` exporting to `collector`, waited for `ready:`.
@@ -3076,5 +3076,210 @@ async fn a_slow_database_call_is_one_warning_in_its_span(pool: PgPool) {
     assert!(
         !stderr.contains("INSERT INTO"),
         "no SQL in the log: {stderr}"
+    );
+}
+
+/// P7.6c (D-083), end to end through the exporter: a player's lookup is under its
+/// `api.request`; a command's `host.append` links to the real append, whose children are the
+/// acquire (on the `log` pool), BEGIN, one insert and the commit; the three pools are exported by
+/// name, and nothing else names them. No span, line or metric carries the player's subject, and no
+/// store span carries SQL, a database name, an address or a user.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn the_database_calls_and_pools_reach_the_collector(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let token = dex.token(ALICE_SUB);
+    let collector = Collector::start();
+    let s = serve_exporting(&url, &dex.issuer, &[], collector.base());
+    assert_eq!(
+        call("GET", s.url("/players/me"), Some(token.clone()), None).status,
+        200
+    );
+    // The default command is rejected (no such ship build), and a rejection is appended too.
+    let r = call("POST", s.url("/commands"), Some(token), Some("p76c-calls"));
+    assert_eq!(r.status, 422, "{:?}", r.body);
+    pool_gauges_exported(&collector).await;
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+
+    let spans: Vec<Span> = collector.spans().into_iter().map(|(_, s)| s).collect();
+    let by_id = |id: &[u8]| spans.iter().find(|s| s.span_id == id);
+    let ancestors = |s: &Span| {
+        let mut names = Vec::new();
+        let mut at = by_id(&s.parent_span_id);
+        while let Some(p) = at {
+            names.push(p.name.clone());
+            at = by_id(&p.parent_span_id);
+        }
+        names
+    };
+    // The lookup, under a request.
+    let lookups: Vec<&Span> = spans
+        .iter()
+        .filter(|s| s.name == "store.account_lookup")
+        .collect();
+    assert!(!lookups.is_empty());
+    for l in &lookups {
+        assert!(
+            ancestors(l).contains(&"api.request".to_owned()),
+            "{:?}",
+            ancestors(l)
+        );
+    }
+    // The command's append links to the real one, whose children are the phases.
+    let command_append = spans
+        .iter()
+        .find(|s| s.name == "host.append" && ancestors(s).contains(&"host.command".to_owned()))
+        .expect("the command's host.append");
+    assert_eq!(command_append.links.len(), 1, "{command_append:?}");
+    let real = by_id(&command_append.links[0].span_id).expect("the linked append was exported");
+    assert_eq!(real.name, "host.append");
+    let phases: Vec<&str> = spans
+        .iter()
+        .filter(|s| s.parent_span_id == real.span_id)
+        .map(|s| s.name.as_str())
+        .collect();
+    for phase in [
+        "store.acquire",
+        "store.begin",
+        "store.insert",
+        "store.commit",
+    ] {
+        assert_eq!(
+            phases.iter().filter(|p| **p == phase).count(),
+            1,
+            "{phase} in {phases:?}"
+        );
+    }
+    let acquire = spans
+        .iter()
+        .find(|s| s.name == "store.acquire" && s.parent_span_id == real.span_id)
+        .unwrap();
+    assert_eq!(
+        attribute(&acquire.attributes, "db.client.connection.pool.name").as_deref(),
+        Some("log")
+    );
+    for s in spans.iter().filter(|s| s.name.starts_with("store.")) {
+        for kv in &s.attributes {
+            assert!(
+                !kv.key.starts_with("db.query")
+                    && !kv.key.starts_with("server.")
+                    && !kv.key.starts_with("db.namespace")
+                    && !kv.key.starts_with("db.user")
+                    && !kv.key.starts_with("user."),
+                "{}: {}",
+                s.name,
+                kv.key
+            );
+        }
+    }
+
+    // The pools, by name: count, max and waiting for each of the three.
+    let points = collector.metric_points();
+    let pools_of = |metric: &str| {
+        let mut names: Vec<String> = points
+            .iter()
+            .filter(|(m, _, _)| m == metric)
+            .filter_map(|(_, a, _)| a.get("db.client.connection.pool.name").cloned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    for metric in [
+        "db.client.connection.count",
+        "db.client.connection.max",
+        "voidforge.db.pool.waiting",
+    ] {
+        assert_eq!(
+            pools_of(metric),
+            ["accounts", "log", "usernames"],
+            "{metric}"
+        );
+    }
+    let max = |pool: &str| {
+        points
+            .iter()
+            .rev()
+            .find(|(m, a, _)| {
+                m == "db.client.connection.max"
+                    && a.get("db.client.connection.pool.name").map(String::as_str) == Some(pool)
+            })
+            .map(|(_, _, v)| v.clone())
+    };
+    assert_eq!(max("log").as_deref(), Some("1"));
+    assert_eq!(max("accounts").as_deref(), Some("10"), "the default");
+    assert!(!pools_of("db.client.connection.wait_time").is_empty());
+
+    // The subject, nowhere.
+    for s in &spans {
+        for kv in &s.attributes {
+            assert!(
+                !text(kv.value.as_ref()).contains(ALICE_SUB),
+                "{} {}",
+                s.name,
+                kv.key
+            );
+        }
+    }
+    for (_, line) in collector.logs() {
+        assert!(!format!("{line:?}").contains(ALICE_SUB), "{line:?}");
+    }
+    for (name, labels, _) in &points {
+        assert!(
+            !labels.values().any(|v| v.contains(ALICE_SUB)),
+            "{name} {labels:?}"
+        );
+    }
+}
+
+/// Waits for a periodic metrics export (every 10 s) with the pools' gauges in it: at exit the
+/// stores are dropped before the last flush, so their series are already absent then.
+async fn pool_gauges_exported(collector: &Collector) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !collector
+        .metric_points()
+        .iter()
+        .any(|(m, _, _)| m == "db.client.connection.max")
+    {
+        assert!(Instant::now() < deadline, "no pool gauges exported");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// P7.6c (D-083): `--accounts-connections` sizes the accounts pool, as its `max` says.
+#[sqlx::test(migrations = false)]
+#[ignore = "needs Postgres: just db-test"]
+async fn accounts_connections_sizes_the_accounts_pool(pool: PgPool) {
+    let (url, dex) = seeded(&pool).await;
+    let collector = Collector::start();
+    let s = serve_exporting(
+        &url,
+        &dex.issuer,
+        &["--accounts-connections", "2"],
+        collector.base(),
+    );
+    pool_gauges_exported(&collector).await;
+    s.signal("TERM");
+    let (code, stderr) = s.exit(PATIENCE);
+    assert_eq!(code, 0, "{stderr}");
+    let max: Vec<String> = collector
+        .metric_points()
+        .into_iter()
+        .filter(|(m, a, _)| {
+            m == "db.client.connection.max"
+                && a.get("db.client.connection.pool.name").map(String::as_str) == Some("accounts")
+        })
+        .map(|(_, _, v)| v)
+        .collect();
+    assert!(
+        !max.is_empty() && max.iter().all(|v| v == "2"),
+        "{max:?} {:?}",
+        collector
+            .metric_points()
+            .iter()
+            .map(|(m, a, v)| format!("{m} {a:?} {v}"))
+            .collect::<Vec<_>>()
     );
 }

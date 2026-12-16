@@ -210,6 +210,12 @@ fn serve_usage_settings_and_a_bad_url() {
             assert_eq!(code, 2, "{flag} {bad_value}: {out}");
         }
     }
+    // The accounts pool (P7.6c, D-083): 1 to 100 connections, exit 2 outside.
+    assert!(help.contains("VOIDFORGE_ACCOUNTS_CONNECTIONS"), "{help}");
+    for connections in ["0", "101"] {
+        let (code, out) = serve(&["--accounts-connections", connections], bad);
+        assert_eq!(code, 2, "--accounts-connections {connections}: {out}");
+    }
     let (code, out) = serve(&["--token-leeway-secs", "301"], bad);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("token-leeway-secs"), "{out}");

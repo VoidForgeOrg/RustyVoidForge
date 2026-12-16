@@ -3040,7 +3040,9 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "voidforge-core",
+ "voidforge-telemetry",
  "voidforge-testkit",
  "voidforge-worldgen",
 ]

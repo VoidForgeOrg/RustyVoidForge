@@ -441,24 +441,21 @@ WEB_CASES = [
       ("voidforge-web", "dependencies", "voidforge-api-types = { workspace = true }")], 1,
      both(["violation: declared normal dependency: voidforge-web -> voidforge-api-types -> voidforge-core",
       "violation: resolved normal path: voidforge-web -> voidforge-api-types -> voidforge-core"])),
-    # From P5.1 host depends on telemetry (D-064), so telemetry -> host would be a cycle cargo
-    # refuses outright; store is the engine crate telemetry can still be made to reach.
-    ("web on store through telemetry",
-     [("voidforge-telemetry", "dependencies", "voidforge-store = { workspace = true }")], 1,
-     both(["violation: declared dev dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-testkit",
-      "violation: declared dev dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-worldgen",
-      "violation: declared dev dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-worldgen -> voidforge-testkit",
-      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-store",
-      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-core",
-      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-testkit -> voidforge-core",
-      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-testkit -> voidforge-rules",
-      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-testkit -> voidforge-rules -> voidforge-core",
-      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-worldgen -> voidforge-core",
-      "violation: resolved dev path: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-testkit",
-      "violation: resolved dev path: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-worldgen",
-      "violation: resolved normal path: voidforge-web -> voidforge-telemetry -> voidforge-store",
-      "violation: resolved normal path: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-core",
-      "violation: resolved normal path: voidforge-web -> voidforge-telemetry -> voidforge-store -> voidforge-testkit -> voidforge-rules"])),
+    # From P5.1 host depends on telemetry (D-064), and from P7.6c store does too (D-083), so
+    # telemetry -> host or -> store would be a cycle cargo refuses outright; worldgen is the
+    # engine crate telemetry can still be made to reach.
+    ("web on worldgen through telemetry",
+     [("voidforge-telemetry", "dependencies", "voidforge-worldgen = { workspace = true }")], 1,
+     both(["violation: declared dev dependency: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-testkit",
+      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-worldgen",
+      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-core",
+      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-testkit -> voidforge-core",
+      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-testkit -> voidforge-rules",
+      "violation: declared normal dependency: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-testkit -> voidforge-rules -> voidforge-core",
+      "violation: resolved dev path: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-testkit",
+      "violation: resolved normal path: voidforge-web -> voidforge-telemetry -> voidforge-worldgen",
+      "violation: resolved normal path: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-core",
+      "violation: resolved normal path: voidforge-web -> voidforge-telemetry -> voidforge-worldgen -> voidforge-testkit -> voidforge-rules"])),
     # Since P0.6 every binary depends on telemetry, so telemetry -> server would be a cycle;
     # api-types is the reachable crate that declares the binary here.
     # replay, not server: the server depends on api-types since P3.2, so api-types -> server

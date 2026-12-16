@@ -623,6 +623,110 @@
     },
     {
       "type": "timeseries",
+      "title": "leaderboard failures",
+      "description": "Failed leaderboard builds per second (voidforge.leaderboard.failures), a board behind included. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots (slice 66's build check); a Postgres pause can't stage it (it ends serve)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(voidforge_leaderboard_failures_total[5m]))",
+          "legendFormat": "failures/s",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "logs",
+      "title": "the leaderboard's lines",
+      "description": "Behind, failing and recovered (D-079). The error is checked text.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=\"voidforge-server\"} |~ \"the leaderboard (is behind|is still behind|build failed|build still fails|builds again)\"",
+          "legendFormat": "",
+          "queryType": "range"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "id": 12,
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "Database",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [],
+      "description": "serve's three pools (log: the host's one connection; accounts: the lookup on every authenticated request; usernames: registration), their waits, and the calls (P7.6c, D-083). A slow call's phases are in its trace: api.request, host.command, host.append, then the link to the real append, whose children are store.acquire, store.begin, store.insert and store.commit (RUNBOOK)."
+    },
+    {
+      "type": "timeseries",
       "title": "appends and their duration",
       "description": "Event-log appends per second, and the p99 of their duration (the right axis). Quantiles are estimates, interpolated within coarse buckets (D-077). A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.",
       "datasource": {
@@ -692,10 +796,10 @@
           "sort": "none"
         }
       },
-      "id": 11,
+      "id": 14,
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 49,
         "w": 12,
         "h": 8
       }
@@ -757,18 +861,18 @@
           "sort": "none"
         }
       },
-      "id": 12,
+      "id": 15,
       "gridPos": {
         "x": 12,
-        "y": 40,
+        "y": 49,
         "w": 12,
         "h": 8
       }
     },
     {
       "type": "timeseries",
-      "title": "leaderboard failures",
-      "description": "Failed leaderboard builds per second (voidforge.leaderboard.failures), a board behind included. A rate over 5 minutes smooths over a short outage: 'serve present' on vf-pipeline is the gap signal.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots (slice 66's build check); a Postgres pause can't stage it (it ends serve)",
+      "title": "connections by pool",
+      "description": "Each pool's connections in use and idle, and its most (the dashed line), sampled every 10 s. used at max with callers waiting is a starved pool (RUNBOOK, 'When the pools are starved'). The log pool has one connection, so its used is 0 or 1. A pool opens connections as needed: idle 0 and used 0 is a pool not used yet. No data when serve is gone: vf-pipeline's 'serve present' says which.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -780,15 +884,101 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(voidforge_leaderboard_failures_total[5m]))",
-          "legendFormat": "failures/s",
+          "expr": "label_replace(max by (instance, db_client_connection_pool_name, db_client_connection_state) (last_over_time(db_client_connection_count{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{db_client_connection_pool_name}} {{db_client_connection_state}} {{serve}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(max by (instance, db_client_connection_pool_name) (last_over_time(db_client_connection_max{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{db_client_connection_pool_name}} max {{serve}}",
           "range": true,
           "instant": false
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 16,
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "waiting for a connection (peak)",
+      "description": "Callers that have gone over 10 ms without a connection, queued for one or opening one (an instant hand-off doesn't count): the peak of the last 20 to 30 s, so a burst between two 10 s exports still shows, and it stays up to 30 s after the wait ends (D-083). A fresh start reads a short blip while connections open. Above 0 for long: the pool is starved, or Postgres is slow to answer.\n\nEmpty until: a starved pool: serve --accounts-connections 2 with 8 bots and a slow Postgres (P7.6c's starvation case)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(max by (instance, db_client_connection_pool_name) (last_over_time(voidforge_db_pool_waiting{job=\"voidforge-server\"}[30s])), \"serve\", \"$1\", \"instance\", \"(.{8}).*\")",
+          "legendFormat": "{{db_client_connection_pool_name}} {{serve}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
           "custom": {
             "spanNulls": false,
             "insertNulls": false,
@@ -812,46 +1002,171 @@
           "sort": "none"
         }
       },
-      "id": 13,
+      "interval": "15s",
+      "id": 17,
       "gridPos": {
-        "x": 0,
-        "y": 48,
+        "x": 12,
+        "y": 57,
         "w": 12,
         "h": 8
       }
     },
     {
-      "type": "logs",
-      "title": "the leaderboard's lines",
-      "description": "Behind, failing and recovered (D-079). The error is checked text.\n\nEmpty until: a board behind: serve under a 0.3% CPU quota with bots",
+      "type": "timeseries",
+      "title": "connection wait p50 and p99",
+      "description": "The time to get a connection, by pool: a free one at once, else the wait for one, or to open one. Buckets reach 60 s, above sqlx's 30 s timeout; a timed-out wait is in it too. Quantiles are estimates, interpolated within coarse buckets (D-077).",
       "datasource": {
-        "type": "loki",
-        "uid": "loki"
+        "type": "prometheus",
+        "uid": "prometheus"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "loki",
-            "uid": "loki"
+            "type": "prometheus",
+            "uid": "prometheus"
           },
-          "expr": "{service_name=\"voidforge-server\"} |~ \"the leaderboard (is behind|is still behind|build failed|build still fails|builds again)\"",
-          "legendFormat": "",
-          "queryType": "range"
+          "expr": "histogram_quantile(0.99, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{job=\"voidforge-server\"}[5m])))",
+          "legendFormat": "p99 {{db_client_connection_pool_name}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, db_client_connection_pool_name) (rate(db_client_connection_wait_time_seconds_bucket{job=\"voidforge-server\"}[5m])))",
+          "legendFormat": "p50 {{db_client_connection_pool_name}}",
+          "range": true,
+          "instant": false
         }
       ],
-      "options": {
-        "showTime": true,
-        "wrapLogMessage": true,
-        "sortOrder": "Descending",
-        "enableLogDetails": true,
-        "dedupStrategy": "none"
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
       },
-      "id": 14,
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 18,
+      "gridPos": {
+        "x": 0,
+        "y": 65,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "connection timeouts",
+      "description": "Waits that gave up after sqlx's 30 s: the caller got an error (a 503 for a request). Counted from each series' birth, so a new process's first burst counts, but never a total Prometheus missed during a gap: `(X - X offset w) or ((X unless X offset w) and on(instance) (a process started within w, or seen w ago))`, never rate() (D-081).\n\nEmpty until: a pool starved for over 30 s: --accounts-connections 1 and a held Postgres lock on accounts",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (db_client_connection_pool_name) (((db_client_connection_timeouts_total{job=\"voidforge-server\"} - db_client_connection_timeouts_total{job=\"voidforge-server\"} offset $__interval) or ((db_client_connection_timeouts_total{job=\"voidforge-server\"} unless db_client_connection_timeouts_total{job=\"voidforge-server\"} offset $__interval) and on(instance) ((time() - voidforge_process_start_time_seconds < $__interval_ms / 1000 + 60) or voidforge_process_start_time_seconds offset $__interval))))",
+          "legendFormat": "{{db_client_connection_pool_name}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "id": 19,
       "gridPos": {
         "x": 12,
-        "y": 48,
+        "y": 65,
         "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "table",
+      "title": "slow database calls in traces",
+      "description": "Store spans over 500 ms, each a row: store.acquire (the wait for a connection), store.begin, store.insert, store.select, store.commit, store.account_lookup. Its trace shows where the call sat. Attributes are fixed words and counts; never SQL or values (D-083).\n\nEmpty until: a slow Postgres: s6 slow, a 0.2 s proxy delay",
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "queryType": "traceql",
+          "query": "{ resource.service.name=\"voidforge-server\" && name =~ \"store[.].*\" && duration > 500ms }",
+          "limit": 20,
+          "tableType": "spans",
+          "spss": 100
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "none in the range"
+        },
+        "overrides": []
+      },
+      "id": 20,
+      "gridPos": {
+        "x": 0,
+        "y": 73,
+        "w": 24,
         "h": 8
       }
     }
