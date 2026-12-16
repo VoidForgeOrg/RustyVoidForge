@@ -40,6 +40,10 @@ ALLOWED_EPRINTLN = {
     ("crates/voidforge-server/src/main.rs", "health"),
     ("crates/voidforge-server/src/main.rs", "seed_command"),
     ("crates/voidforge-web/src/main.rs", "health"),
+    # The panic hook (D-086): it replaces std's own stderr line, which it must keep (a panic is
+    # still a crash a person reads), without the payload. Tracing inside a panic hook could panic
+    # again under the subscriber's lock; the location reaches telemetry through `joined` instead.
+    ("crates/voidforge-server/src/panics.rs", "install"),
 }
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
