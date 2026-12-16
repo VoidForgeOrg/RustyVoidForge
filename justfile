@@ -59,6 +59,8 @@ lint:
     python3 .github/scripts/test-dex-logs.py --mutants
     python3 .github/scripts/test-pg-health.py
     python3 .github/scripts/test-pg-health.py --mutants
+    python3 .github/scripts/test-collector-probes.py
+    python3 .github/scripts/test-collector-probes.py --mutants
     .github/scripts/test-nightly-issue.sh
     python3 .github/scripts/test-nightly-latency.py
     .github/scripts/test-scratch-db.sh

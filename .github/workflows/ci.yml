@@ -96,13 +96,15 @@ jobs:
         run: |
           python3 .github/scripts/check-grafana.py --promtool
           python3 .github/scripts/check-grafana.py --self-test --promtool
-      - name: The stack's collector and Postgres healthcheck, by effect, with planted breaks (P7.6d, D-084)
+      - name: The stack's collector and Postgres healthcheck, by effect, with planted breaks (P7.6d, D-084; the dex probe and the free-space knob, D-086)
         run: |
           python3 .github/scripts/dex-error-messages.py --check
           python3 .github/scripts/test-dex-logs.py
           python3 .github/scripts/test-dex-logs.py --mutants
           python3 .github/scripts/test-pg-health.py
           python3 .github/scripts/test-pg-health.py --mutants
+          python3 .github/scripts/test-collector-probes.py
+          python3 .github/scripts/test-collector-probes.py --mutants
       - name: The nightly's permissions, report path and readiness waits, and their regression cases (P5.3, D-066)
         run: |
           python3 .github/scripts/check-nightly.py
