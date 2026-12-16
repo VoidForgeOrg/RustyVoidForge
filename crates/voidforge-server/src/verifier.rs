@@ -86,12 +86,14 @@ pub enum Verdict {
 
 impl Verdict {
     /// The verdict after a run with `result`: diverged and refused stick, an error or `none`
-    /// changes nothing, and verified replaces only none (§1).
+    /// changes nothing, and verified replaces only none (§1). Diverged outranks refused, so a
+    /// real divergence is never hidden behind an earlier refusal (R1-1, RULING-4).
     #[must_use]
     pub fn after(self, result: &str) -> Self {
         match (self, result) {
-            (Self::Diverged | Self::Refused, _) => self,
+            (Self::Diverged, _) => self,
             (_, "diverged") => Self::Diverged,
+            (Self::Refused, _) => self,
             (_, "refused") => Self::Refused,
             (Self::None, "verified") => Self::Verified,
             (verdict, _) => verdict,
@@ -548,8 +550,8 @@ async fn once(
     let (rules, build, stop) = (rules.clone(), build.clone(), cancel.clone());
     let span = tracing::Span::current();
     let started = Instant::now();
-    // On a blocking thread, never a runtime worker (A0); it asks `stop` between records (A1).
-    let checked = tokio::task::spawn_blocking(move || {
+    // It asks `stop` between records (A1).
+    let checked = off_runtime(move || {
         span.in_scope(|| {
             verify::check_until(loaded, &rules, &build, || {
                 stop.load(Ordering::SeqCst) || started.elapsed() > CHECK_DEADLINE
@@ -566,6 +568,14 @@ async fn once(
     };
     let full_pass = rotation.ran(pick, outcome.result == "verified");
     Some((outcome, Some(interval), full_pass))
+}
+
+/// Runs the CPU-bound replay on a blocking thread, never on a runtime worker (A0): serve's
+/// requests and the host's turns keep their workers while it runs.
+async fn off_runtime<T: Send + 'static>(
+    check: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(check).await
 }
 
 /// A run that found nothing of this build's to verify (a cold universe, A3).
@@ -645,9 +655,89 @@ mod tests {
         assert_eq!(Verified.after("refused"), Refused);
         for later in RESULTS {
             assert_eq!(Diverged.after(later), Diverged, "{later}");
-            assert_eq!(Refused.after(later), Refused, "{later}");
+            let want = if later == "diverged" {
+                Diverged
+            } else {
+                Refused
+            };
+            assert_eq!(
+                Refused.after(later),
+                want,
+                "{later}: only diverged outranks refused"
+            );
         }
         assert_eq!(Verified.after("error"), Verified);
+    }
+
+    fn finding(result: &'static str, seq: i64, kind: &'static str) -> Outcome {
+        Outcome {
+            result,
+            error_type: Some(result),
+            seq: Some(seq),
+            kind: Some(kind),
+        }
+    }
+
+    /// R1-1 (RULING-4): refused, then a divergence elsewhere: the verdict becomes diverged (2,
+    /// what vf-replay-diverged fires on) and the finding moves to the divergence.
+    #[test]
+    fn a_divergence_after_a_refusal_is_reported() {
+        let state = State::new(10);
+        let instruments = Instruments::new(&Arc::new(State::new(10)));
+        report(
+            &state,
+            &instruments,
+            &finding("refused", 5, "rules_version"),
+            Some((0, 10)),
+            false,
+        );
+        assert_eq!(state.verdict(), Verdict::Refused);
+        assert_eq!(*state.finding.lock().unwrap(), Some((5, "rules_version")));
+        report(
+            &state,
+            &instruments,
+            &finding("diverged", 17, "outcome"),
+            Some((10, 20)),
+            false,
+        );
+        assert_eq!(state.verdict() as i64, 2, "the rule's condition");
+        assert_eq!(*state.finding.lock().unwrap(), Some((17, "outcome")));
+        report(
+            &state,
+            &instruments,
+            &finding("refused", 25, "build"),
+            Some((20, 30)),
+            false,
+        );
+        assert_eq!(
+            state.verdict(),
+            Verdict::Diverged,
+            "a later refusal doesn't take it back"
+        );
+        assert_eq!(*state.finding.lock().unwrap(), Some((17, "outcome")));
+    }
+
+    /// A0 (R1's N1, RULING-4): the replay leaves the runtime's workers free. On a current-thread
+    /// runtime, its only worker, a timer due during a 400 ms replay fires before the replay ends.
+    /// A replay run inline on the runtime (R1's M-inline mutant) holds the worker, and the timer
+    /// fires only after it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_replay_leaves_the_runtime_s_worker_free() {
+        let started = Instant::now();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            started.elapsed()
+        });
+        tokio::task::yield_now().await; // the timer is armed
+        off_runtime(|| std::thread::sleep(Duration::from_millis(400)))
+            .await
+            .unwrap();
+        let replay_ended = started.elapsed();
+        let fired = timer.await.unwrap();
+        assert!(
+            fired < Duration::from_millis(300) && fired < replay_ended,
+            "the timer fired at {fired:?}, the replay ended at {replay_ended:?}"
+        );
     }
 
     /// A5: the newest verifiable interval first whenever it's new, then oldest first, cycling;
