@@ -111,6 +111,7 @@ struct Exporter {
     watches: Vec<std::sync::Arc<watch::Watch>>,
     /// `voidforge.process.start_time`, observed at every export (P7.6a, D-081).
     _started: metrics::ObservableGauge<f64>,
+    _process: process::ProcessMetrics,
 }
 
 /// The metric naming when this process started, in Unix seconds: constant for the process, and
@@ -636,6 +637,11 @@ fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
         .with_description("When this process started, in Unix seconds")
         .with_callback(move |gauge| gauge.observe(started, &[]))
         .build();
+    // Process CPU and its cgroup's throttling, where Linux's files say (P7.6b, G3.2).
+    let _process = process::register(&metrics::MeterProvider::meter(
+        &meters,
+        "voidforge-telemetry",
+    ));
     // The SDK's batch defaults: a queue of 2,048 that drops when full, so recording never waits.
     let logs = SdkLoggerProvider::builder()
         .with_resource(resource)
@@ -648,6 +654,7 @@ fn exporter(version: &Version, base: &str) -> Result<Exporter, Error> {
         logs,
         watches: watches.into(),
         _started,
+        _process,
     })
 }
 
@@ -665,6 +672,7 @@ pub mod testing;
 
 #[cfg(feature = "http")]
 pub mod http;
+mod process;
 
 #[cfg(test)]
 mod tests {

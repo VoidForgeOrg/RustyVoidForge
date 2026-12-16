@@ -57,6 +57,18 @@ fn attr(span: &SpanData, key: &str) -> Option<String> {
         .map(|kv| kv.value.to_string())
 }
 
+/// A span field as the integer it was exported as, or None if it is missing or isn't one: a
+/// count that arrives as text never compares as a number in TraceQL (P7.6a's carry).
+fn int(span: &SpanData, key: &str) -> Option<i64> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .and_then(|kv| match kv.value {
+            voidforge_telemetry::testing::Value::I64(v) => Some(v),
+            _ => None,
+        })
+}
+
 fn id(span: &SpanData) -> SpanId {
     span.span_context.span_id()
 }
@@ -132,6 +144,13 @@ async fn a_command_s_trace_runs_from_its_caller_through_the_step_and_the_append(
     assert_eq!(attr(command, "seq"), Some(receipt.seq.to_string()));
     assert_eq!(attr(command, "outcome").as_deref(), Some("accepted"));
     assert_eq!(attr(append, "batch.size").as_deref(), Some("1"));
+    assert_eq!(int(command, "seq"), Some(receipt.seq), "seq is an integer");
+    assert_eq!(
+        int(append, "batch.size"),
+        Some(1),
+        "batch.size is an integer"
+    );
+    assert_eq!(int(append, "records"), Some(1), "records is an integer");
     // M1: the key never reaches a span, whole or in part; N1: no span says where it was built.
     for span in &spans {
         assert!(
@@ -231,6 +250,12 @@ async fn two_commands_in_one_turn_each_show_the_shared_append() {
             attr(append, "batch.size").as_deref(),
             Some("2"),
             "the append was shared"
+        );
+        assert_eq!(int(append, "batch.size"), Some(2), "an integer");
+        assert_eq!(
+            int(append, "records"),
+            Some(2),
+            "a record per command, an integer"
         );
     }
     drop(handle);
@@ -337,6 +362,9 @@ async fn the_turn_s_key_lookup_has_its_own_span_around_the_lookup() {
     );
     assert_eq!(attr(keys, "misses").as_deref(), Some("1"));
     assert_eq!(attr(keys, "found").as_deref(), Some("0"));
+    assert_eq!(int(keys, "misses"), Some(1), "an integer");
+    assert_eq!(int(keys, "found"), Some(0), "an integer");
+    assert_eq!(int(&turn, "commands"), Some(1), "an integer");
     let took = keys.end_time.duration_since(keys.start_time).unwrap();
     assert!(took >= HELD, "the span encloses the held lookup: {took:?}");
     assert!(keys.start_time >= turn.start_time && keys.end_time <= turn.end_time);

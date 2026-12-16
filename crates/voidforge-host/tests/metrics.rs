@@ -1,4 +1,4 @@
-//! P5.1 (D-064): the host's five metrics move when the game does. One test in its own binary:
+//! P5.1 (D-064), P7.6b (D-082): the host's metrics move when the game does. One test in its own binary:
 //! the gauges are registered on the process's global meter, so a second host in the same process
 //! would add its own readings.
 
@@ -57,7 +57,16 @@ async fn the_five_metrics_move_with_the_game() {
     )
     .unwrap();
     assert_eq!(value("voidforge.host.inbox.depth"), Some(0.0));
-    assert_eq!(value("voidforge.host.event.lag"), Some(0.0), "nothing due");
+    assert_eq!(
+        value("voidforge.host.world.behind"),
+        Some(0.0),
+        "nothing due"
+    );
+    assert_eq!(
+        value("voidforge.host.event.lag"),
+        None,
+        "retired by P7.6b (D-082)"
+    );
     assert_eq!(
         value("voidforge.host.snapshot.age"),
         None,
@@ -141,7 +150,7 @@ async fn the_five_metrics_move_with_the_game() {
     );
     clock.set(EPOCH + due + 5_000);
     assert_eq!(
-        value("voidforge.host.event.lag"),
+        value("voidforge.host.world.behind"),
         Some(5_000.0),
         "the oldest due entry waited 5 s"
     );
@@ -161,23 +170,22 @@ async fn the_five_metrics_move_with_the_game() {
             .unwrap()
             .unwrap();
     }
-    // The host catches up: the inbox empties, and no entry is overdue.
+    // The host catches up: the inbox empties, and the 5 s it was behind is held as the peak.
     let caught_up = tokio::time::timeout(PATIENCE, async {
-        loop {
-            if value("voidforge.host.inbox.depth") == Some(0.0)
-                && value("voidforge.host.event.lag") == Some(0.0)
-            {
-                break;
-            }
+        while value("voidforge.host.inbox.depth") != Some(0.0) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
     .await;
     assert!(
         caught_up.is_ok(),
-        "depth {:?}, lag {:?}",
-        value("voidforge.host.inbox.depth"),
-        value("voidforge.host.event.lag")
+        "depth {:?}",
+        value("voidforge.host.inbox.depth")
+    );
+    assert_eq!(
+        value("voidforge.host.world.behind"),
+        Some(5_000.0),
+        "the peak"
     );
     // A command step after the due time ran the due entry inside it. With no command, the host
     // wakes on its own for the next one: a time-only step.

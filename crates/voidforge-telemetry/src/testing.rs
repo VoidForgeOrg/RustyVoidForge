@@ -115,6 +115,21 @@ impl Captured {
         }
         out
     }
+
+    /// The (count, sum) of the histogram `name` now, one pair per data point.
+    pub fn histograms(&self, name: &str) -> Vec<(u64, f64)> {
+        let mut out = Vec::new();
+        for rm in self.read() {
+            for scope in rm.scope_metrics() {
+                for m in scope.metrics().filter(|m| m.name() == name) {
+                    if let AggregatedMetrics::F64(MetricData::Histogram(h)) = m.data() {
+                        out.extend(h.data_points().map(|p| (p.count(), p.sum())));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// A meter provider of a test's own, read in memory: for a test that must count exactly its own

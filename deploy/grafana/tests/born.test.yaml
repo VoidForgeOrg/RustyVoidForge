@@ -122,3 +122,22 @@ tests:
       - expr: panel_5xx
         eval_time: 11m
         exp_samples: [{labels: 'panel_5xx{http_response_status_code="500", error_type="dex_timeout"}', value: 3}]
+
+  # P7.6b: vf-host's 'turns' counts the turn histogram's count from birth, guard included.
+  - name: a fresh host's first turns count, a gap's don't
+    interval: 10s
+    input_series:
+      # p7 started at 595 s and turned 12 times before its first export; p8 has run since 0 and
+      # Prometheus first sees it at 600 s with 50,000 turns behind it (a recreate).
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p7"}'
+        values: '_x60 595+0x60'
+      - series: 'voidforge_host_turn_duration_seconds_count{job="voidforge-server", instance="p7"}'
+        values: '_x60 12+0x60'
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="p8"}'
+        values: '_x60 0+0x60'
+      - series: 'voidforge_host_turn_duration_seconds_count{job="voidforge-server", instance="p8"}'
+        values: '_x60 50000+0x60'
+    promql_expr_test:
+      - expr: panel_turns
+        eval_time: 10m30s
+        exp_samples: [{labels: 'panel_turns', value: 12}]
