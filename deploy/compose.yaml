@@ -5,6 +5,11 @@ name: voidforge
 services:
   postgres:
     image: postgres:18.6-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    # An init as PID 1, not the postmaster (P7.6d, D-084): a process left behind by a `docker exec`
+    # (a healthcheck Docker killed at its timeout leaves its psql) is adopted by PID 1, and a
+    # postmaster that reaps a child it didn't fork, exiting other than 0 or 1, treats it as a
+    # crash and restarts every backend. The init forwards the stop signal to Postgres.
+    init: true
     environment:
       POSTGRES_USER: voidforge
       POSTGRES_PASSWORD: voidforge-local-test-password
@@ -14,10 +19,39 @@ services:
     volumes:
       # Postgres 18 images keep data under /var/lib/postgresql/<major>/docker.
       - postgres-data:/var/lib/postgresql
+    # Healthy means a write could still land and a client could still connect (P7.6d, D-084). It
+    # writes nothing:
+    # - the disk: available bytes and inodes at PGDATA (pg_wal is under it; no tablespaces), as
+    #   the postgres user sees them, against VOIDFORGE_PG_MIN_FREE_MB (default 1024) and 1%;
+    # - the connections: a connect as voidforge, the role serve uses (a superuser, so "it
+    #   connects" means serve can), with 2 s to connect and 1 s per statement; then whether the
+    #   ordinary slots (max_connections minus the reserved ones) are all taken by others, which is
+    #   when a role that is not a superuser (dex's) can no longer connect. A refused connect says
+    #   why: "too many clients" is a full table, anything else is named as itself.
     healthcheck:
-      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=voidforge", "--dbname=voidforge"]
+      test:
+        - CMD-SHELL
+        - |
+          free_kb=$$(df -Pk "$$PGDATA" | awk 'NR == 2 { print $$4 }')
+          min_kb=$$(( $${VOIDFORGE_PG_MIN_FREE_MB:-1024} * 1024 ))
+          if [ "$$free_kb" -lt "$$min_kb" ]; then
+            echo "disk: $$free_kb KiB available at $$PGDATA, under $$min_kb"; exit 1
+          fi
+          set -- $$(df -Pi "$$PGDATA" | awk 'NR == 2 { print $$2, $$4 }')
+          if [ "$$1" -gt 0 ] && [ $$(( $$2 * 100 )) -lt "$$1" ]; then
+            echo "disk: $$2 of $$1 inodes free at $$PGDATA, under 1%"; exit 1
+          fi
+          out=$$(PGPASSWORD="$$POSTGRES_PASSWORD" PGCONNECT_TIMEOUT=2 PGOPTIONS='-c statement_timeout=1000' psql --host=127.0.0.1 --username=voidforge --dbname=voidforge --no-psqlrc --no-align --tuples-only --quiet --set=ON_ERROR_STOP=1 --command="SELECT count(*) FILTER (WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()) >= current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int - current_setting('reserved_connections')::int FROM pg_stat_activity" 2>&1)
+          code=$$?
+          case "$$out" in
+            *"too many clients"*|*"remaining connection slots are reserved"*)
+              echo "connections: the table is full"; exit 1 ;;
+          esac
+          if [ "$$code" -ne 0 ]; then echo "connections: the check failed: $$out"; exit 1; fi
+          if [ "$$out" = "t" ]; then echo "connections: every ordinary slot is taken"; exit 1; fi
+          if [ "$$out" != "f" ]; then echo "connections: unexpected answer"; exit 1; fi
       interval: 2s
-      timeout: 3s
+      timeout: 5s
       retries: 30
       start_period: 5s
 
@@ -48,6 +82,19 @@ services:
     restart: "no"
 
   dex:
+    # dex's output goes to the collector's fluent_forward receiver, which ships only allow-listed
+    # ERROR records (deploy/collector/collector.yaml, D-084). Async and non-blocking: dex starts
+    # and runs with the collector down, never waits on its output, and lines past the 4 MiB
+    # buffer are lost. `docker logs dex` still works (Docker's dual logging).
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: 127.0.0.1:24224
+        fluentd-async: "true"
+        fluentd-sub-second-precision: "true"
+        mode: non-blocking
+        max-buffer-size: 4m
+        tag: dex
     build:
       context: ./dex
       args:
@@ -70,6 +117,27 @@ services:
       timeout: 3s
       retries: 30
       start_period: 2s
+
+  # The stack's second collector (P7.6d, D-084): Postgres's connections, database sizes and free
+  # space, and dex's ERROR lines, allow-listed. The otelcol-contrib binary of the otel-lgtm image
+  # pinned below, with its own config; it sends to otel-lgtm over OTLP, so otel-lgtm itself is
+  # unchanged. The data volume is mounted read-only, for filesystem stats only.
+  collector:
+    image: grafana/otel-lgtm:0.36.0@sha256:57c04cbd8e7022f32bb84c4ac005d79baf8b08e2c5be44facf11f5f1f9944ba2
+    entrypoint: ["/otel-lgtm/otelcol-contrib/otelcol-contrib", "--config=file:/etc/voidforge/collector.yaml"]
+    environment:
+      VOIDFORGE_PG_PASSWORD: voidforge-local-test-password
+    ports:
+      - "127.0.0.1:24224:24224"   # fluent forward, for Docker's log driver (dex)
+    volumes:
+      - ./collector/collector.yaml:/etc/voidforge/collector.yaml:ro
+      - postgres-data:/pgdata:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:13133/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
 
   otel-lgtm:
     image: grafana/otel-lgtm:0.36.0@sha256:57c04cbd8e7022f32bb84c4ac005d79baf8b08e2c5be44facf11f5f1f9944ba2

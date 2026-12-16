@@ -58,6 +58,8 @@ Pinned in [`deploy/compose.yaml`](../deploy/compose.yaml) and [`deploy/dex/Docke
 | Postgres | 18.6, Alpine image | `postgres:18.6-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873` |
 | dex | v2.46.0 | `ghcr.io/dexidp/dex:v2.46.0@sha256:933fcd3f523338c847b88ef84a7145fb2fcb7b9917f08418612afeaaa2001777` |
 | otel-lgtm | 0.36.0 | `grafana/otel-lgtm:0.36.0@sha256:57c04cbd8e7022f32bb84c4ac005d79baf8b08e2c5be44facf11f5f1f9944ba2` |
+| The stack's collector (P7.6d, [D-084](decision-log.md#d-084-postgres-and-dex-in-the-local-stack)) | otelcol-contrib 0.162.0, the one otel-lgtm 0.36.0 bundles (Apache-2.0); no image of its own | otel-lgtm's digest above, run as `/otel-lgtm/otelcol-contrib/otelcol-contrib`. Bumping otel-lgtm bumps it: rerun `test-dex-logs.py` and `test-pg-health.py` (both in `just lint`) |
+| dex's ERROR messages (P7.6d, D-084) | dex v2.46.0's 203 constant ERROR messages | `deploy/collector/dex-errors.txt`, the collector's allow-list. Bumping dex: `dex-error-messages.py --source <dex checkout at the new tag>` names messages added and gone; review them, then `--write` |
 | promtool, CI's PromQL parse (P7.5, D-080) | Prometheus 3.15.0, the version otel-lgtm 0.36.0 bundles | `prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e`, pinned in `.github/scripts/check-grafana.py` |
 | Discovery probe (curl) | 8.16.0 | `curlimages/curl:8.16.0@sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6` |
 | Docker Compose | 5.6.0 verified (needs `up --wait`, Compose 2.17 or later) | Not pinned; installed per machine |

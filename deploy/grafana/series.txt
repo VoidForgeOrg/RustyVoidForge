@@ -43,3 +43,8 @@ db_client_connection_max
 voidforge_db_pool_waiting
 db_client_connection_wait_time_seconds_bucket
 db_client_connection_timeouts_total
+voidforge_postgres_connections   # P7.6d (D-084): the stack's collector, seen live on a portless scratch (slice 70's build)
+voidforge_postgres_connections_limit
+voidforge_postgres_database_size_bytes
+system_filesystem_usage_bytes
+system_filesystem_inodes_usage

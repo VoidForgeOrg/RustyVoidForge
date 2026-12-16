@@ -1,0 +1,206 @@
+# dex v2.46.0's ERROR messages, every one a constant (P7.6d, D-084): the collector ships a dex
+# record only at ERROR with one of these. Regenerate from a dex checkout when dex is bumped:
+# .github/scripts/dex-error-messages.py --source <dex checkout>
+Failed to create auth code
+Failed to delete authorization request
+Failed to get client
+Failed to get connector
+Failed to set connector data on auth request
+OAuth2 authorization error
+OAuth2 request mapped to SAML connector
+SAML request mapped to OAuth2 connector
+SPNEGO authentication error
+Server template error
+TLS reloader watch
+an unknown error occurred
+api: failed to create connector
+api: failed to delete MFA secret
+api: failed to delete WebAuthn credential
+api: failed to delete auth session
+api: failed to delete auth session during batch terminate
+api: failed to delete connector
+api: failed to delete offline sessions during identity purge
+api: failed to delete password during identity purge
+api: failed to delete user identity
+api: failed to get auth session
+api: failed to get user identity
+api: failed to get user identity during purge
+api: failed to get user identity for MFA devices
+api: failed to list auth sessions
+api: failed to list connectors
+api: failed to list user identities
+api: failed to reset MFA
+api: failed to revoke consent
+api: failed to update connector
+attempting to create StaticPasswords with the same email id
+auth request does not have an identity for MFA verification
+auth request does not have an identity for approval
+checking CRD
+connector does not allow grant
+connector does not allow requested grant type
+connector doesn't implement token exchange
+connector mismatch: callback triggered for different connector than authentication start
+connector mismatch: password login triggered for different connector from authentication start
+connector not allowed for client
+connector not found
+connector returned error when creating callback
+constraint violation for user
+could not exchange auth code for client
+could not issue tokens for device flow
+could not parse Device Request body
+could not parse request body
+creating SAML data
+device callback: auth code does not match the device request
+error computing at_hash
+error computing c_hash
+error validating cross client trust
+error while fetching client from storage
+error while fetching client_id from token:
+error while fetching token claims
+error while fetching user groups
+expected password connector in handlePasswordLogin()
+failed login attempt: Invalid credentials.
+failed to authenticate
+failed to begin webauthn login
+failed to begin webauthn registration
+failed to complete MFA step
+failed to create ID token
+failed to create WebAuthn provider
+failed to create authorization request
+failed to create client
+failed to create custom resource
+failed to create new access token
+failed to create offline session
+failed to create password
+failed to create user identity
+failed to create/update auth session
+failed to decode ID token claims
+failed to delete auth code
+failed to delete auth request
+failed to delete auth session
+failed to delete client
+failed to delete device request
+failed to delete device token
+failed to delete password
+failed to delete refresh token
+failed to delete superseded auth session
+failed to determine MFA chain
+failed to determine MFA requirement
+failed to finalize login
+failed to generate QR code
+failed to generate TOTP key
+failed to get auth code
+failed to get auth request
+failed to get auth session
+failed to get client
+failed to get connector
+failed to get device code
+failed to get device request
+failed to get device token
+failed to get keys
+failed to get list of connectors
+failed to get offline session
+failed to get offline sessions
+failed to get refresh token
+failed to get signing algorithm
+failed to get user identity
+failed to guess token type
+failed to issue tokens
+failed to list clients
+failed to list connectors
+failed to list passwords
+failed to list refresh tokens here
+failed to load TOTP key
+failed to load session data
+failed to login user
+failed to mark MFA validated
+failed to marshal device token response
+failed to marshal discovery data
+failed to marshal introspection response
+failed to marshal offline session ID
+failed to parse TOTP config
+failed to parse WebAuthn config
+failed to parse arguments
+failed to parse authorization request
+failed to parse connector
+failed to refresh identity
+failed to render home template
+failed to roll back refresh token
+failed to rotate keys
+failed to rotate refresh token
+failed to store MFA secret
+failed to store credential
+failed to store device request
+failed to store device token
+failed to store session data
+failed to unmarshal ID Token subject
+failed to update MFA secret
+failed to update credential
+failed to update device token
+failed to update offline session
+failed to update offline session object
+failed to update offline sessions
+failed to update password
+failed to update refresh token
+failed to update the client
+failed to update user identity
+failed to update user identity consents
+failed to verify ID token
+failed to verify subject token
+failed to write oauth2 error response
+failed to write response
+failed to write token response
+flow dispatcher reached for auth request without an identity
+garbage collection failed
+graceful shutdown
+home: failed to get user identity
+invalid 'state' parameter provided
+invalid client_id provided
+invalid crdHandling value
+invalid password for user
+kerberos: LDAP user lookup failed
+kerberos: SPNEGO middleware completed with unusable credentials
+kerberos: failed to build identity from LDAP entry
+kerberos: failed to marshal refresh data
+kerberos: failed to query groups
+ldap: groups search returned no groups
+logout callback: session not found
+logout: failed to build backchannel request
+logout: failed to delete auth session
+logout: failed to get client
+logout: failed to marshal backchannel subject
+logout: failed to parse post_logout_redirect_uri
+logout: failed to parse upstream URL
+logout: failed to save logout state
+logout: failed to sign logout token
+logout: invalid id_token_hint
+logout: upstream connector error
+logout: upstream logout response validation failed
+mismatched connector ID in auth request
+no public keys found.
+no results returned for filter
+refresh token claimed twice
+refresh token expired
+refresh token expired due to inactivity
+refresh token issued to client not found for deletion
+refresh: failed to read offline session for sid
+reload TLS config
+server template error
+server: Failed to open connector
+session: failed to create SSO client state
+session: failed to get auth request
+session: failed to get user identity
+session: failed to update auth request
+storage is not initialized, CRDs are not created
+there was an error retrieving the password
+token exchange failed to create new token
+token request failed
+trying to claim token for different client
+unknown MFA authenticator type, skipping
+unknown token type
+unregistered redirect_uri
+unsupported grant type
+unsupported method in device callback
+webauthn login failed
+webauthn registration failed
+webauthn: signature counter regression, possible cloned authenticator — rejecting

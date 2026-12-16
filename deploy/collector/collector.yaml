@@ -1,0 +1,377 @@
+# The stack's second collector (P7.6d, D-084): Postgres's connections, database sizes and free
+# space, and dex's ERROR lines, allow-listed. It runs the otelcol-contrib binary that the pinned
+# otel-lgtm image already holds (no new image), and sends everything to otel-lgtm's own OTLP
+# endpoint, so otel-lgtm's service, config and history are untouched.
+#
+# Privacy (D-047, D-077's N1): nothing raw from dex leaves this collector. A dex record is
+# shipped only if it parses as dex's text form, is at ERROR, and its message is one of dex's own
+# constant ERROR messages (dex-errors.txt). The shipped record is rebuilt from that message, the
+# level, the time and a fixed error class: never dex's `err=` text or any other field. Everything
+# else is dropped, and in its place goes one fixed line, "a dex record was not shipped", with only
+# its reason (unparsed, level, unlisted): counted in Loki like serve's own events.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+    path: /ready
+
+receivers:
+  # dex's stdout and stderr, from Docker's fluentd log driver (compose.yaml: async, non-blocking).
+  fluent_forward:
+    endpoint: 0.0.0.0:24224
+
+  # Connections and database sizes: our own fixed queries, so the series carry no database or
+  # user label beyond the two fixed database names. database/sql keeps the connection open between
+  # scrapes; as `voidforge`, a superuser, a new one can still take a reserved slot.
+  sql_query:
+    driver: postgres
+    datasource: "host=postgres port=5432 dbname=voidforge user=voidforge password=${env:VOIDFORGE_PG_PASSWORD} sslmode=disable connect_timeout=5"
+    collection_interval: 10s
+    queries:
+      - sql: >-
+          SELECT count(*) FILTER (WHERE backend_type = 'client backend') AS connections
+          FROM pg_stat_activity
+        metrics:
+          - metric_name: voidforge.postgres.connections
+            description: Client connections to the cluster, every database and role.
+            value_column: connections
+            data_type: gauge
+            value_type: int
+            unit: "{connection}"
+      - sql: >-
+          SELECT 'all' AS "limit", current_setting('max_connections')::int AS value
+          UNION ALL
+          SELECT 'ordinary', current_setting('max_connections')::int
+            - current_setting('superuser_reserved_connections')::int
+            - current_setting('reserved_connections')::int
+        metrics:
+          - metric_name: voidforge.postgres.connections.limit
+            description: "max_connections (limit=all), and what a role that is not a superuser can use (limit=ordinary)."
+            value_column: value
+            attribute_columns: [limit]
+            data_type: gauge
+            value_type: int
+            unit: "{connection}"
+      - sql: >-
+          SELECT datname AS database, pg_database_size(oid) AS size
+          FROM pg_database WHERE datname IN ('voidforge', 'dex')
+        metrics:
+          - metric_name: voidforge.postgres.database.size
+            description: The size of the voidforge and dex databases.
+            value_column: size
+            attribute_columns: [database]
+            data_type: gauge
+            value_type: int
+            unit: By
+
+  # Free space and inodes of the filesystem Postgres's data lives on: the data volume, mounted
+  # read-only at /pgdata and read for filesystem stats only. A read-only bind of a volume is
+  # reported only with include_virtual_filesystems (seen in the proposal's probe).
+  host_metrics/pgdata:
+    collection_interval: 10s
+    root_path: /
+    scrapers:
+      filesystem:
+        include_virtual_filesystems: true
+        include_mount_points:
+          mount_points: [/pgdata]
+          match_type: strict
+
+processors:
+  batch:
+
+  # Postgres's series: service.name postgres, and the filesystem's points keep only state and
+  # mountpoint (not the host's device name).
+  transform/postgres:
+    error_mode: propagate
+    metric_statements:
+      - keep_keys(resource.attributes, [])
+      - set(resource.attributes["service.name"], "postgres")
+      - keep_keys(datapoint.attributes, ["state", "mountpoint"]) where IsMatch(metric.name, "^system[.]filesystem[.]")
+
+  # dex, first: parse dex's text form (Go slog: `time=… level=… msg=… key=value …`) into the
+  # record's cache, drop every attribute the receiver set, and say why a record would be dropped.
+  transform/dex_parse:
+    error_mode: ignore
+    log_statements:
+      - keep_keys(log.attributes, [])
+      - set(log.attributes["reason"], "unparsed")
+      - 'merge_maps(log.cache, ExtractPatterns(log.body, "^time=\\S+ level=(?P<level>[A-Z]+) msg=(?P<msg>\"(?:[^\"\\\\]|\\\\.)*\"|\\S+)(?: (?P<rest>.*))?$"), "upsert") where IsString(log.body)'
+      - set(log.attributes["reason"], "level") where log.cache["level"] != nil and log.cache["level"] != "ERROR"
+      - set(log.attributes["reason"], "unlisted") where log.cache["level"] == "ERROR"
+      # BEGIN dex-errors (generated by .github/scripts/dex-error-messages.py --write)
+      - "set(log.attributes[\"vf.msg\"], \"Failed to create auth code\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"Failed to create auth code\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"Failed to delete authorization request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"Failed to delete authorization request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"Failed to get client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"Failed to get client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"Failed to get connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"Failed to get connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"Failed to set connector data on auth request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"Failed to set connector data on auth request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"OAuth2 authorization error\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"OAuth2 authorization error\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"OAuth2 request mapped to SAML connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"OAuth2 request mapped to SAML connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"SAML request mapped to OAuth2 connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"SAML request mapped to OAuth2 connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"SPNEGO authentication error\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"SPNEGO authentication error\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"Server template error\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"Server template error\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"TLS reloader watch\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"TLS reloader watch\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"an unknown error occurred\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"an unknown error occurred\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to create connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to create connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete MFA secret\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete MFA secret\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete WebAuthn credential\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete WebAuthn credential\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete auth session during batch terminate\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete auth session during batch terminate\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete offline sessions during identity purge\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete offline sessions during identity purge\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete password during identity purge\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete password during identity purge\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to delete user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to delete user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to get auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to get auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to get user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to get user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to get user identity during purge\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to get user identity during purge\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to get user identity for MFA devices\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to get user identity for MFA devices\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to list auth sessions\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to list auth sessions\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to list connectors\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to list connectors\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to list user identities\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to list user identities\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to reset MFA\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to reset MFA\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to revoke consent\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to revoke consent\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"api: failed to update connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"api: failed to update connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"attempting to create StaticPasswords with the same email id\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"attempting to create StaticPasswords with the same email id\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"auth request does not have an identity for MFA verification\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"auth request does not have an identity for MFA verification\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"auth request does not have an identity for approval\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"auth request does not have an identity for approval\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"checking CRD\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"checking CRD\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector does not allow grant\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector does not allow grant\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector does not allow requested grant type\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector does not allow requested grant type\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector doesn't implement token exchange\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector doesn't implement token exchange\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector mismatch: callback triggered for different connector than authentication start\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector mismatch: callback triggered for different connector than authentication start\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector mismatch: password login triggered for different connector from authentication start\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector mismatch: password login triggered for different connector from authentication start\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector not allowed for client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector not allowed for client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector not found\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector not found\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"connector returned error when creating callback\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"connector returned error when creating callback\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"constraint violation for user\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"constraint violation for user\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"could not exchange auth code for client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"could not exchange auth code for client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"could not issue tokens for device flow\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"could not issue tokens for device flow\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"could not parse Device Request body\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"could not parse Device Request body\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"could not parse request body\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"could not parse request body\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"creating SAML data\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"creating SAML data\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"device callback: auth code does not match the device request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"device callback: auth code does not match the device request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error computing at_hash\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error computing at_hash\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error computing c_hash\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error computing c_hash\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error validating cross client trust\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error validating cross client trust\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error while fetching client from storage\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error while fetching client from storage\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error while fetching client_id from token:\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error while fetching client_id from token:\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error while fetching token claims\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error while fetching token claims\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"error while fetching user groups\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"error while fetching user groups\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"expected password connector in handlePasswordLogin()\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"expected password connector in handlePasswordLogin()\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed login attempt: Invalid credentials.\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed login attempt: Invalid credentials.\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to authenticate\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to authenticate\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to begin webauthn login\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to begin webauthn login\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to begin webauthn registration\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to begin webauthn registration\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to complete MFA step\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to complete MFA step\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create ID token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create ID token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create WebAuthn provider\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create WebAuthn provider\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create authorization request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create authorization request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create custom resource\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create custom resource\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create new access token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create new access token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create offline session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create offline session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create password\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create password\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to create/update auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to create/update auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to decode ID token claims\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to decode ID token claims\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete auth code\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete auth code\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete auth request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete auth request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete device request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete device request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete device token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete device token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete password\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete password\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete refresh token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete refresh token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to delete superseded auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to delete superseded auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to determine MFA chain\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to determine MFA chain\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to determine MFA requirement\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to determine MFA requirement\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to finalize login\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to finalize login\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to generate QR code\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to generate QR code\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to generate TOTP key\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to generate TOTP key\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get auth code\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get auth code\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get auth request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get auth request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get device code\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get device code\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get device request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get device request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get device token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get device token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get keys\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get keys\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get list of connectors\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get list of connectors\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get offline session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get offline session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get offline sessions\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get offline sessions\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get refresh token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get refresh token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get signing algorithm\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get signing algorithm\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to get user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to get user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to guess token type\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to guess token type\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to issue tokens\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to issue tokens\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to list clients\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to list clients\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to list connectors\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to list connectors\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to list passwords\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to list passwords\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to list refresh tokens here\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to list refresh tokens here\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to load TOTP key\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to load TOTP key\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to load session data\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to load session data\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to login user\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to login user\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to mark MFA validated\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to mark MFA validated\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to marshal device token response\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to marshal device token response\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to marshal discovery data\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to marshal discovery data\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to marshal introspection response\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to marshal introspection response\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to marshal offline session ID\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to marshal offline session ID\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to parse TOTP config\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to parse TOTP config\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to parse WebAuthn config\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to parse WebAuthn config\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to parse arguments\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to parse arguments\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to parse authorization request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to parse authorization request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to parse connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to parse connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to refresh identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to refresh identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to render home template\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to render home template\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to roll back refresh token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to roll back refresh token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to rotate keys\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to rotate keys\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to rotate refresh token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to rotate refresh token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to store MFA secret\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to store MFA secret\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to store credential\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to store credential\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to store device request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to store device request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to store device token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to store device token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to store session data\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to store session data\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to unmarshal ID Token subject\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to unmarshal ID Token subject\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update MFA secret\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update MFA secret\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update credential\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update credential\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update device token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update device token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update offline session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update offline session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update offline session object\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update offline session object\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update offline sessions\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update offline sessions\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update password\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update password\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update refresh token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update refresh token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update the client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update the client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to update user identity consents\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to update user identity consents\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to verify ID token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to verify ID token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to verify subject token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to verify subject token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to write oauth2 error response\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to write oauth2 error response\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to write response\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to write response\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"failed to write token response\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"failed to write token response\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"flow dispatcher reached for auth request without an identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"flow dispatcher reached for auth request without an identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"garbage collection failed\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"garbage collection failed\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"graceful shutdown\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"graceful shutdown\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"home: failed to get user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"home: failed to get user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"invalid 'state' parameter provided\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"invalid 'state' parameter provided\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"invalid client_id provided\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"invalid client_id provided\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"invalid crdHandling value\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"invalid crdHandling value\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"invalid password for user\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"invalid password for user\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"kerberos: LDAP user lookup failed\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"kerberos: LDAP user lookup failed\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"kerberos: SPNEGO middleware completed with unusable credentials\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"kerberos: SPNEGO middleware completed with unusable credentials\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"kerberos: failed to build identity from LDAP entry\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"kerberos: failed to build identity from LDAP entry\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"kerberos: failed to marshal refresh data\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"kerberos: failed to marshal refresh data\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"kerberos: failed to query groups\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"kerberos: failed to query groups\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"ldap: groups search returned no groups\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"ldap: groups search returned no groups\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout callback: session not found\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout callback: session not found\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to build backchannel request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to build backchannel request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to delete auth session\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to delete auth session\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to get client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to get client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to marshal backchannel subject\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to marshal backchannel subject\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to parse post_logout_redirect_uri\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to parse post_logout_redirect_uri\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to parse upstream URL\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to parse upstream URL\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to save logout state\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to save logout state\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: failed to sign logout token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: failed to sign logout token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: invalid id_token_hint\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: invalid id_token_hint\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: upstream connector error\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: upstream connector error\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"logout: upstream logout response validation failed\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"logout: upstream logout response validation failed\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"mismatched connector ID in auth request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"mismatched connector ID in auth request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"no public keys found.\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"no public keys found.\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"no results returned for filter\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"no results returned for filter\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"refresh token claimed twice\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"refresh token claimed twice\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"refresh token expired\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"refresh token expired\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"refresh token expired due to inactivity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"refresh token expired due to inactivity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"refresh token issued to client not found for deletion\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"refresh token issued to client not found for deletion\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"refresh: failed to read offline session for sid\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"refresh: failed to read offline session for sid\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"reload TLS config\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"reload TLS config\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"server template error\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"server template error\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"server: Failed to open connector\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"server: Failed to open connector\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"session: failed to create SSO client state\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"session: failed to create SSO client state\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"session: failed to get auth request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"session: failed to get auth request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"session: failed to get user identity\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"session: failed to get user identity\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"session: failed to update auth request\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"session: failed to update auth request\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"storage is not initialized, CRDs are not created\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"storage is not initialized, CRDs are not created\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"there was an error retrieving the password\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"there was an error retrieving the password\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"token exchange failed to create new token\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"token exchange failed to create new token\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"token request failed\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"token request failed\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"trying to claim token for different client\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"trying to claim token for different client\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"unknown MFA authenticator type, skipping\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"unknown MFA authenticator type, skipping\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"unknown token type\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"unknown token type\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"unregistered redirect_uri\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"unregistered redirect_uri\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"unsupported grant type\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"unsupported grant type\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"unsupported method in device callback\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"unsupported method in device callback\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"webauthn login failed\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"webauthn login failed\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"webauthn registration failed\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"webauthn registration failed\\\"\""
+      - "set(log.attributes[\"vf.msg\"], \"webauthn: signature counter regression, possible cloned authenticator — rejecting\") where log.cache[\"level\"] == \"ERROR\" and log.cache[\"msg\"] == \"\\\"webauthn: signature counter regression, possible cloned authenticator — rejecting\\\"\""
+      # END dex-errors
+      # The error class: a fixed mapping over dex's `err=` value, which itself is never shipped.
+      # Later statements win.
+      - 'merge_maps(log.cache, ExtractPatterns(log.cache["rest"], "(?:^| )err=(?P<err>\"(?:[^\"\\\\]|\\\\.)*\"|\\S+)"), "upsert") where log.attributes["vf.msg"] != nil and log.cache["rest"] != nil'
+      - set(log.attributes["vf.class"], "none") where log.attributes["vf.msg"] != nil
+      - set(log.attributes["vf.class"], "unclassified") where log.attributes["vf.msg"] != nil and log.cache["err"] != nil
+      - set(log.attributes["vf.class"], "timeout") where log.cache["err"] != nil and IsMatch(log.cache["err"], "context deadline exceeded|i/o timeout")
+      - set(log.attributes["vf.class"], "storage_unreachable") where log.cache["err"] != nil and IsMatch(log.cache["err"], "dial tcp|connection refused|no such host|connection reset")
+      - set(log.attributes["vf.class"], "storage_other") where log.cache["err"] != nil and IsMatch(log.cache["err"], "\\([0-9A-Z]{5}\\)")
+      - set(log.attributes["vf.class"], "storage_connection") where log.cache["err"] != nil and IsMatch(log.cache["err"], "\\(08[0-9A-Z]{3}\\)")
+      - set(log.attributes["vf.class"], "storage_auth") where log.cache["err"] != nil and IsMatch(log.cache["err"], "\\(28[0-9A-Z]{3}\\)")
+      - set(log.attributes["vf.class"], "storage_missing_database") where log.cache["err"] != nil and IsMatch(log.cache["err"], "\\(3D[0-9A-Z]{3}\\)")
+      - set(log.attributes["vf.class"], "storage_resources") where log.cache["err"] != nil and IsMatch(log.cache["err"], "\\(53[0-9A-Z]{3}\\)")
+      - set(log.attributes["vf.class"], "storage_shutdown") where log.cache["err"] != nil and IsMatch(log.cache["err"], "\\(57[0-9A-Z]{3}\\)")
+
+  # dex, shipped: a new record from the allow-listed parts only.
+  transform/dex_rebuild:
+    error_mode: propagate
+    log_statements:
+      - set(log.body, log.attributes["vf.msg"])
+      - set(log.attributes["error.type"], log.attributes["vf.class"])
+      - keep_keys(log.attributes, ["error.type"])
+      - set(log.severity_text, "ERROR")
+      - set(log.severity_number, SEVERITY_NUMBER_ERROR)
+      - keep_keys(resource.attributes, [])
+      - set(resource.attributes["service.name"], "dex")
+
+  # dex, not shipped: a fixed line with its reason only.
+  transform/dex_dropped:
+    error_mode: propagate
+    log_statements:
+      - set(log.body, "a dex record was not shipped")
+      - keep_keys(log.attributes, ["reason"])
+      - set(log.severity_text, "INFO")
+      - set(log.severity_number, SEVERITY_NUMBER_INFO)
+      - keep_keys(resource.attributes, [])
+      - set(resource.attributes["service.name"], "dex")
+
+connectors:
+  routing/dex:
+    default_pipelines: [logs/dex_dropped]
+    table:
+      - context: log
+        condition: log.attributes["vf.msg"] != nil
+        pipelines: [logs/dex_out]
+
+exporters:
+  otlp_http:
+    endpoint: http://otel-lgtm:4318
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics/postgres:
+      receivers: [sql_query, host_metrics/pgdata]
+      processors: [transform/postgres, batch]
+      exporters: [otlp_http]
+    logs/dex_in:
+      receivers: [fluent_forward]
+      processors: [transform/dex_parse]
+      exporters: [routing/dex]
+    logs/dex_out:
+      receivers: [routing/dex]
+      processors: [transform/dex_rebuild, batch]
+      exporters: [otlp_http]
+    logs/dex_dropped:
+      receivers: [routing/dex]
+      processors: [transform/dex_dropped, batch]
+      exporters: [otlp_http]

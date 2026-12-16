@@ -1,0 +1,415 @@
+{
+  "uid": "vf-stack",
+  "title": "Voidforge: Postgres and dex",
+  "description": "The stack's Postgres and dex, from the stack's second collector (P7.6d, D-084): Postgres's connections, database sizes and free space every 10 s, and dex's ERROR records, allow-listed (a message from dex's own list and a fixed error class, never dex's error text). A gap is the collector or Postgres unreachable, never a 0.",
+  "tags": [
+    "voidforge"
+  ],
+  "editable": false,
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "timezone": "utc",
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "connections against the limits",
+      "description": "Source: `voidforge.postgres.connections`, every client connection to the cluster, the highest in each 30 s (sampled every 10 s), against `max_connections` (all) and what a role that is not a superuser can use (ordinary: dex's limit). serve connects as a superuser, so it can still connect between ordinary and all; at all, everyone is refused and the healthcheck says so.\n\nEmpty until: the connection table filled (s6 conn)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(max_over_time(voidforge_postgres_connections{job=\"postgres\"}[30s]))",
+          "legendFormat": "connections",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (limit) (last_over_time(voidforge_postgres_connections_limit{job=\"postgres\"}[30s]))",
+          "legendFormat": "limit: {{limit}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 1,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "free space on Postgres's disk",
+      "description": "Source: the filesystem under Postgres's data (the data volume, read-only in the collector), as Postgres's own user sees it: root-reserved blocks are not free. On a Docker named volume this is Docker's own disk, shared with everything on it. The healthcheck goes unhealthy under VOIDFORGE_PG_MIN_FREE_MB (default 1024 MiB).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(system_filesystem_usage_bytes{job=\"postgres\", state=\"free\"}[30s]))",
+          "legendFormat": "free",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 2,
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "free inodes on Postgres's disk",
+      "description": "Source: the same filesystem's inodes, free over all. The healthcheck goes unhealthy under 1%. A filesystem that reports no inode count (some don't) draws nothing here.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(system_filesystem_inodes_usage{job=\"postgres\", state=\"free\"}[30s])) / max(sum by (instance) (last_over_time(system_filesystem_inodes_usage{job=\"postgres\"}[30s])))",
+          "legendFormat": "free",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 3,
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "database sizes",
+      "description": "Source: `voidforge.postgres.database.size`, the voidforge and dex databases only. A database's size is not free space: see the panel above.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (database) (last_over_time(voidforge_postgres_database_size_bytes{job=\"postgres\"}[30s]))",
+          "legendFormat": "{{database}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "15s",
+      "id": 4,
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "dex errors by class",
+      "description": "Source: dex's ERROR records in Loki, by `error.type`: a fixed class from dex's error (storage_unreachable, storage_connection, storage_auth, storage_missing_database, storage_resources, storage_shutdown, storage_other, timeout, unclassified, none). Only messages on dex's own constant list are shipped.\n\nEmpty until: dex's storage stopped (s5-i1), or a wrong password at the web login",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (error_type) (count_over_time({service_name=\"dex\"} != \"a dex record was not shipped\" | error_type=~\".+\" [$__auto]))",
+          "legendFormat": "{{error_type}}",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "dex records not shipped, by reason",
+      "description": "Source: one fixed line per dex record the collector dropped, with its reason: level (INFO, WARN, DEBUG: a working dex logs these all the time), unlisted (an ERROR whose message isn't on dex's list: worth adding after review), unparsed (not dex's text form: a start-up failure, a panic). Nothing of the record itself is kept.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (reason) (count_over_time({service_name=\"dex\"} |= \"a dex record was not shipped\" [$__auto]))",
+          "legendFormat": "{{reason}}",
+          "queryType": "range"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "spanNulls": false,
+            "insertNulls": false,
+            "showPoints": "auto",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "drawStyle": "bars"
+          },
+          "noValue": "no data",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "logs",
+      "title": "dex's errors beside serve's",
+      "description": "dex's ERROR records (the message and its class) and serve's WARN and ERROR lines, in time order: a 500 at registration next to dex's cause.\n\nEmpty until: dex's storage stopped (s5-i1)",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=~\"dex|voidforge-server\"} != \"a dex record was not shipped\" | detected_level=~\"(?i)error|warn\"",
+          "legendFormat": "",
+          "queryType": "range"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "id": 7,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 10
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Voidforge",
+      "type": "dashboards",
+      "tags": [
+        "voidforge"
+      ],
+      "asDropdown": true
+    }
+  ]
+}
