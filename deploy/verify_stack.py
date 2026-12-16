@@ -486,8 +486,9 @@ def check_grafana_provisioning():
     wanted = {"vf-serve-absent", "vf-pipeline-absent", "vf-api-5xx", "vf-world-behind",
               "vf-replay-diverged"}
     if not wanted <= set(rules):
-        fail("otel-lgtm: the rules aren't all provisioned (rules: %s, status %s)"
-             % (sorted(rules), status))
+        fail("otel-lgtm: the rules aren't all provisioned (rules: %s, status %s); a rule new in "
+             "the repo loads after `docker compose -f deploy/compose.yaml restart otel-lgtm` "
+             "(README)" % (sorted(rules), status))
     elif {rules[u] for u in wanted} != {folders[0]}:
         fail("otel-lgtm: the rules are in folder(s) %s, not the dashboards' %s"
              % (sorted({rules[u] for u in wanted}), folders[0]))
