@@ -14,6 +14,9 @@ of the stack's pinned image (no published port), through each state it must tell
 - an orphan: a failing psql left behind in the container (as a check Docker killed at its
   timeout leaves one) must not restart Postgres, which a postmaster as PID 1 does. Every test
   container runs with compose's own `init` for postgres.
+- the disk probe fails closed (R2, RULING-3): the same script in the image's own shell, with `df`
+  and `psql` injected, no Postgres: a failing, empty or malformed `df` is unhealthy and says the
+  check failed; a filesystem with no inode count skips the inode test and says so.
 
   test-pg-health.py              the check (exit 0 if it holds, 1 if not, 2 if it couldn't run)
   test-pg-health.py --mutants    each planted break must fail the check (exit 0 if all do)
@@ -24,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import pathlib
@@ -43,6 +47,86 @@ MUTANTS = {
     # No disk check.
     "no disk check": ('if [ "$free_kb" -lt "$min_kb" ]; then', "if false; then"),
 }
+
+
+# Planted breaks of the disk probe, each caught by the injected-df cases (RULING-3).
+DISK_MUTANTS = {
+    "df's exit not checked": ('k=$(df -Pk "$PGDATA") || failed', 'k=$(df -Pk "$PGDATA") || : failed'),
+    "no number check": ('number "$free_kb" || failed', ': "$free_kb" || failed'),
+    "the inode count unchecked": ('elif number "$inodes" && number "$ifree"; then', 'elif true; then'),
+    "no set -u": ("set -u\n", ""),
+}
+
+# The injected df: per flag (K for -Pk, I for -Pi) its stdout, stderr and exit code from the env.
+FAKE_DF = r'''#!/bin/sh
+case "$1" in -Pk) v=K ;; -Pi) v=I ;; *) echo "fake df: $*" >&2; exit 9 ;; esac
+[ -n "${2-}" ] || { echo "df: '': No such file or directory" >&2; exit 1; }
+eval "out=\${DF_${v}_OUT-}; err=\${DF_${v}_ERR-}; code=\${DF_${v}_CODE:-0}"
+[ -n "$out" ] && printf '%b\n' "$out"
+[ -n "$err" ] && printf '%s\n' "$err" >&2
+exit "$code"
+'''
+FAKE_PSQL = "#!/bin/sh\nprintf 'f\\n'\n"
+PGDATA = "/var/lib/postgresql/18/docker"
+HEAD_K = "Filesystem 1024-blocks Used Available Capacity Mounted on"
+HEAD_I = "Filesystem Inodes IUsed IFree IUse% Mounted on"
+K_OK = HEAD_K + "\\noverlay 100000000 50000000 50000000 50% /var/lib/postgresql"
+I_OK = HEAD_I + "\\noverlay 6000000 300000 5700000 5% /var/lib/postgresql"
+# (case, env, exit, words): the env overrides a healthy disk.
+DISK_CASES = [
+    ("a healthy disk", {}, 0, ""),
+    ("df -Pk failing", {"DF_K_OUT": "", "DF_K_ERR": "df: /var/lib/postgresql/18/docker: I/O error", "DF_K_CODE": "1"},
+     1, "disk: the check failed: df -Pk exited 1: df: /var/lib/postgresql/18/docker: I/O error"),
+    ("df -Pk failing silently", {"DF_K_OUT": "", "DF_K_CODE": "1"}, 1, "disk: the check failed: df -Pk exited 1"),
+    ("df -Pk failing after its header", {"DF_K_OUT": HEAD_K, "DF_K_ERR": "df: I/O error", "DF_K_CODE": "1"},
+     1, "disk: the check failed: df -Pk exited 1"),
+    ("df -Pk empty", {"DF_K_OUT": ""}, 1, "disk: the check failed: df -Pk gave no available size"),
+    ("df -Pk only its header", {"DF_K_OUT": HEAD_K}, 1, "disk: the check failed: df -Pk gave no available size"),
+    ("df -Pk malformed", {"DF_K_OUT": HEAD_K + "\\noverlay 100000000 50000000 - 50% /x"}, 1,
+     "disk: the check failed: df -Pk gave no available size"),
+    ("df -Pk under the threshold", {"DF_K_OUT": HEAD_K + "\\noverlay 100000000 99000000 1000000 99% /x",
+                                   "VOIDFORGE_PG_MIN_FREE_MB": "2048"}, 1, "KiB available at"),
+    ("a threshold that is no number", {"VOIDFORGE_PG_MIN_FREE_MB": "1G"}, 1,
+     "disk: the check failed: VOIDFORGE_PG_MIN_FREE_MB is not a whole number of MB: 1G"),
+    ("df -Pi failing", {"DF_I_OUT": "", "DF_I_ERR": "df: I/O error", "DF_I_CODE": "1"}, 1,
+     "disk: the check failed: df -Pi exited 1: df: I/O error"),
+    ("df -Pi empty", {"DF_I_OUT": ""}, 1, "disk: the check failed: df -Pi gave no inode count"),
+    ("df -Pi malformed", {"DF_I_OUT": HEAD_I + "\\noverlay 6000000 300000 lots 5% /x"}, 1,
+     "disk: the check failed: df -Pi gave no inode count"),
+    ("inodes under 1%", {"DF_I_OUT": HEAD_I + "\\noverlay 6000000 5999000 1000 99% /x"}, 1,
+     "disk: 1000 of 6000000 inodes free"),
+    # A filesystem that keeps no inode count (btrfs gives 0; some give -): skipped, and said.
+    ("no inode count (-)", {"DF_I_OUT": HEAD_I + "\\nbtrfs - - - - /x"}, 0, "the inode test is skipped"),
+    ("no inode count (0)", {"DF_I_OUT": HEAD_I + "\\nbtrfs 0 0 0 - /x"}, 0, "the inode test is skipped"),
+    # set -u: an unset variable stops the check, naming it (PGDATA is the image's own ENV; the
+    # password is compose's, and without set -u an empty one would read healthy here).
+    ("POSTGRES_PASSWORD unset", {"POSTGRES_PASSWORD": None}, 1,
+     "connections: the check failed: sh: POSTGRES_PASSWORD: parameter not set"),
+]
+
+
+def disk_cases(script, label):
+    """The disk probe with df and psql injected: every case as DISK_CASES says."""
+    failures = []
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in (("df", FAKE_DF), ("psql", FAKE_PSQL)):
+            path = os.path.join(d, name)
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, 0o755)
+        for case, env, code, words in DISK_CASES:
+            full = {"PATH": "/fake:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "PGDATA": PGDATA, "POSTGRES_PASSWORD": PASSWORD, "VOIDFORGE_PG_MIN_FREE_MB": "1024",
+                    "DF_K_OUT": K_OK, "DF_I_OUT": I_OK}
+            full.update(env)
+            full = {k: v for k, v in full.items() if v is not None}
+            args = ["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh",
+                    "-v", os.path.abspath(d) + ":/fake:ro"]
+            for k, v in full.items():
+                args += ["-e", "%s=%s" % (k, v)]
+            r = run(args + [IMAGE, "-c", script], check=False)
+            expect(failures, "%s: %s" % (label, case), (r.returncode, (r.stdout + r.stderr).strip()), code, words)
+    return failures
 
 
 def run(args, check=True, **kw):
@@ -255,7 +339,7 @@ def threshold_passes_through():
 def main(argv):
     script = healthcheck_script()
     if len(argv) == 1:
-        failures = threshold_passes_through() + check(script, "the healthcheck")
+        failures = threshold_passes_through() + disk_cases(script, "the disk probe") + check(script, "the healthcheck")
         for f in failures:
             print("FAIL " + f)
         if failures:
@@ -274,6 +358,17 @@ def main(argv):
                 print("ok: mutant %r caught (%s)" % (name, failures[0][:160]))
             else:
                 print("FAIL mutant %r passed the check" % name)
+                bad += 1
+        for name, (old, new) in DISK_MUTANTS.items():
+            if script.count(old) != 1:
+                print("FAIL disk mutant %r: its text is not in the healthcheck once" % name)
+                bad += 1
+                continue
+            failures = disk_cases(script.replace(old, new), "disk mutant " + name)
+            if failures:
+                print("ok: disk mutant %r caught (%s)" % (name, failures[0][:160]))
+            else:
+                print("FAIL disk mutant %r passed the check" % name)
                 bad += 1
         text = COMPOSE.read_text(encoding="utf-8")
         for name, (old, new) in COMPOSE_MUTANTS.items():

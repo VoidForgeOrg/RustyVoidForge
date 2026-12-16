@@ -24,7 +24,10 @@ services:
     # Healthy means a write could still land and a client could still connect (P7.6d, D-084). It
     # writes nothing:
     # - the disk: available bytes and inodes at PGDATA (pg_wal is under it; no tablespaces), as
-    #   the postgres user sees them, against VOIDFORGE_PG_MIN_FREE_MB (default 1024) and 1%;
+    #   the postgres user sees them, against VOIDFORGE_PG_MIN_FREE_MB (default 1024) and 1%. A df
+    #   that fails or gives no number is unhealthy ("disk: the check failed: …"), never "full" or
+    #   healthy; a filesystem with no inode count (`-` or 0, as btrfs gives) skips the inode test
+    #   and says so. `set -u`: an unset variable fails the check;
     # - the connections: a connect as voidforge, the role serve uses (a superuser, so "it
     #   connects" means serve can), with 2 s to connect and 1 s per statement; then whether the
     #   ordinary slots (max_connections minus the reserved ones) are all taken by others, which is
@@ -34,14 +37,29 @@ services:
       test:
         - CMD-SHELL
         - |
-          free_kb=$$(df -Pk "$$PGDATA" | awk 'NR == 2 { print $$4 }')
-          min_kb=$$(( $${VOIDFORGE_PG_MIN_FREE_MB:-1024} * 1024 ))
+          set -u
+          failed() { echo "disk: the check failed: $$*"; exit 1; }
+          number() { case "$$1" in ''|*[!0-9]*) return 1 ;; esac; }
+          threshold=$${VOIDFORGE_PG_MIN_FREE_MB:-1024}
+          number "$$threshold" || failed "VOIDFORGE_PG_MIN_FREE_MB is not a whole number of MB: $$threshold"
+          min_kb=$$(( threshold * 1024 ))
+          k=$$(df -Pk "$$PGDATA") || failed "df -Pk exited $$?: $$(df -Pk "$$PGDATA" 2>&1 >/dev/null | head -n 1)"
+          free_kb=$$(printf '%s\n' "$$k" | awk 'NR == 2 { print $$4 }')
+          number "$$free_kb" || failed "df -Pk gave no available size: $$(printf '%s\n' "$$k" | head -n 2 | tr '\n' ' ')"
           if [ "$$free_kb" -lt "$$min_kb" ]; then
             echo "disk: $$free_kb KiB available at $$PGDATA, under $$min_kb"; exit 1
           fi
-          set -- $$(df -Pi "$$PGDATA" | awk 'NR == 2 { print $$2, $$4 }')
-          if [ "$$1" -gt 0 ] && [ $$(( $$2 * 100 )) -lt "$$1" ]; then
-            echo "disk: $$2 of $$1 inodes free at $$PGDATA, under 1%"; exit 1
+          i=$$(df -Pi "$$PGDATA") || failed "df -Pi exited $$?: $$(df -Pi "$$PGDATA" 2>&1 >/dev/null | head -n 1)"
+          inodes=$$(printf '%s\n' "$$i" | awk 'NR == 2 { print $$2 }')
+          ifree=$$(printf '%s\n' "$$i" | awk 'NR == 2 { print $$4 }')
+          if [ "$$inodes" = "-" ] || [ "$$inodes" = 0 ]; then
+            echo "disk: $$PGDATA's filesystem keeps no inode count; the inode test is skipped"
+          elif number "$$inodes" && number "$$ifree"; then
+            if [ $$(( ifree * 100 )) -lt "$$inodes" ]; then
+              echo "disk: $$ifree of $$inodes inodes free at $$PGDATA, under 1%"; exit 1
+            fi
+          else
+            failed "df -Pi gave no inode count: $$(printf '%s\n' "$$i" | head -n 2 | tr '\n' ' ')"
           fi
           out=$$(PGPASSWORD="$$POSTGRES_PASSWORD" PGCONNECT_TIMEOUT=2 PGOPTIONS='-c statement_timeout=1000' psql --host=127.0.0.1 --username=voidforge --dbname=voidforge --no-psqlrc --no-align --tuples-only --quiet --set=ON_ERROR_STOP=1 --command="SELECT count(*) FILTER (WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()) >= current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int - current_setting('reserved_connections')::int FROM pg_stat_activity" 2>&1)
           code=$$?
