@@ -278,7 +278,7 @@
     {
       "type": "timeseries",
       "title": "database sizes",
-      "description": "Source: `voidforge.postgres.database.size`, the voidforge and dex databases only. A database's size is not free space: see the panel above.",
+      "description": "Source: `voidforge.postgres.database.size`: every database but the templates (voidforge_dev is the development universe, voidforge the owner's, dex dex's), with `just db-test`'s per-test databases summed as one row, _sqlx_test_*. Growth missing here is outside any database: WAL or files. A database's size is not free space: see the panel above.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
