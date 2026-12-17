@@ -177,9 +177,13 @@ Postgres's healthcheck ([D-084](../docs/decision-log.md#d-084-postgres-and-dex-i
 - `connections: the table is full`: every slot, the reserved ones too. Nothing new connects, serve included.
 - `connections: the check failed: …`: Postgres didn't answer within 2 s, or refused the check for another reason (on the line).
 
+**`vf-pg-disk-low`** (*Postgres's disk is nearly full*, [D-086](../docs/decision-log.md#d-086-the-phase-7-repair-round)) fires before the healthcheck does: free space under twice `VOIDFORGE_PG_MIN_FREE_MB`. Free space now. In the gate's fills the panel fell for 60 to 140 s before Postgres crashed, and a disk filled to the end can leave Postgres unable to write the WAL that recovery needs. The rule reads its threshold over the last hour, so it **keeps firing after a full disk has taken Postgres down**; a lowered `VOIDFORGE_PG_MIN_FREE_MB` takes up to an hour to lower its line (the old one holds until then). If the rule reads **No data**, `VOIDFORGE_PG_MIN_FREE_MB` is invalid or the collector hasn't reached Postgres for an hour (`just logs collector`); with Postgres down, look at the free-space panel: a line at or near zero is the crashed-on-a-full-disk case above.
+
 A panel with no data is the collector not reaching Postgres (`just logs collector`), never a 0.
 
 ## When dex errors
+
+First, is dex there? vf-stack's *dex answers its discovery URL* says so every 5 s: *answers*, or *not answering* with `timeout` (dex is paused or hung) or `unreachable` (dex is stopped, or its container is gone). Logins and registrations fail while it doesn't answer: the web's logins by outcome and vf-api's `dex_timeout` and `dex_unavailable` show who felt it. dex logs nothing while it's paused, so its error panels stay empty; only this one shows it. Nothing alerts on it (D-086).
 
 Only dex's ERROR records whose message is on dex's own constant list reach Loki: the message and an `error.type` class, never its error text, so no email or username leaves the host. vf-stack's *dex errors by class*:
 
@@ -193,6 +197,14 @@ Only dex's ERROR records whose message is on dex's own constant list reach Loki:
 | `storage_other`, `timeout`, `unclassified`, `none` | Another Postgres error, a timeout, another error, or no error field |
 
 *dex records not shipped* counts the rest: `level` (INFO and WARN, normal), `unlisted` (an ERROR whose message isn't on the list: after a dex upgrade, regenerate it, see docs/versions.md), `unparsed` (not dex's text form; dex's start-up failure prints a bare line). For any of them, `just logs dex` has dex's full line, on this host only.
+
+## When Grafana has a hole
+
+Which series have the hole says where the break is:
+
+- **otel-lgtm's own series have it too** (vf-pipeline's *collector present: uptime*, and *collector intake* drawing nothing): otel-lgtm itself stalled or stopped. Everything that tried to export in that time is lost, and serve's stderr says `telemetry export failed`. A stop and start also fires `vf-pipeline-absent` for 15 minutes, saying the data has a gap.
+- **Only the apps' data has it** (serve present, the host's gauges, the requests), while otel-lgtm's uptime runs on: the path between them broke, or the apps stopped exporting. Check serve's stderr for `telemetry export failed` and whether serve was running at all (`vf-serve-absent`).
+- **Only Postgres's or dex's panels have it:** the stack's collector isn't reading them (`just logs collector`).
 
 ## When the log behind a snapshot doesn't replay
 
@@ -227,9 +239,9 @@ Known limits: the verdict is not sticky across a restart or a rebuild (a restart
 | `create_timeout` | Hashing and dex together passed the 20 s bound: serve itself may be starved | Check serve's CPU, then dex |
 | `dex_unknown` | dex answered the create with an error serve doesn't map | vf-stack's *dex's errors beside serve's* shows dex's own message and class at that moment (P7.6d); `just logs dex` has the full line |
 | `dex_refused_valid`, `pending_row_gone`, `bad_dex_id`, `usernames_database` | A registration step that shouldn't fail did; the ERROR `registration failed` has the `outcome` and `error` | Read the line; `usernames_database` is Postgres |
-| `panic` | A handler panicked; the 500 kept its route | Find the trace: `{ name = "api.request" && span.error.type = "panic" }`, then its logs |
+| `panic` | A handler panicked; the 500 kept its route | Find the trace: `{ name = "api.request" && span.error.type = "panic" }`, then its logs. The ERROR's `error` is `a handler panicked at <file>:<line>`, and stderr has `thread '…' panicked at <file>:<line> (its message is withheld, D-086)` (with a backtrace under `RUST_BACKTRACE=1`). The panic's message is never logged or exported, since it can quote stored or user text: go to that line in the source |
 | `internal` | Any other unexpected failure; the ERROR line under the trace says what | Read the line |
 
 503s aren't in the rule, so read them on the panel: `catching_up` (the world is behind; P7.6b), `fenced` (a stopping serve), `host_stopped`, `keys_unavailable`, `dex_unavailable`, `in_flight` and `busy` are designed backpressure. Under 20 requests in 5 minutes the rule reads **No data**: with no traffic there's nothing to judge, and `vf-serve-absent` says whether serve is there at all. Grafana's alertmanager holds that state as an active `DatasourceNoData` alert for the rule, so whoever routes these rules decides on purpose whether it notifies. After otel-lgtm is recreated or stopped over 5 minutes, the rule also reads No data for up to 5 minutes: old errors are never counted again.
 
-**A player's refused requests:** in vf-api, type the player's UUID (`/players/me` shows it) in `player`. *A player's refused requests* lists their `api.request` spans with an `error.code`, or in Explore: `{ name = "api.request" && span.player = "<uuid>" && span.error.code != nil }`. Requests carry no player when there was no account to resolve: a 401 (no or a bad token), the limiter's 429 (it answers before the lookup), a refused registration, and an account creation refused by the write fence.
+**A player's refused requests:** in vf-api, type the player's UUID (`/players/me` shows it) in `player`. *A player's refused requests* lists their `api.request` spans with an `error.code`, or in Explore: `{ name = "api.request" && span.player = "<uuid>" && span.error.code != nil }`. Requests carry no player when there was no account to resolve: a 401 (no or a bad token), the limiter's 429 (it answers before the lookup), a refused registration, and an account creation refused by the write fence. **So a search by player misses them:** a player whose token was refused (401 `invalid_token`, `missing_token`) shows nothing there. Read vf-api's *refusals by code (top 10)* for that time instead, and match the time.

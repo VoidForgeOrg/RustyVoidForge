@@ -44,7 +44,7 @@ use crate::instruments::{Gauges, Instruments, NONE, TurnRunning};
 use voidforge_core::state::EngineError;
 use voidforge_store::log::SnapshotRow;
 use voidforge_store::log::{
-    IdempotencyKey, LogError, LogRecord, LogStore, Outcome, Payload, RecordKind,
+    CorruptField, IdempotencyKey, LogError, LogRecord, LogStore, Outcome, Payload, RecordKind,
 };
 use voidforge_store::replay::{self, ReplayError, Step};
 use voidforge_store::snapshot::{self, EngineBuild, Expected, SnapshotError};
@@ -516,14 +516,14 @@ struct Pending {
 
 /// The first use of a key, as its record holds it: the command and the receipt it got.
 fn known(record: &LogRecord) -> Result<((PlayerId, IdempotencyKey), Known), LogError> {
-    let corrupt = |what: &str| LogError::Corrupt {
-        seq: record.seq,
-        what: what.to_owned(),
-    };
+    let corrupt = |field, what: &str| LogError::corrupt(record.seq, field, what);
     let (Some(player), Some(key), Payload::Command(command)) =
         (record.player, &record.idempotency_key, &record.payload)
     else {
-        return Err(corrupt("a keyed record without a player or command"));
+        return Err(corrupt(
+            CorruptField::KeyedRecord,
+            "a keyed record without a player or command",
+        ));
     };
     let outcome = match record.outcome {
         Outcome::Accepted { own_events } => {
@@ -532,11 +532,16 @@ fn known(record: &LogRecord) -> Result<((PlayerId, IdempotencyKey), Known), LogE
                 .events
                 .len()
                 .checked_sub(own)
-                .ok_or_else(|| corrupt("more own events than events"))?;
+                .ok_or_else(|| corrupt(CorruptField::Outcome, "more own events than events"))?;
             Ok(record.events[from..].to_vec())
         }
         Outcome::Rejected(reason) => Err(reason),
-        Outcome::Empty => return Err(corrupt("a keyed record without an outcome")),
+        Outcome::Empty => {
+            return Err(corrupt(
+                CorruptField::KeyedRecord,
+                "a keyed record without an outcome",
+            ));
+        }
     };
     Ok((
         (player, key.clone()),
@@ -1053,6 +1058,82 @@ pub enum RecoverError {
     Replay(#[from] ReplayError),
 }
 
+impl RecoverError {
+    /// The error for serve's exit line and telemetry: what failed and where, never stored text
+    /// (the Phase 7 gate, R2's HIGH and its second round; D-086). A corrupt row is named by seq
+    /// and field. A build mismatch names which stored sides disagreed and the seq, and the
+    /// running build when it is one side; a stored build is never named, whatever its form (a
+    /// row's, a header's or a record's: a form is not provenance). A snapshot header's own words
+    /// are withheld. `Display` keeps the detail for a local reader (`voidforge-replay postgres`).
+    /// Every variant is matched by name, so a new one must be decided here.
+    #[must_use]
+    pub fn telemetry(&self) -> String {
+        match self {
+            Self::NoSnapshot | Self::SnapshotPastHead { .. } | Self::ColumnMismatch { .. } => {
+                self.to_string()
+            }
+            // LogError's text holds no stored value (a corrupt row names its field only).
+            Self::Store(e) => format!("the store could not be read: {e}"),
+            Self::Snapshot { seq, error } => {
+                format!(
+                    "the snapshot at seq {seq} is invalid: {}",
+                    snapshot_telemetry(error)
+                )
+            }
+            Self::Replay(e) => format!("replay failed: {}", replay_telemetry(e)),
+        }
+    }
+}
+
+fn snapshot_telemetry(e: &SnapshotError) -> String {
+    match e {
+        // Recovery reads a row's build with `EngineBuild::new`; a header's invalid build is
+        // BadHeader.
+        SnapshotError::InvalidBuild(_) => {
+            "its row's engine build identity is invalid (withheld)".to_owned()
+        }
+        SnapshotError::BadHeader(_) => {
+            "the snapshot header is malformed (detail withheld)".to_owned()
+        }
+        // Recovery decodes against the row's own build, so both sides are stored text.
+        SnapshotError::BuildMismatch { .. } => "its header and its row name different engine \
+             builds (both withheld; read them with voidforge-replay postgres)"
+            .to_owned(),
+        SnapshotError::Poisoned
+        | SnapshotError::Encode(_)
+        | SnapshotError::Truncated(_)
+        | SnapshotError::BadMagic
+        | SnapshotError::UnknownFormat(_)
+        | SnapshotError::RulesMismatch { .. }
+        | SnapshotError::HashMismatch
+        | SnapshotError::BadPayload(_)
+        | SnapshotError::Rejected
+        | SnapshotError::TrailingBytes(_)
+        | SnapshotError::HeaderWorldMismatch(_)
+        | SnapshotError::NonCanonical
+        | SnapshotError::NonCanonicalHeader => e.to_string(),
+    }
+}
+
+fn replay_telemetry(e: &ReplayError) -> String {
+    match e {
+        // `expected` is the running build replay was given (serve's own, `ENGINE_BUILD`); `found`
+        // is the record's stored text.
+        ReplayError::CrossBuildRecord { seq, expected, .. } => format!(
+            "record {seq} was written by another engine build than the running {expected} (the \
+             record's is withheld; read it with voidforge-replay postgres)"
+        ),
+        // Their text is numbers, a record kind, fixed words and the engine's own error: no stored
+        // text (Diverged's recorded and replayed values are not in its Display).
+        ReplayError::Gap { .. }
+        | ReplayError::RulesMismatch { .. }
+        | ReplayError::Unsupported { .. }
+        | ReplayError::Malformed { .. }
+        | ReplayError::Diverged { .. }
+        | ReplayError::Engine { .. } => e.to_string(),
+    }
+}
+
 /// A recovered World and where it came from.
 #[derive(Debug)]
 pub struct Recovered {
@@ -1155,6 +1236,62 @@ mod tests {
     use voidforge_testkit::{ALICE, WorldBuilder, v0_rules};
 
     use super::*;
+
+    /// D-086 (R2's HIGH and its second round): a snapshot row's, its header's or a record's
+    /// stored text never reaches `telemetry()`, whatever its form, though `Display` keeps it for
+    /// a local reader. The seq and which sides disagreed are named, and the running build.
+    #[test]
+    fn stored_build_and_header_text_are_withheld_from_telemetry() {
+        const SECRET: &str = "canary-header-secret@example.test";
+        // A hand-made string in the workspace's own form: a form is not provenance.
+        const FORMED: &str = "0.1.0-canarySecretXYZ+deadbee";
+        const RUNNING: &str = "0.1.0+abcdef0";
+        for stored in [SECRET, FORMED] {
+            let cases = [
+                (
+                    RecoverError::Snapshot {
+                        seq: 7,
+                        error: SnapshotError::InvalidBuild(stored.to_owned()),
+                    },
+                    "seq 7 is invalid: its row's engine build",
+                ),
+                (
+                    RecoverError::Snapshot {
+                        seq: 7,
+                        error: SnapshotError::BadHeader(stored.to_owned()),
+                    },
+                    "seq 7 is invalid: the snapshot header is malformed",
+                ),
+                // Recovery's mismatch: the row's build against the header's, both stored.
+                (
+                    RecoverError::Snapshot {
+                        seq: 7,
+                        error: SnapshotError::BuildMismatch {
+                            expected: stored.to_owned(),
+                            found: format!("{stored}x"),
+                        },
+                    },
+                    "seq 7 is invalid: its header and its row name different engine builds",
+                ),
+                (
+                    RecoverError::Replay(ReplayError::CrossBuildRecord {
+                        seq: 9,
+                        expected: RUNNING.to_owned(),
+                        found: stored.to_owned(),
+                    }),
+                    "record 9 was written by another engine build than the running 0.1.0+abcdef0",
+                ),
+            ];
+            for (e, named) in &cases {
+                assert!(e.to_string().contains(stored), "control: {e}");
+                let text = e.telemetry();
+                assert!(!text.contains(stored), "{text}");
+                assert!(!text.contains("canary"), "{text}");
+                assert!(text.contains("withheld"), "{text}");
+                assert!(text.contains(named), "{named:?} in {text}");
+            }
+        }
+    }
 
     /// Publish, then reply (D-036 as corrected by D-055; review-r1's R1-G5): when a command's
     /// reply arrives, `read()` already shows its effect. Phase 3 relies on it: read-your-writes,

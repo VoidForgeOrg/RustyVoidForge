@@ -485,11 +485,11 @@ Every fatal line in i, ii and iv is printed **twice**: the tracing ERROR, then a
 | G2.2 | 2 | A stall watchdog: **folded into G3.1**, on the expectation that `world.behind` rises live during a stuck turn. That metric doesn't exist yet, so P7.6b's done-when proves it with a restaged s2 (a) | — | (G3.1) |
 | G2.3 | 2, 1, 7 | Exit 6 (the lock fence) skips the flush by design, and recovery's exit 4 leaves no trace, so neither reaches Grafana. **Decided by the lead (D-077):** a bounded flush of traces, metrics and logs before every fatal exit (4 and 6 at least), with a time bound so a dead collector can't hold the exit. The fence still holds: the host has stopped before the flush, and the flush only delays the exit. Without it, the Phase 7 gate couldn't pass s1 iv, s2 (b) or s7. The other exit-6 paths do flush today, but they lose `serve` to G7.1's span lifetime, so both fixes are needed | S | P7.3 |
 | G2.5 | 2, 1 | The lock watch tells its two causes apart, from the monotonic time since its own last tick: "this process wasn't running for N s" when the gap far exceeds the bound, else "Postgres didn't answer within 5 s". Each is a fixed message with `elapsed_ms`, logged before the exit, so it reaches Loki through G2.3's flush. It stays inside D-065's fence | S | P7.4 |
-| G2.4 | 2 | Panels for event lag and inbox depth, documented as "queued work", beside `world.behind` (G3.1) | S | P7.5 |
+| G2.4 | 2 | Panels for event lag and inbox depth, documented as "queued work", beside `world.behind` (G3.1). *Amended by D-082: event lag was retired; inbox depth stays, beside world behind* | S | P7.5 |
 | G3.1 | 3, 2, 6 | `voidforge.host.world.behind`: wall-clock game time minus the read model's time (ms). (Built in P7.6b against what a read needs instead, now minus the published world's first due event, since a quiet world's model time ages while its reads stay valid: D-082.) It fires on CPU starvation, a stuck step and a slow database, where the sampled event lag read 0 | S | P7.6b |
 | G3.2 | 3 | Process CPU and cgroup throttling metrics, so "CPU starved" is nameable | S–M | P7.6b |
 | G3.3 | 3, 4, 5 | `http.server.request.duration` (OTel semconv) by route template and status: latency and the 503/5xx rate as metrics | S | P7.6a |
-| G3.4 | 3 | Event lag keeps brief excursions: report the max since the last export (reset on read), or a histogram of each event's delay when it's processed, so a few-second spike between 10 s samples still shows | S | P7.6b |
+| G3.4 | 3 | Event lag keeps brief excursions: report the max since the last export (reset on read), or a histogram of each event's delay when it's processed, so a few-second spike between 10 s samples still shows. *Amended by D-082: event lag was retired, and `world.behind` holds its peak instead* | S | P7.6b |
 | G4.1 | 4, 5 | `api.request` carries `error.code` (the API's code) and, once authenticated, `player` (the UUIDv7); the status is recorded as an int | S | P7.6a |
 | G4.2 | 4, 5 | A `voidforge.api.refusals` counter by route and code (no player label: cardinality) | S | P7.6a |
 | G4.3 | 4 | A rate-limited WARN when a join is refused for no free homeworld (an operator's action) | S | P7.4 |
@@ -677,7 +677,7 @@ sum(voidforge_host_step_duration_seconds_count)                      # s0, s1: f
 otelcol_process_uptime_total                                         # s0: freezes on pause, resets on restart
 absent_over_time(voidforge_host_step_duration_seconds_count[1m])     # absence, not a flat line
 max(voidforge_host_inbox_depth)                                      # s2
-max(voidforge_host_event_lag_milliseconds)                           # s2, s6 (0 in s3: see G3.1)
+max(voidforge_host_event_lag_milliseconds)                           # s2, s6 (0 in s3: see G3.1); retired by D-082, read voidforge_host_world_behind_milliseconds
 histogram_quantile(0.99, sum by (le) (rate(voidforge_host_append_duration_seconds_bucket[1m])))  # s3, s6 (bucket caveat)
 sum(rate(voidforge_host_append_duration_seconds_count[1m]))          # s6: the append rate
 ```

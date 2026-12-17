@@ -1,7 +1,7 @@
 {
   "uid": "vf-stack",
   "title": "Voidforge: Postgres and dex",
-  "description": "The stack's Postgres and dex, from the stack's second collector (P7.6d, D-084): Postgres's connections, database sizes and free space every 10 s, and dex's ERROR records, allow-listed (a message from dex's own list and a fixed error class, never dex's error text). A gap is the collector or Postgres unreachable, never a 0.",
+  "description": "The stack's Postgres and dex, from the stack's second collector (P7.6d, D-084): Postgres's connections, database sizes and free space every 10 s, dex's answers to a probe every 5 s, and dex's ERROR records, allow-listed (a message from dex's own list and a fixed error class, never dex's error text). A gap is the collector or Postgres unreachable, never a 0.",
   "tags": [
     "voidforge"
   ],
@@ -85,7 +85,7 @@
     {
       "type": "timeseries",
       "title": "free space on Postgres's disk",
-      "description": "Source: the filesystem under Postgres's data (the data volume, read-only in the collector), as Postgres's own user sees it: root-reserved blocks are not free. On a Docker named volume this is Docker's own disk, shared with everything on it. The healthcheck goes unhealthy under VOIDFORGE_PG_MIN_FREE_MB (default 1024 MiB).",
+      "description": "Source: the filesystem under Postgres's data (the data volume, read-only in the collector), as Postgres's own user sees it: root-reserved blocks are not free. On a Docker named volume this is Docker's own disk, shared with everything on it. The lines: the healthcheck goes unhealthy under VOIDFORGE_PG_MIN_FREE_MB (default 1024 MiB), and the rule vf-pg-disk-low fires under twice it (D-086), both from the collector's export of that setting. At zero, Postgres's own processes fail first and it may not restart (the RUNBOOK).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -99,6 +99,28 @@
           },
           "expr": "max(last_over_time(system_filesystem_usage_bytes{job=\"postgres\", state=\"free\"}[30s]))",
           "legendFormat": "free",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "2 * max(last_over_time(voidforge_postgres_min_free_bytes{job=\"postgres\"}[30s]))",
+          "legendFormat": "the rule warns under",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(voidforge_postgres_min_free_bytes{job=\"postgres\"}[30s]))",
+          "legendFormat": "the healthcheck fails under",
           "range": true,
           "instant": false
         }
@@ -116,7 +138,66 @@
           "noValue": "no data",
           "min": 0
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "the rule warns under"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "the healthcheck fails under"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -361,6 +442,114 @@
       }
     },
     {
+      "type": "state-timeline",
+      "id": 8,
+      "title": "dex answers its discovery URL",
+      "description": "Source: the stack's collector asks dex for its discovery document (the URL of dex's healthcheck) every 5 s with 2 s to answer (D-086). 'answers': dex is up, busy or idle. 'not answering' with 'timeout': dex is up but doesn't answer, paused or hung, so logins and registrations stall. 'not answering' with 'unreachable': dex is stopped or gone. A gap is the collector itself absent (vf-pipeline). Visible here, not alerted (D-086).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(last_over_time(httpcheck_status{job=\"dex\", http_status_class=\"2xx\"}[10s]))",
+          "legendFormat": "dex",
+          "range": true,
+          "instant": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (reason) (last_over_time(httpcheck_error{job=\"dex\"}[10s]))",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "no data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "answers",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "not answering",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "failed",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "5s",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 5
+      }
+    },
+    {
       "type": "logs",
       "title": "dex's errors beside serve's",
       "description": "dex's ERROR records (the message and its class) and serve's WARN and ERROR lines, in time order: a 500 at registration next to dex's cause.\n\nEmpty until: dex's storage stopped (s5-i1)",
@@ -390,7 +579,7 @@
       "id": 7,
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 29,
         "w": 24,
         "h": 10
       }

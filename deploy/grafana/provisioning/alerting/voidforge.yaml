@@ -1,12 +1,14 @@
-# Voidforge's local alert rules: absence (P7.5, D-080) and serve's 5xx (P7.6a, D-081). They fire in Grafana and notify no
-# one: no contact point or policy is provisioned here, and otel-lgtm's default policy routes to
-# its `empty` receiver. The deployment plan routes them by adding a contact point and a policy
-# beside this file. Rules are read when Grafana starts: after a change,
-# `docker compose restart otel-lgtm` (the data is kept; a recreate loses it).
+# Voidforge's local alert rules: absence (P7.5, D-080), serve's 5xx (P7.6a, D-081), the world
+# behind (P7.6b, D-082), the replay verdict (P7.6e, D-085) and Postgres's disk (D-086). They fire
+# in Grafana and notify no one: no contact point or policy is provisioned here, and otel-lgtm's
+# default policy routes to its `empty` receiver. The deployment plan routes them by adding a
+# contact point and a policy beside this file. Rules are read when Grafana starts: after a change,
+# `docker compose -f deploy/compose.yaml restart otel-lgtm` (the data is kept; a recreate loses it).
 #
-# Each query turns absence into an explicit 0 (`or vector(0)`), so absence fires through the
-# condition, not through no-data handling; a query that fails is Grafana's Error state, not
-# "absent" (R2-4).
+# The absence rules' queries turn absence into an explicit 0 (`or vector(0)`), so absence fires
+# through the condition, not through no-data handling. Every other rule is the opposite: no
+# `or vector(0)`, and no data reads NoData, neither healthy nor firing. A query that fails is
+# Grafana's Error state in every rule, never "absent" (R2-4).
 apiVersion: 1
 groups:
   - orgId: 1
@@ -265,3 +267,60 @@ groups:
             routes it (D-085).
         labels:
           voidforge: replay
+  # Postgres's free space (the Phase 7 gate, D-086): a full disk takes Postgres down for good
+  # (the gate's episodes 31 and 32), and the free-space panel fell for 60 to 140 s first with
+  # nothing firing. This warns under twice the healthcheck's threshold, the collector's export of
+  # VOIDFORGE_PG_MIN_FREE_MB, so the rule and the healthcheck share one setting and a small disk
+  # doesn't sit under a fixed line. The threshold is read over 1 h (R1-R1): it comes from a query
+  # on Postgres, so a full disk that has taken Postgres down would otherwise end it within 30 s and
+  # turn the firing rule into NoData at the worst moment. The knob is an environment constant; a
+  # lowered one takes up to 1 h to show. A missing threshold (an invalid value, or no collector for
+  # an hour) is NoData.
+  - orgId: 1
+    name: voidforge-disk
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-pg-disk-low
+        title: Postgres's disk is nearly full
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(system_filesystem_usage_bytes{job="postgres", state="free"}[30s]))
+          - refId: B
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 3600, to: 0}
+            model:
+              refId: B
+              instant: true
+              expr: max(max_over_time(voidforge_postgres_min_free_bytes{job="postgres"}[1h]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: math
+              expression: $A < 2 * $B
+        noDataState: NoData
+        execErrState: Error
+        for: 0s
+        dashboardUid: vf-stack
+        panelId: 2
+        annotations:
+          summary: >-
+            Postgres's disk has under twice VOIDFORGE_PG_MIN_FREE_MB free (vf-stack's free-space
+            panel draws both lines)
+          description: >-
+            Free space under Postgres's data is below twice the healthcheck's threshold. Under the
+            threshold itself Postgres reports unhealthy; at zero, Postgres's own processes fail
+            and it may not restart (the RUNBOOK's disk section). On a Docker named volume this is
+            Docker's own disk, shared with everything on it: free space there (images, build cache,
+            other volumes) before Postgres's data grows further. It notifies no one until the
+            deployment plan routes it (D-086). It keeps firing after the disk has taken Postgres
+            down: the threshold is the last hour's.
+        labels:
+          voidforge: disk

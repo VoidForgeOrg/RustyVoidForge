@@ -20,7 +20,8 @@ Two bars keep it honest:
   comes back short, and each `--stderr` file's tracing lines must be matched by at least as many
   of its service's Loki lines within the file's own first and last timestamps (1 s of slack), so
   an earlier run's lines in the window can't cover a shortfall (lines printed with no subscriber
-  never reach Loki). Short of that, there's no verdict.
+  never reach Loki). Short of that, there's no verdict; and a `--stderr` file with no tracing
+  lines at all sets no floor, so it is no verdict too.
 - **The positive control goes through the same path.** Before reading Loki, the scan posts one
   OTLP/HTTP log record to the collector, as voidforge-server, holding a canary email, a JWT-shaped
   token and the invite under a run-unique marker. The Loki read must return it with each of those
@@ -266,8 +267,11 @@ def scan_loki(args, known, floors):
     # Each stderr file is matched only by Loki's lines inside its own span, so an earlier run's
     # lines in the window can't cover this run's shortfall (R1-2).
     for service, path, (lines, first, last) in floors:
+        # A stderr with no tracing lines sets no floor, so Loki's count for it can't be checked:
+        # no verdict, never a silent pass (P7.4 R1 N3, the Phase 7 gate).
         if not lines:
-            continue
+            return [], ("no floor: %s holds no tracing lines, so %s's Loki count can't be "
+                        "checked; pass the stderr of a run that logged" % (path, service))
         held = sum(1 for ts in stamps.get(service, [])
                    if first - SPAN_SLACK_NS <= ts <= last + SPAN_SLACK_NS)
         if held < lines:
@@ -464,6 +468,13 @@ def self_test():
         state.update(entries=earlier_run + list(lines)[:7], cap=None)
         expect("an earlier run's lines can't cover this run's shortfall", 3,
                loki + ["--stderr", "voidforge-server=" + many], contains="within")
+
+        state.update(entries=list(lines), cap=None)
+        quiet = os.path.join(tmp, "quiet.log")
+        with open(quiet, "w") as f:
+            f.write("listening on 127.0.0.1:1\n")
+        expect("a stderr with no tracing lines is no verdict, never a skipped floor", 3,
+               loki + ["--stderr", "voidforge-server=" + quiet], contains="no floor")
 
         state.update(entries=[(base, "voidforge-server", "x", {})] * 12, cap=None)
         expect("a full page at one instant is no verdict", 3, loki, contains="one instant")

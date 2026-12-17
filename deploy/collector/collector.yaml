@@ -63,6 +63,27 @@ receivers:
             data_type: gauge
             value_type: int
             unit: By
+      # The healthcheck's free-space threshold, VOIDFORGE_PG_MIN_FREE_MB, as bytes: the free-space
+      # rule warns under twice it (the Phase 7 gate, D-086), so the rule and the healthcheck share
+      # one setting. The value reaches SQL only as a quoted literal, and only a whole number of MB
+      # without a leading zero becomes a number; anything else gives no row, so the gauge is
+      # absent and the rule reads NoData (the healthcheck refuses the same values). Not a NULL:
+      # sql_query exports a NULL as 0, which would silently turn the rule off (seen live at the
+      # repair). The CASE keeps Postgres from folding the cast of a bad constant at plan time. A
+      # value holding a single quote ends the literal and fails this one query (NoData too; the
+      # owner's own environment, named in D-086).
+      - sql: >-
+          SELECT CASE WHEN ok THEN v::bigint * 1048576 END AS bytes
+          FROM (SELECT v, v ~ '^(0|[1-9][0-9]{0,8})$' AS ok
+                FROM (SELECT '${env:VOIDFORGE_PG_MIN_FREE_MB}'::text AS v) AS env) AS knob
+          WHERE ok
+        metrics:
+          - metric_name: voidforge.postgres.min_free
+            description: The healthcheck's free-space threshold (VOIDFORGE_PG_MIN_FREE_MB), in bytes.
+            value_column: bytes
+            data_type: gauge
+            value_type: int
+            unit: By
 
   # Free space and inodes of the filesystem Postgres's data lives on: the data volume, mounted
   # read-only at /pgdata and read for filesystem stats only. A read-only bind of a volume is
@@ -76,6 +97,16 @@ receivers:
         include_mount_points:
           mount_points: [/pgdata]
           match_type: strict
+
+  # dex's liveness (the Phase 7 gate's episode 17, D-086): whether dex answers its discovery
+  # document, the URL its compose healthcheck uses, every 5 s with 2 s to answer. A paused or hung
+  # dex is a timeout, a stopped one unreachable; an idle dex still answers. dex itself is unchanged.
+  http_check/dex:
+    collection_interval: 5s
+    timeout: 2s
+    targets:
+      - method: GET
+        endpoint: http://dex:5556/dex/.well-known/openid-configuration
 
 processors:
   batch:
@@ -346,6 +377,23 @@ processors:
       - keep_keys(resource.attributes, [])
       - set(resource.attributes["service.name"], "dex")
 
+  # dex's probe: service.name dex; the status kept for 2xx only (1 answering, 0 not); the error
+  # with a closed reason (timeout, unreachable, other) in place of Go's error text, and no URL.
+  transform/dex_probe:
+    error_mode: propagate
+    metric_statements:
+      - keep_keys(resource.attributes, [])
+      - set(resource.attributes["service.name"], "dex")
+      - set(datapoint.attributes["reason"], "timeout") where metric.name == "httpcheck.error" and IsMatch(datapoint.attributes["error.message"], "(?i)(deadline exceeded|timeout)")
+      - set(datapoint.attributes["reason"], "unreachable") where metric.name == "httpcheck.error" and datapoint.attributes["reason"] == nil and IsMatch(datapoint.attributes["error.message"], "(?i)(no such host|server misbehaving|connection refused|no route to host|network is unreachable|lookup )")
+      - set(datapoint.attributes["reason"], "other") where metric.name == "httpcheck.error" and datapoint.attributes["reason"] == nil
+      - keep_keys(datapoint.attributes, ["reason", "http.status_class"])
+  filter/dex_probe:
+    error_mode: propagate
+    metrics:
+      datapoint:
+        - metric.name == "httpcheck.status" and datapoint.attributes["http.status_class"] != "2xx"
+
 connectors:
   routing/dex:
     default_pipelines: [logs/dex_dropped]
@@ -367,6 +415,10 @@ service:
     metrics/postgres:
       receivers: [sql_query, host_metrics/pgdata]
       processors: [transform/postgres, batch]
+      exporters: [otlp_http]
+    metrics/dex:
+      receivers: [http_check/dex]
+      processors: [transform/dex_probe, filter/dex_probe, batch]
       exporters: [otlp_http]
     logs/dex_in:
       receivers: [fluent_forward]

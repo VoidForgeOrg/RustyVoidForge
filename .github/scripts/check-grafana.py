@@ -33,7 +33,19 @@ mounts in deploy/compose.yaml, it fails on:
    guard, or with a slack other than 60 s, fails, since it reads a total Prometheus missed during a gap as new (QA's F1).
    Quantiles keep rate() on the buckets.
 9. a query using a dashboard variable (`$player`) that the board's templating doesn't define:
-   Grafana leaves it literal, so the panel has no box to type into and never matches.
+   Grafana leaves it literal, so the panel has no box to type into and never matches;
+10. (R1's G-8, the Phase 7 repair, D-086) a metric read with no window (a bare gauge, `max(X)`):
+   Prometheus's 5-minute lookback draws an outage as the last value, so every gauge goes through
+   `last_over_time([w])`. Only the born counters' birth form and its START guard are read bare;
+   a born counter read bare anywhere else, or a difference with no birth term, fails, and so
+   does any window function over one (`deriv`, `delta`, `resets`, ` rate (` with a space);
+11. a selector without an exact `job="..."` matcher (`instance=~".+"` is no job: another
+   process's series would join in), except the collector's own `otelcol_*` and START inside the
+   guard, which joins on(instance);
+12. `or vector(0)` on a dashboard: a panel would draw no telemetry as a quiet 0; an absence rule
+   whose noDataState isn't Alerting;
+13. a state panel (the verifier's verdict, dex's answers) whose value mappings don't give each
+   state its fixed text and colour (RULING-3 F2, D-085): DIVERGED mapped green would pass.
 
 With --promtool it also runs deploy/grafana/tests/born.test.yaml with `promtool test rules` over
 the committed vf-api-5xx A and B and vf-api's 5xx panel: a fresh burst counts; an 8-minute gap
@@ -67,21 +79,33 @@ RULE_UID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 # PromQL functions, aggregations and keywords: an identifier followed by `(` is one of these,
 # and these words alone are operators.
 # Counters a new process exports with its first burst already in them (P-0, D-081).
-# Counters born with their process: counted from birth, never rate(). The cgroup's CPU counters
-# are not on this list on purpose: a cgroup can outlive serve, so they are rate()d (D-082).
+# Counters born with their process: counted from birth, never rate(). The CPU counters are not on
+# this list on purpose: they're drawn as a rate (CPU seconds a second), where a new series' first
+# window reading low is harmless; the cgroup's can also outlive serve (D-082).
 BORN = ("http_server_request_duration_seconds_count", "voidforge_api_refusals_total",
         "voidforge_register_refusals_total", "voidforge_web_logins_total",
         "voidforge_host_turn_duration_seconds_count", "db_client_connection_timeouts_total",
-        "voidforge_replay_runs_total")
+        "voidforge_replay_runs_total", "voidforge_leaderboard_failures_total")
 START = "voidforge_process_start_time_seconds"
 # serve's verifier's results and their fixed colours (P7.6e, D-085; RULING-3 F2): a panel split by
 # `result` draws each in its colour, never in the palette's series order (which drew verified red).
 RESULT_COLOURS = {"verified": "green", "diverged": "red", "refused": "red", "error": "orange",
                   "none": "text"}
-BIRTH = re.compile(r"\bunless\s+(%s)\{[^}]*\}\s+offset\s+[-$\w]+\)" % "|".join(BORN))
+BIRTH = re.compile(r"\bunless\s+(%s)(?:\{[^}]*\})?\s+offset\s+[-$\w]+\)" % "|".join(BORN))
 GUARD = re.compile(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\)\s*-\s*%s\s*<\s*[^()]*?\+\s*60\)"
-                   % START)
-NO_RATE = re.compile(r"\b(rate|irate|increase)\(\s*(%s)\b" % "|".join(BORN))
+                   r"\s*or\s+%s\s+offset\s+[-$\w]+\)" % (START, START))
+# A difference `X - X offset w`: the first half of the birth form (D-081).
+DIFF = re.compile(r"\b(%s)(?:\{[^}]*\})?\s*-\s*\1(?:\{[^}]*\})?\s+offset\b" % "|".join(BORN))
+NO_RATE = re.compile(r"\b(rate|irate|increase|deriv|delta|idelta|resets)\s*\(\s*(%s)\b"
+                     % "|".join(BORN))
+# The state panels' fixed text and colour per value, by the metric the target reads (R1's G-8).
+STATES = {
+    "voidforge_replay_verdict": {"-1": ("off", "text"), "0": ("none yet", "text"),
+                                 "1": ("verified", "green"), "2": ("DIVERGED", "red"),
+                                 "3": ("REFUSED", "red")},
+    "httpcheck_status": {"1": ("answers", "green"), "0": ("not answering", "red")},
+    "httpcheck_error": {"1": ("failed", "red")},
+}
 KEYWORDS = {"or", "and", "unless", "by", "without", "on", "ignoring", "group_left",
             "group_right", "offset", "bool", "inf", "nan"}
 
@@ -92,23 +116,36 @@ def grafana_vars(expr):
     return re.sub(r"\$__(interval|rate_interval|auto)\b", "1m", expr)
 
 
-def metrics_in(expr):
-    """The metric names a PromQL expression reads."""
-    e = re.sub(r'"(?:[^"\\]|\\.)*"', '""', expr)          # string literals
-    e = re.sub(r"\{[^}]*\}", "{}", e)                      # label matchers
+def selectors(expr):
+    """The vector selectors a PromQL expression reads: (metric, its matchers' text, windowed)."""
+    matchers = []
+
+    def keep(m):
+        matchers.append(m.group(2))
+        return "%s{%d}" % (m.group(1), len(matchers) - 1)
+    # A selector's braces follow its name; `${1}` in a label_replace string follows a `$`.
+    e = re.sub(r"([A-Za-z_:][A-Za-z0-9_:]*)\s*\{([^}]*)\}", keep, expr)
+    e = re.sub(r'"(?:[^"\\]|\\.)*"', '""', e)            # string literals
     e = re.sub(r"\[[^\]]*\]", "[]", e)                     # ranges
     e = re.sub(r"\boffset\s+[-$\w]+", "", e)              # offsets: 5m, $__interval
     e = re.sub(r"\$\w+", "", e)                            # Grafana's variables
     e = re.sub(r"\b(by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)", "", e)
-    names = set()
+    found = []
     for m in re.finditer(r"[A-Za-z_:][A-Za-z0-9_:]*", e):
         word, rest = m.group(0), e[m.end():].lstrip()
         if rest.startswith("(") or word.lower() in KEYWORDS:
             continue
-        if re.match(r"^[0-9]", word):
+        if re.match(r"^[0-9]", word) or e[m.start() - 1:m.start()] == "{":
             continue
-        names.add(word)
-    return names
+        own = re.match(r"\{(\d+)\}\s*", rest)
+        text = matchers[int(own.group(1))] if own else ""
+        found.append((word, text, rest[own.end() if own else 0:].startswith("[")))
+    return found
+
+
+def metrics_in(expr):
+    """The metric names a PromQL expression reads."""
+    return {name for name, _, _ in selectors(expr)}
 
 
 def seconds(text):
@@ -148,9 +185,32 @@ def check(root, queries=None):
             errors.append("%s: doesn't parse: %s" % (os.path.relpath(path, root), e))
             return None
 
-    def promql(where, expr):
+    def promql(where, expr, board=False):
         if queries is not None:
             queries.append((where, grafana_vars(expr)))
+        if board and re.search(r"\bor\s+vector\(0\)", expr):
+            errors.append("%s: `or vector(0)` on a dashboard draws no telemetry as a quiet 0 "
+                          "(R1's G-8)" % where)
+        sel = selectors(expr)
+        for name, text, windowed in sel:
+            if name.startswith("otelcol_") or name == START:
+                pass
+            elif not re.search(r'\bjob\s*=\s*"[^"]+"', text):
+                errors.append("%s: %s has no job=\"...\" matcher: another process's series "
+                              "would join in (R1's G-2, G-8)" % (where, name))
+            if not windowed and name not in BORN and name != START:
+                errors.append("%s: %s is read with no window: Prometheus's 5-minute lookback "
+                              "draws an outage as its last value; read it through "
+                              "last_over_time([w]) (R1's G-8)" % (where, name))
+        for name in BORN:
+            bare = sum(1 for n, _, w in sel if n == name and not w)
+            births = sum(1 for m in BIRTH.finditer(expr) if m.group(1) == name)
+            diffs = sum(1 for m in DIFF.finditer(expr) if m.group(1) == name)
+            if bare != 4 * births or diffs != births:
+                errors.append("%s: %s is read bare outside the birth form `(X - X offset w) or "
+                              "((X unless X offset w) and on(instance) (...))`: %d difference(s), "
+                              "%d birth term(s), %d bare read(s) (R1's G-8, D-081)"
+                              % (where, name, diffs, births, bare))
         for m in BIRTH.finditer(expr):
             if not GUARD.match(expr, m.end()):
                 errors.append("%s: a birth term over %s without the process guard (or with a slack "
@@ -165,6 +225,28 @@ def check(root, queries=None):
                           % (where, m.group(1), m.group(2)))
         for name in sorted(metrics_in(expr) - series):
             errors.append("%s: metric %s isn't in deploy/grafana/series.txt" % (where, name))
+
+    def states(here, panel, target, expr):
+        """A state panel's mappings, as its target draws them: the panel's, else its refId's."""
+        fc = panel.get("fieldConfig") or {}
+        mappings = (fc.get("defaults") or {}).get("mappings") or []
+        for o in fc.get("overrides", []):
+            if (o.get("matcher") or {}) == {"id": "byFrameRefID", "options": target.get("refId")}:
+                for prop in o.get("properties", []):
+                    if prop.get("id") == "mappings":
+                        mappings = prop.get("value") or []
+        drawn = {}
+        for m in mappings:
+            if m.get("type") == "value":
+                for value, to in (m.get("options") or {}).items():
+                    drawn[value] = (to.get("text"), to.get("color"))
+        for name in metrics_in(expr) & set(STATES):
+            for value, want in STATES[name].items():
+                if drawn.get(value) != want:
+                    errors.append("%s target %s: %s %s is drawn %s, not %s: pin each state's "
+                                  "text and colour (RULING-3 F2, R1's G-8)"
+                                  % (here, target.get("refId"), name, value,
+                                     drawn.get(value) or "unmapped", want))
 
     provider = load(os.path.join(g, "provisioning", "dashboards", "voidforge.yaml"), "yaml")
     if provider:
@@ -235,7 +317,8 @@ def check(root, queries=None):
                 if not q:
                     errors.append("%s: target %s has an empty query" % (here, t.get("refId")))
                 elif tds == "prometheus":
-                    promql("%s target %s" % (here, t.get("refId")), q)
+                    promql("%s target %s" % (here, t.get("refId")), q, board=True)
+                    states(here, p, t, q)
                     for w in re.findall(r"last_over_time\([^\[]*\[(\d+[sm])\]", q):
                         if seconds(w) < 2 * step:
                             errors.append("%s target %s: a %s window at a %d s step draws no gap "
@@ -282,9 +365,12 @@ def check(root, queries=None):
                 absence = kind == "absence"
                 # replay: serve's verifier's verdict (P7.6e, D-085), a symptom rule like these.
                 symptom = kind in ("errors", "progress", "replay")
-                if kind not in ("absence", "errors", "progress", "replay"):
-                    errors.append("%s: label voidforge isn't absence, errors, progress or replay"
+                if kind not in ("absence", "errors", "progress", "replay", "disk"):
+                    errors.append("%s: label voidforge isn't absence, errors, progress, replay or disk"
                                   % here)
+                if absence and r.get("noDataState") != "Alerting":
+                    errors.append("%s: an absence rule's noDataState isn't Alerting: a Prometheus "
+                                  "with no answer must not read as present (R1's G-8)" % here)
                 if symptom and r.get("noDataState") != "NoData":
                     errors.append("%s: %s %s rule's noDataState isn't NoData: no traffic or "
                                   "telemetry must not read as healthy or as firing (D-081)"
@@ -445,6 +531,9 @@ def self_test():
     def db_waiting(b):
         return next(p for p in panels(b) if p.get("title") == "waiting for a connection (peak)")
 
+    def by_title(b, title):
+        return next(p for p in panels(b) if p.get("title") == title)
+
     def api_5xx(b):
         return next(p for p in panels(b) if p.get("title") == "5xx by status and cause")
 
@@ -537,6 +626,65 @@ def self_test():
                              .update(expr=unguard(db_timeouts(b)["targets"][0]["expr"])))),
         ("the waiting peak without its 15 s interval", "draws no gap",
          lambda d: edit_json(board(d, "vf-host.json"), lambda b: db_waiting(b).pop("interval"))),
+        # R1's G-8: each hole as R1 planted it.
+        ("rate (X) with a space", "reads a new series' first burst as 0",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr='sum(rate (voidforge_host_turn_duration_seconds_count'
+                                          '{job="voidforge-server"}[5m]))'))),
+        ("deriv() over a born counter", "reads a new series' first burst as 0",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr='sum(deriv(voidforge_host_turn_duration_seconds_count'
+                                          '{job="voidforge-server"}[5m]))'))),
+        ("resets() over a born counter", "reads a new series' first burst as 0",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr='sum(resets(voidforge_host_turn_duration_seconds_count'
+                                          '{job="voidforge-server"}[5m]))'))),
+        ("a difference with no birth term", "read bare outside the birth form",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr='sum(voidforge_host_turn_duration_seconds_count'
+                                          '{job="voidforge-server"} - voidforge_host_turn_'
+                                          'duration_seconds_count{job="voidforge-server"} '
+                                          'offset $__interval)'))),
+        ("a born counter read bare", "read bare outside the birth form",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr='sum(voidforge_host_turn_duration_seconds_count'
+                                          '{job="voidforge-server"})'))),
+        ("an unguarded birth term with no braces", "without the process guard",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr=unguard(host_turns(b)["targets"][0]["expr"]).replace(
+                                 'unless voidforge_host_turn_duration_seconds_count'
+                                 '{job="voidforge-server"} offset',
+                                 'unless voidforge_host_turn_duration_seconds_count offset')))),
+        ("a guard without its `or START offset w` half", "without the process guard",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: host_turns(b)["targets"][0]
+                             .update(expr=host_turns(b)["targets"][0]["expr"].replace(
+                                 " or %s offset $__interval)" % START, ")")))),
+        ("a bare gauge", "is read with no window",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: by_title(b, "snapshot age")[
+             "targets"][0].update(
+                 expr='max(voidforge_host_snapshot_age_seconds{job="voidforge-server"})'))),
+        ("or vector(0) on a dashboard", "`or vector(0)` on a dashboard",
+         lambda d: edit_json(board(d, "vf-pipeline.json"), lambda b: b["panels"][0]["targets"][0]
+                             .update(expr=b["panels"][0]["targets"][0]["expr"] + " or vector(0)"))),
+        ("instance=~\".+\" for job", "has no job=",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: by_title(b, "snapshot age")[
+             "targets"][0].update(expr=by_title(b, "snapshot age")["targets"][0]["expr"].replace(
+                 'job="voidforge-server"', 'instance=~".+"')))),
+        ("an absence rule whose no data is OK", "noDataState isn't Alerting",
+         lambda d: edit_yaml(rules(d), lambda r: rule0(r).update(noDataState="OK"))),
+        ("the verdict's DIVERGED mapped green", "voidforge_replay_verdict 2 is drawn",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: by_title(b, "verdict")[
+             "fieldConfig"]["defaults"]["mappings"][0]["options"]["2"].update(color="green"))),
+        ("the verdict's off unmapped", "voidforge_replay_verdict -1 is drawn unmapped",
+         lambda d: edit_json(board(d, "vf-host.json"), lambda b: by_title(b, "verdict")[
+             "fieldConfig"]["defaults"]["mappings"][0]["options"].pop("-1"))),
+        ("dex not answering mapped green", "httpcheck_status 0 is drawn",
+         lambda d: edit_json(board(d, "vf-stack.json"), lambda b: by_title(
+             b, "dex answers its discovery URL")["fieldConfig"]["defaults"]["mappings"][0][
+                 "options"]["0"].update(color="green"))),
+        ("dex's failures without their own mapping", "httpcheck_error 1 is drawn",
+         lambda d: edit_json(board(d, "vf-stack.json"), lambda b: by_title(
+             b, "dex answers its discovery URL")["fieldConfig"].update(overrides=[]))),
         ("a missing mount source", "doesn't exist",
          lambda d: os.remove(os.path.join(d, "deploy", "grafana", "provisioning", "dashboards",
                                           "voidforge.yaml"))),
