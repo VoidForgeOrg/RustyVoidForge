@@ -20,8 +20,8 @@ receivers:
   fluent_forward:
     endpoint: 0.0.0.0:24224
 
-  # Connections and database sizes: our own fixed queries, so the series carry no database or
-  # user label beyond the two fixed database names. database/sql keeps the connection open between
+  # Connections and database sizes: our own fixed queries, so the series carry no user label and
+  # no database label but the database sizes' own (operator-chosen names, never player data). database/sql keeps the connection open between
   # scrapes; as `voidforge`, a superuser, a new one can still take a reserved slot.
   sql_query:
     driver: postgres
@@ -52,12 +52,16 @@ receivers:
             data_type: gauge
             value_type: int
             unit: "{connection}"
+      # Every database but the templates (the Phase 7 re-check, dev-qa's finding; D-087): Tom's
+      # game is voidforge_dev, so a fill by any database's data is attributed to it. The
+      # per-test databases of `just db-test` (about 200 in a run) are one summed row.
       - sql: >-
-          SELECT datname AS database, pg_database_size(oid) AS size
-          FROM pg_database WHERE datname IN ('voidforge', 'dex')
+          SELECT CASE WHEN datname LIKE '\_sqlx\_test\_%' THEN '_sqlx_test_*' ELSE datname END
+          AS database, sum(pg_database_size(oid))::bigint AS size
+          FROM pg_database WHERE NOT datistemplate GROUP BY 1
         metrics:
           - metric_name: voidforge.postgres.database.size
-            description: The size of the voidforge and dex databases.
+            description: The size of every database but the templates; the per-test databases are one row, _sqlx_test_*.
             value_column: size
             attribute_columns: [database]
             data_type: gauge

@@ -17,7 +17,10 @@ It checks:
 - dex answering is `httpcheck.status` 1 with `http.status_class=2xx`; dex paused is
   `httpcheck.error` with `reason=timeout`; dex gone is `reason=unreachable`;
 - no probe point carries any attribute but `reason` and `http.status_class`, its resource is only
-  `service.name=dex`, and neither dex's URL nor an error's text is exported.
+  `service.name=dex`, and neither dex's URL nor an error's text is exported;
+- database sizes (D-087): with `voidforge_dev` and two `_sqlx_test_*` databases beside
+  `voidforge`, `voidforge.postgres.database.size` names `voidforge` and `voidforge_dev`, the test
+  databases as one `_sqlx_test_*` row equal to their sum, and no template.
 
   test-collector-probes.py              the check (exit 0 if it holds, 1 if not, 2 if it couldn't run)
   test-collector-probes.py --mutants    each planted break must fail the check (exit 0 if all do)
@@ -96,6 +99,11 @@ MUTANTS = {
     "a timeout not classified": (
         'set(datapoint.attributes["reason"], "timeout") where',
         'set(datapoint.attributes["reason"], "timeout") where false and', "dex"),
+    # D-084's two names: Tom's voidforge_dev off the board (the re-check's finding).
+    "only voidforge and dex": ("WHERE NOT datistemplate GROUP BY 1",
+                               "WHERE datname IN ('voidforge', 'dex') GROUP BY 1", "sizes"),
+    # Each per-test database its own series.
+    "test databases unfolded": ("THEN '_sqlx_test_*' ELSE datname END", "THEN datname ELSE datname END", "sizes"),
     # Not a mutant: dropping transform/dex_probe's keep_keys(resource.attributes, []) changes
     # nothing today, since http_check's resource is empty (seen: it passed). The line stays as a
     # guard against a resource processor added later; the resource check above would catch one.
@@ -192,7 +200,9 @@ class Stack:
 
 
 def read(path):
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    """The output's complete lines: the file exporter may be mid-way through the last one."""
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    return text[:text.rfind("\n") + 1]
 
 
 def wait_for(path, pred, seconds):
@@ -286,9 +296,41 @@ def check_dex(stack, config, label):
     return failures
 
 
-def check(config, label, parts=("knob", "dex")):
+def psql(stack, sql):
+    return run(["docker", "exec", stack.pg, "psql", "-h", "127.0.0.1", "-U", "voidforge", "-d",
+                "voidforge", "-tAc", sql]).stdout.strip()
+
+
+def check_sizes(stack, config, label):
+    failures = []
+    for db in ("voidforge_dev", "_sqlx_test_probe_a", "_sqlx_test_probe_b"):
+        psql(stack, 'CREATE DATABASE "%s"' % db)
+    want_tests = int(psql(stack, "SELECT sum(pg_database_size(datname)) FROM pg_database "
+                                 "WHERE datname LIKE '\\_sqlx\\_test\\_%'"))
+    name, out = stack.collector(config, "1000")
+    sizes = lambda ps: {a.get("database"): v for n, a, v, _, _ in ps if n == "voidforge.postgres.database.size"}
+    got = sizes(wait_for(out, lambda ps: len(scrapes(ps)) >= 2 and sizes(ps), 45))
+    for db in ("voidforge", "voidforge_dev", "_sqlx_test_*"):
+        if db not in got:
+            failures.append("%s: no database size for %s (got %s)" % (label, db, sorted(got, key=str)))
+    unfolded = [d for d in got if d and d.startswith("_sqlx_test_") and d != "_sqlx_test_*"]
+    if unfolded:
+        failures.append("%s: per-test databases exported one by one: %s" % (label, unfolded))
+    if "_sqlx_test_*" in got and abs(got["_sqlx_test_*"] - want_tests) > 64 * 1024:
+        failures.append("%s: _sqlx_test_* is %d, want their sum %d" % (label, got["_sqlx_test_*"], want_tests))
+    if {"template0", "template1"} & set(got):
+        failures.append("%s: a template's size was exported" % label)
+    run(["docker", "rm", "-f", name], check=False)
+    for db in ("voidforge_dev", "_sqlx_test_probe_a", "_sqlx_test_probe_b"):
+        psql(stack, 'DROP DATABASE "%s"' % db)
+    return failures
+
+
+def check(config, label, parts=("knob", "dex", "sizes")):
     with Stack() as stack:
         failures = []
+        if "sizes" in parts:
+            failures += check_sizes(stack, config, label)
         if "knob" in parts:
             failures += check_knob(stack, config, label)
         if "dex" in parts:
@@ -307,7 +349,8 @@ def main(argv):
         print("ok: the knob exports 1000 MiB for 1000 and no point for abc, 0100 or 10'0 (the "
               "other series kept coming); dex answering, paused and gone read 2xx, timeout and "
               "unreachable, with no attribute but reason and the status class, and no URL or "
-              "error text exported")
+              "error text exported; database sizes name voidforge_dev, fold the per-test databases "
+              "into their sum, and leave the templates out")
         return 0
     if argv[1:] == ["--mutants"]:
         bad = 0
