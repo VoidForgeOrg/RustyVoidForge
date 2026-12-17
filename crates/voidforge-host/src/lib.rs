@@ -1064,7 +1064,7 @@ impl RecoverError {
     /// and field. A build mismatch names which stored sides disagreed and the seq, and the
     /// running build when it is one side; a stored build is never named, whatever its form (a
     /// row's, a header's or a record's: a form is not provenance). A snapshot header's own words
-    /// are withheld. `Display` keeps the detail for a local reader (`voidforge-replay inspect`).
+    /// are withheld. `Display` keeps the detail for a local reader (`voidforge-replay postgres`).
     /// Every variant is matched by name, so a new one must be decided here.
     #[must_use]
     pub fn telemetry(&self) -> String {
@@ -1097,7 +1097,7 @@ fn snapshot_telemetry(e: &SnapshotError) -> String {
         }
         // Recovery decodes against the row's own build, so both sides are stored text.
         SnapshotError::BuildMismatch { .. } => "its header and its row name different engine \
-             builds (both withheld; read them with voidforge-replay inspect)"
+             builds (both withheld; read them with voidforge-replay postgres)"
             .to_owned(),
         SnapshotError::Poisoned
         | SnapshotError::Encode(_)
@@ -1121,7 +1121,7 @@ fn replay_telemetry(e: &ReplayError) -> String {
         // is the record's stored text.
         ReplayError::CrossBuildRecord { seq, expected, .. } => format!(
             "record {seq} was written by another engine build than the running {expected} (the \
-             record's is withheld; read it with voidforge-replay inspect)"
+             record's is withheld; read it with voidforge-replay postgres)"
         ),
         // Their text is numbers, a record kind, fixed words and the engine's own error: no stored
         // text (Diverged's recorded and replayed values are not in its Display).
