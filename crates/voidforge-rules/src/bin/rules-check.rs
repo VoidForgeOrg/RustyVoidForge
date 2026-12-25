@@ -1,7 +1,7 @@
 //! `rules-check`: checks rule sets without running the suite (slice 72, D-088; `just rules-check`).
 //!
 //! `rules-check [PATH ...]` loads each set directory (or exact legacy file) exactly as serve and
-//! seed do, and prints its version, hash and contents, or the first problem with its file and
+//! seed do, and prints its version, hash and ids by category, or the first problem with its file and
 //! field. With no path it checks every set directory under `rules/`. Exit 0 when every set is
 //! valid and runs on today's engine, 1 otherwise, 2 on a usage error.
 //! `rules-check --lock` prints the legacy-file lines `rules/LOCK` should hold.
@@ -65,14 +65,24 @@ fn main() -> ExitCode {
                     String::new()
                 };
                 println!(
-                    "{}{alias}: ok: version {}, \"{}\", {} resources, {} buildings, {} ships; hash {}",
+                    "{}{alias}: ok: version {}, \"{}\", hash {}",
                     path.display(),
                     c.version,
                     c.name,
-                    c.resources.len(),
-                    c.buildings.len(),
-                    c.ships.len(),
                     voidforge_rules::hash::hex(&set.hash)
+                );
+                let ids = |keys: Vec<&str>| keys.join(", ");
+                println!(
+                    "  resources: {}",
+                    ids(c.resources.keys().map(|k| k.as_str()).collect())
+                );
+                println!(
+                    "  buildings: {}",
+                    ids(c.buildings.keys().map(|k| k.as_str()).collect())
+                );
+                println!(
+                    "  ships: {}",
+                    ids(c.ships.keys().map(|k| k.as_str()).collect())
                 );
             }
             Err(e) => {

@@ -2798,7 +2798,8 @@ Each entry records its date, the package that made it, the decision, the reasons
 
     Nothing is dropped. `Rules::validate` still runs on every loaded set.
   - **The crate's one file access** is `voidforge_rules::load` (`dir.rs`). Parsing stays pure: `catalog::parse_set` takes the files' text. voidforge-rules now depends on blake3 and postcard, both already in the tree for store.
-  - **`just rules-check [paths]`** checks sets without the suite.
+  - **Errors name the file where one is known**, including problems found after the merge (`ships.toml: ships.hauler.cost: unknown resource "steel"`). A problem spanning entries names the set's directory.
+  - **`just rules-check [paths]`** checks sets without the suite and prints each set's version, hash and ids by category.
 - Tested by effect:
   - the `rules/v0/` set equals the legacy `rules/v0.toml` value for value, the derived `rules/v0-fast/` equals `rules/v0-fast.toml`, and main equals v0 but for its name;
   - every set under `rules/` loads;

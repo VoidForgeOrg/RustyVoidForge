@@ -247,19 +247,38 @@ fn an_unknown_reference_is_named() {
     ));
     assert_eq!(
         message,
-        "invalid rules: ships.cargo_vessel.cost: unknown resource \"steel\""
+        "invalid rules: ships.toml: ships.cargo_vessel.cost: unknown resource \"steel\""
     );
     let message = refused(&edited("rules.toml", "drill = 1,", "deep_drill = 1,"));
-    assert!(
-        message.contains("homeworld.buildings: unknown building \"deep_drill\""),
-        "{message}"
+    assert_eq!(
+        message,
+        "invalid rules: rules.toml: homeworld.buildings: unknown building \"deep_drill\""
     );
     let message = refused(&edited(
         "buildings.toml",
         "\"10 t/h of iron_ore\"",
         "\"10 t/h of gold\"",
     ));
-    assert!(message.contains("unknown resource \"gold\""), "{message}");
+    assert!(
+        message.starts_with("invalid rules: buildings.toml: buildings.drill.extractor.extracts: unknown resource \"gold\""),
+        "{message}"
+    );
+    // An entry moved into a file of its own is named by that file.
+    let hauler = "[ships.hauler]\nname = \"Hauler\"\ncost = { steel = \"300 t\" }\nbuild_time = \"4 h\"\nspeed = \"12 u/h\"\nscore = 1\n";
+    assert_eq!(
+        refused(&with_file("hauler.toml", hauler)),
+        "invalid rules: hauler.toml: ships.hauler.cost: unknown resource \"steel\""
+    );
+    // A problem across entries names no single file; the loader names the set.
+    let message = refused(&edited(
+        "ships.toml",
+        "colonizes = true",
+        "colonizes = false",
+    ));
+    assert!(
+        message.starts_with("invalid rules: the game needs"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -669,7 +688,7 @@ fn an_invalid_set_on_disk_names_its_file_and_field() {
         message,
         format!(
             "invalid rules: {}: ships.cargo_vessel.cost: unknown resource \"steel\"",
-            dir.display()
+            dir.join("ships.toml").display()
         )
     );
     let _ = std::fs::remove_dir_all(dir);

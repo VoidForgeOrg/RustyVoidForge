@@ -408,10 +408,31 @@ pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
         }));
     }
 
-    let planet = planet.ok_or_else(|| required("planet"))?.value;
+    let planet = planet.ok_or_else(|| required("planet"))?;
     let homeworld = homeworld.ok_or_else(|| required("homeworld"))?;
-    let scoring = scoring.ok_or_else(|| required("scoring"))?.value;
+    let scoring = scoring.ok_or_else(|| required("scoring"))?;
     let worldgen = worldgen.ok_or_else(|| required("worldgen"))?;
+
+    // Where each table came from, so a problem found after the merge names its file.
+    let mut sources: BTreeMap<String, String> = BTreeMap::new();
+    for (key, file) in [
+        ("planet", &planet.file),
+        ("homeworld", &homeworld.file),
+        ("scoring", &scoring.file),
+        ("worldgen", &worldgen.file),
+    ] {
+        sources.insert(key.to_owned(), file.clone());
+    }
+    for (id, s) in &resources {
+        sources.insert(format!("resources.{id}"), s.file.clone());
+    }
+    for (id, s) in &buildings {
+        sources.insert(format!("buildings.{id}"), s.file.clone());
+    }
+    for (id, s) in &ships {
+        sources.insert(format!("ships.{id}"), s.file.clone());
+    }
+    let (planet, scoring) = (planet.value, scoring.value);
 
     let resources = convert_resources(resources)?;
     let buildings = convert_buildings(buildings)?;
@@ -430,8 +451,30 @@ pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
         homeworld,
         worldgen,
     };
-    validate(&catalog)?;
+    validate(&catalog).map_err(|e| in_its_file(e, &sources))?;
     Ok(Set::Full(catalog))
+}
+
+/// Names the file of the table a problem is about (`ships.hauler.cost: ...` is about
+/// `ships.hauler`), when the problem names one table. A problem spanning entries, such as a
+/// resource made from two inputs, keeps no file, and the loader names the set.
+fn in_its_file(mut e: CatalogError, sources: &BTreeMap<String, String>) -> CatalogError {
+    if e.file.is_none() {
+        let path = e.problem.split([':', ' ']).next().unwrap_or("");
+        let found = sources
+            .iter()
+            .filter(|(key, _)| {
+                path == key.as_str()
+                    || path
+                        .strip_prefix(key.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+            .max_by_key(|(key, _)| key.len());
+        if let Some((_, file)) = found {
+            e.file = Some(file.clone());
+        }
+    }
+    e
 }
 
 fn field<T>(file: &str, path: &str, result: Result<T, String>) -> Result<T, CatalogError> {
