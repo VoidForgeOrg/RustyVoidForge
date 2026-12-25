@@ -860,3 +860,28 @@ fn rules_check_shows_every_value_as_converted() {
         "1,200 kg".to_owned()
     )));
 }
+
+#[test]
+fn a_directory_in_a_set_is_refused_and_named() {
+    let dir = scratch("subdir");
+    for (name, text) in V0_SET {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    // A dot-directory (tool state) is skipped.
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    assert!(load(&dir).is_ok());
+    std::fs::create_dir_all(dir.join("more")).unwrap();
+    std::fs::write(
+        dir.join("more/ships.toml"),
+        "[ships.scout]\nname = \"Scout\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        load(&dir).unwrap_err().to_string(),
+        format!(
+            "{}: a directory in a set: a set is flat, its *.toml files directly in it; move them up or out",
+            dir.join("more").display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

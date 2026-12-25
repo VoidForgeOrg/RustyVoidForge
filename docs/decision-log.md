@@ -2800,7 +2800,7 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **The crate's one file access** is `voidforge_rules::load` (`dir.rs`). Parsing stays pure: `catalog::parse_set` takes the files' text. voidforge-rules now depends on blake3 and postcard, both already in the tree for store.
   - **Errors name the file where one is known**, including problems found after the merge (`ships.toml: ships.hauler.cost: unknown resource "steel"`). A problem spanning entries names the set's directory.
   - **Numbers group digits strictly.** After a first group of one to three digits, each `,` or `_` is followed by exactly three digits, with one kind per number, so a decimal comma ("2,5 t") is refused instead of read as 25 t (review-r1's R1-1).
-  - **A set holds only `*.toml` files.** Any other regular file in it is refused and named, so a misnamed file is never silently left out; dotfiles (editor files) and `README*` are skipped (R1-2).
+  - **A set holds only `*.toml` files.** Any other regular file in it is refused and named, so a misnamed file is never silently left out; dotfiles (editor files) and `README*` are skipped (R1-2). A subdirectory is refused the same way, since a set is flat (R1-4).
   - **`just rules-check [paths]`** checks sets without the suite and prints each set's version, hash, ids by category, and every value as it was converted (`buildings.shipyard.cost.iron_ingot = 1,200 t`).
   - **A known residual:** "1.200 t" is a valid number, 1.2 t, and cannot be refused; rules-check shows it as `1,200 kg`, which is how Tom catches it.
 - Tested by effect:

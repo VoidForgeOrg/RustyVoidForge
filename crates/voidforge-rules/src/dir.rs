@@ -49,15 +49,24 @@ fn io(path: &Path, e: impl std::fmt::Display) -> Error {
 /// Reads every `*.toml` file directly in `dir`, as `(file name, text)`, by name.
 ///
 /// Any other file in a set is refused and named, so a misnamed file (`hauler.tml`) cannot be
-/// silently left out. Dotfiles (editor swap and backup files) and `README*` are skipped, and so
-/// are directories.
+/// silently left out, and so is a subdirectory (a set is flat: `more/ships.toml` would otherwise
+/// never be read). Dotfiles and dot-directories (editor and tool state) and `README*` are skipped.
 pub fn read_set_files(dir: &Path) -> Result<Vec<(String, String)>, Error> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
         let entry = entry.map_err(|e| io(dir, e))?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !path.is_file() || name.starts_with('.') || name.starts_with("README") {
+        if name.starts_with('.') || name.starts_with("README") {
+            continue;
+        }
+        if path.is_dir() {
+            return Err(Error::Io(format!(
+                "{}: a directory in a set: a set is flat, its *.toml files directly in it; move them up or out",
+                path.display()
+            )));
+        }
+        if !path.is_file() {
             continue;
         }
         if !path.extension().is_some_and(|x| x == "toml") {
