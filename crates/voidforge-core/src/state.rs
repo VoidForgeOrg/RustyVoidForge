@@ -13,10 +13,13 @@
 //! D-023). The solver and fleets act on it from their own modules; commands come later.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::key::Key;
 use crate::quantity::Quantity;
+use crate::rules::{Role, Rules};
 
 /// An external player ID: the 128 bits of the player's UUIDv7, assigned at sign-up outside the
 /// core and logged with the Join game command.
@@ -86,14 +89,10 @@ pub struct Planet {
     pub owner: Option<PlayerId>,
     /// Identical building slots.
     pub slots: u32,
-    /// Iron Ore storage capacity in grams.
-    pub ore_cap_g: i64,
-    /// Iron Ingot storage capacity in grams.
-    pub ingot_cap_g: i64,
-    /// Iron Ore in storage.
-    pub ore: Quantity,
-    /// Iron Ingots in storage.
-    pub ingots: Quantity,
+    /// Storage capacity per resource, in grams, fixed when the planet was made.
+    pub caps: BTreeMap<Key, i64>,
+    /// What is in storage, per resource: one stock for each resource of the rules.
+    pub stocks: BTreeMap<Key, Quantity>,
     /// Buildings on the planet, counting those under construction or being demolished.
     pub buildings: BTreeSet<BuildingId>,
     /// Ships on the planet's roster, any owner's.
@@ -116,30 +115,72 @@ pub struct ScheduledEvent {
     pub version: u64,
 }
 
-/// Drill, Refinery or Shipyard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum BuildingKind {
-    /// Extracts Iron Ore.
-    Drill,
-    /// Turns Iron Ore into Iron Ingots.
-    Refinery,
-    /// Builds ships.
-    Shipyard,
+/// A building's kind: its id in the rules, whose role says what it does (D-091).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BuildingKind(pub Key);
+
+/// A ship's kind: its id in the rules, whose capabilities say what it can do (D-091).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ShipKind(pub Key);
+
+impl fmt::Debug for BuildingKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
-/// Where a building is in its life.
+impl fmt::Display for BuildingKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Debug for ShipKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl fmt::Display for ShipKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// One resource of a build's cost: what has been delivered toward it. A build keeps the terms it
+/// started with, so a later rules change does not alter it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Delivery {
+    /// Delivered so far, with the rate it arrives at.
+    pub delivered: Quantity,
+    /// The total cost of this resource, fixed when the build started.
+    pub cost_g: i64,
+    /// The rated delivery rate, cost over build time, fixed when the build started.
+    pub rated_g_per_h: i64,
+}
+
+impl Delivery {
+    /// Whether this resource is fully delivered.
+    #[must_use]
+    pub fn done(&self) -> bool {
+        self.delivered.value_g() >= self.cost_g
+    }
+}
+
+/// A build's deliveries, one per resource of its cost; it completes when every one is done.
+pub type Deliveries = BTreeMap<Key, Delivery>;
+
+/// Where a building is in its life.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum BuildingState {
-    /// Being built: ingots delivered so far, toward its cost. The build keeps the terms it
-    /// started with, so a later rules change does not alter it.
+    /// Being built: what has been delivered toward each resource of its cost.
     UnderConstruction {
-        /// Ingots delivered, with the rate they arrive at.
-        delivered: Quantity,
-        /// The total cost, fixed when construction started.
-        cost_g: i64,
-        /// The rated delivery rate, cost over build time, fixed when construction started.
-        rated_g_per_h: i64,
+        /// One delivery per resource of the cost.
+        parts: Deliveries,
     },
     /// Working.
     Operational,
@@ -151,7 +192,7 @@ pub enum BuildingState {
 }
 
 /// A building on a planet. Slots are identical, so it has no slot index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Building {
     /// Its ID.
@@ -164,15 +205,6 @@ pub struct Building {
     pub state: BuildingState,
 }
 
-/// Colony Ship or Cargo Vessel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ShipKind {
-    /// Colonizes an unowned planet; consumed on use.
-    ColonyShip,
-    /// Carries cargo.
-    CargoVessel,
-}
-
 /// Whether a ship build is drawing ingots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShipBuildStatus {
@@ -183,7 +215,7 @@ pub enum ShipBuildStatus {
 }
 
 /// A ship being built at a Shipyard. A Shipyard's queue is its ship builds in ID order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShipBuild {
     /// Its ID; queue order follows it.
@@ -192,12 +224,8 @@ pub struct ShipBuild {
     pub shipyard: BuildingId,
     /// The ship it will be.
     pub kind: ShipKind,
-    /// Ingots delivered, with the rate they arrive at.
-    pub delivered: Quantity,
-    /// The total cost, fixed when the build was queued.
-    pub cost_g: i64,
-    /// The rated delivery rate, cost over build time, fixed when the build was queued.
-    pub rated_g_per_h: i64,
+    /// One delivery per resource of the cost, on the terms the build was queued with.
+    pub parts: Deliveries,
     /// Active or waiting.
     pub status: ShipBuildStatus,
 }
@@ -267,14 +295,40 @@ pub enum FleetState {
     },
 }
 
-/// Cargo carried as fleet totals per resource.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Cargo {
-    /// Iron Ore aboard, in grams.
-    pub ore_g: i64,
-    /// Iron Ingots aboard, in grams.
-    pub ingots_g: i64,
+/// Cargo carried as fleet totals per resource, in grams. A resource not named is 0; a zero
+/// amount is never stored, so equal cargo is equal maps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Cargo(BTreeMap<Key, i64>);
+
+impl Cargo {
+    /// Cargo of these amounts, zeros dropped.
+    pub fn new(amounts: impl IntoIterator<Item = (Key, i64)>) -> Self {
+        Self(amounts.into_iter().filter(|(_, g)| *g != 0).collect())
+    }
+
+    /// Grams of `resource` aboard.
+    #[must_use]
+    pub fn get(&self, resource: Key) -> i64 {
+        self.0.get(&resource).copied().unwrap_or(0)
+    }
+
+    /// Whether nothing is aboard.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Every nonzero amount, in resource order.
+    pub fn iter(&self) -> impl Iterator<Item = (Key, i64)> + '_ {
+        self.0.iter().map(|(k, g)| (*k, *g))
+    }
+
+    /// The total mass aboard, or `None` past 64 bits.
+    #[must_use]
+    pub fn total_g(&self) -> Option<i64> {
+        self.0.values().try_fold(0i64, |sum, g| sum.checked_add(*g))
+    }
 }
 
 /// Ships traveling together. Speed and capacity derive from its ships and the rules.
@@ -394,6 +448,72 @@ pub struct World {
     /// The first scheduling error inside the current advance; it stops the advance even if the
     /// step that hit it carried on.
     fault: Option<EngineError>,
+    /// The planets solved at the current instant, and how often: the same-instant re-solve cap
+    /// (RULING-11). Never serialized.
+    solves: SolvesAt,
+}
+
+/// Solves per planet at one instant.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SolvesAt {
+    at_ms: i64,
+    limit: usize,
+    counts: BTreeMap<PlanetId, usize>,
+}
+
+impl World {
+    /// Counts a solve of `planet` at world time, and fails past the cap (RULING-11 (2)).
+    ///
+    /// Only solves inside an advance count; a command's solve is one per command. The cap is
+    /// one solve for the planet's own change plus two per fleet, its arrival and its return.
+    /// Every solve schedules strictly after now (the NotAfterNow guard), so within an instant
+    /// only entries already due can re-solve a planet: its own change entry, and the fleets
+    /// arriving at or returning to it. No step creates a fleet, so the world's fleet count
+    /// bounds those. The engine never reaches the cap; passing it is a bug, reported as
+    /// [`EngineError::ResolveLoop`], never clamped.
+    pub(crate) fn count_solve(&mut self, planet: PlanetId) -> Result<(), EngineError> {
+        if !self.advancing {
+            return Ok(());
+        }
+        self.begin_instant();
+        let count = self.solves.counts.entry(planet).or_insert(0);
+        // At most the cap plus one before the check below fails (D-032).
+        *count = count.strict_add(1);
+        let (solves, limit) = (*count, self.solves.limit);
+        if solves > limit {
+            return Err(EngineError::ResolveLoop {
+                planet,
+                at_ms: self.time_ms,
+                solves,
+                limit,
+            });
+        }
+        Ok(())
+    }
+
+    /// Marks an advance as running, for tests of what only counts inside one.
+    #[cfg(test)]
+    pub(crate) fn set_advancing(&mut self, advancing: bool) {
+        self.advancing = advancing;
+    }
+
+    /// Forgets the counts, so an advance counts afresh: commands between advances can add fleets.
+    pub(crate) fn reset_solves(&mut self) {
+        self.solves = SolvesAt::default();
+    }
+
+    /// Starts counting a new instant, if world time moved: the limit is fixed from the fleets
+    /// at the instant's start, since colonizing can remove fleets during it.
+    pub(crate) fn begin_instant(&mut self) {
+        if self.solves.at_ms != self.time_ms || self.solves.limit == 0 {
+            self.solves = SolvesAt {
+                at_ms: self.time_ms,
+                // Counts of fleets held in memory (D-032).
+                limit: self.fleets.len().strict_mul(2).strict_add(1),
+                counts: BTreeMap::new(),
+            };
+        }
+    }
 }
 
 /// Whether a queue entry still stands for its entity's current schedule.
@@ -449,6 +569,7 @@ impl World {
             poisoned: false,
             advancing: false,
             fault: None,
+            solves: SolvesAt::default(),
         }
     }
 
@@ -507,6 +628,83 @@ impl World {
     }
 
     /// A planet's stored next event is at its version, after world time and in the queue.
+    /// Checks that the world fits `rules` (D-091): every planet has a stock and a cap for exactly
+    /// the rules' resources, every building and ship is of a kind the rules have, every build's
+    /// deliveries are for resources the rules have, ship builds stand at shipyards, and cargo is
+    /// of known resources. [`World::check_links`] checks the world on its own.
+    ///
+    /// # Errors
+    /// [`StateError::Link`], naming what does not fit.
+    pub fn check_against(&self, rules: &Rules) -> Result<(), StateError> {
+        let link = |m: String| Err(StateError::Link(m));
+        let known = |r: &Key| rules.resources.contains_key(r);
+        for p in self.planets.values() {
+            if p.stocks.keys().ne(rules.resources.keys()) {
+                return link(format!(
+                    "planet {}: its stocks are not the rules' resources",
+                    p.id.0
+                ));
+            }
+        }
+        for b in self.buildings.values() {
+            if !rules.buildings.contains_key(&b.kind) {
+                return link(format!(
+                    "building {}: the rules have no building \"{}\"",
+                    b.id.0, b.kind
+                ));
+            }
+            if let BuildingState::UnderConstruction { parts } = &b.state
+                && !parts.keys().all(known)
+            {
+                return link(format!(
+                    "building {}: a delivery of a resource the rules don't have",
+                    b.id.0
+                ));
+            }
+        }
+        for build in self.ship_builds.values() {
+            if !rules.ships.contains_key(&build.kind) {
+                return link(format!(
+                    "ship build {}: the rules have no ship \"{}\"",
+                    build.id.0, build.kind
+                ));
+            }
+            if !build.parts.keys().all(known) {
+                return link(format!(
+                    "ship build {}: a delivery of a resource the rules don't have",
+                    build.id.0
+                ));
+            }
+            let yard = self.buildings.get(&build.shipyard).map(|b| b.kind);
+            let is_yard = yard
+                .and_then(|k| rules.buildings.get(&k))
+                .is_some_and(|spec| matches!(spec.role, Role::Shipyard { .. }));
+            if !is_yard {
+                return link(format!(
+                    "ship build {}: building {} is not a shipyard",
+                    build.id.0, build.shipyard.0
+                ));
+            }
+        }
+        for ship in self.ships.values() {
+            if !rules.ships.contains_key(&ship.kind) {
+                return link(format!(
+                    "ship {}: the rules have no ship \"{}\"",
+                    ship.id.0, ship.kind
+                ));
+            }
+        }
+        for fleet in self.fleets.values() {
+            if !fleet.cargo.iter().all(|(r, _)| known(&r)) {
+                return link(format!(
+                    "fleet {}: cargo of a resource the rules don't have",
+                    fleet.id.0
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_planet_schedule(&self, planet: &Planet) -> Result<(), StateError> {
         let Some(next) = planet.next_event else {
             return Ok(());
@@ -634,7 +832,13 @@ impl World {
                     planet.id.0
                 )));
             }
-            for (name, stock) in [("ore", planet.ore), ("ingots", planet.ingots)] {
+            if planet.stocks.keys().ne(planet.caps.keys()) {
+                return Err(link(format!(
+                    "planet {}: its stocks and its caps name different resources",
+                    planet.id.0
+                )));
+            }
+            for (name, stock) in &planet.stocks {
                 if stock.checkpoint_ms() > self.time_ms {
                     return Err(link(format!(
                         "planet {}: {name} checkpoint {} is after world time {}",
@@ -692,11 +896,9 @@ impl World {
                     build.id.0, build.shipyard.0
                 ))
             })?;
-            if shipyard.kind != BuildingKind::Shipyard
-                || shipyard.state != BuildingState::Operational
-            {
+            if shipyard.state != BuildingState::Operational {
                 return Err(link(format!(
-                    "ship build {}: building {} is not an operational Shipyard",
+                    "ship build {}: building {} is not operational",
                     build.id.0, shipyard.id.0
                 )));
             }
@@ -763,9 +965,9 @@ impl World {
                     )));
                 }
             }
-            if fleet.cargo.ore_g < 0 || fleet.cargo.ingots_g < 0 {
+            if fleet.cargo.iter().any(|(_, g)| g <= 0) {
                 return Err(link(format!(
-                    "fleet {}: negative cargo {:?}",
+                    "fleet {}: cargo {:?} has an amount that is not positive",
                     fleet.id.0, fleet.cargo
                 )));
             }
@@ -910,6 +1112,7 @@ impl TryFrom<WorldData> for World {
             poisoned: false,
             advancing: false,
             fault: None,
+            solves: SolvesAt::default(),
         };
         world.check_links()?;
         Ok(world)

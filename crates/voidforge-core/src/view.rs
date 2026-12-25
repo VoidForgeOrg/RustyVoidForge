@@ -8,13 +8,16 @@
 //! Past that it is [`ViewError::Stale`], never a silently wrong projection. Score is computed
 //! from the projection at t and never stored.
 
+use std::collections::BTreeMap;
+
 use crate::fleet::distance;
+use crate::key::Key;
 use crate::quantity::Quantity;
 use crate::rules::{MassPoints, Rules};
 use crate::solver::{FlowLabel, planet_flows};
 use crate::state::{
-    BuildingId, BuildingKind, BuildingState, Cargo, EngineError, FleetId, FleetState, Mission,
-    PlanetId, PlayerId, Position, ShipBuildId, ShipBuildStatus, ShipId, ShipKind, World,
+    BuildingId, BuildingKind, BuildingState, Cargo, Deliveries, EngineError, FleetId, FleetState,
+    Mission, PlanetId, PlayerId, Position, ShipBuildId, ShipBuildStatus, ShipId, ShipKind, World,
 };
 
 /// What to view.
@@ -118,21 +121,24 @@ pub enum BuildingStatus {
     },
 }
 
-/// Progress of a build (a construction or a ship build) at the view's time.
+/// Progress of a build (a construction or a ship build) at the view's time, over every resource
+/// of its cost: the grams delivered and the cost are summed, and it completes when the last
+/// resource does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// Ingots delivered at `as_of`.
+    /// Grams delivered at `as_of`, every resource together.
     pub delivered_g: i64,
-    /// The total cost.
+    /// The total cost, every resource together.
     pub cost_g: i64,
-    /// The delivery rate until `valid_until`.
+    /// The delivery rate until `valid_until`, every resource together.
     pub rate_g_per_h: i64,
-    /// When it completes at the current rate, exactly; `None` while nothing flows.
+    /// When it completes at the current rates, exactly; `None` while a resource still owed has
+    /// nothing flowing.
     pub eta_ms: Option<i64>,
 }
 
 /// A building on a planet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildingView {
     /// Its ID.
     pub id: BuildingId,
@@ -178,10 +184,8 @@ pub struct PlanetView {
     pub as_of: i64,
     /// The view is exact before this: the planet's next event or the first fleet arriving.
     pub valid_until: Option<i64>,
-    /// Iron Ore.
-    pub ore: StockView,
-    /// Iron Ingots.
-    pub ingots: StockView,
+    /// Its stocks, by resource.
+    pub stocks: BTreeMap<Key, StockView>,
     /// Its buildings, by ID.
     pub buildings: Vec<BuildingView>,
     /// Its Shipyards' builds, by ID.
@@ -357,7 +361,7 @@ impl World {
                         Ok(FleetView {
                             id: f.id,
                             ships: f.ships.iter().map(|s| (*s, self.ships[s].kind)).collect(),
-                            cargo: f.cargo,
+                            cargo: f.cargo.clone(),
                             capacity_g: self.fleet_capacity(f.id, rules)?,
                             speed_du_per_h: self.fleet_speed(f.id, rules)?,
                             state: f.state,
@@ -481,40 +485,63 @@ impl World {
                 error,
             })
         };
-        let stock = |q: Quantity, cap_g| {
+        let stock = |q: Quantity, cap_g: i64| {
             Ok::<_, EngineError>(StockView {
                 amount_g: quantity(q, planet.0)?,
                 rate_g_per_h: q.rate_g_per_h(),
                 cap_g,
             })
         };
-        let progress = |q: Quantity, cost_g: i64, entity: u64| {
-            let eta_ms = q
-                .rising_crossing(cost_g)
-                .map_err(|error| EngineError::Quantity {
-                    planet,
-                    entity,
-                    error,
-                })?;
+        let progress = |parts: &Deliveries, entity: u64| {
+            let over = || EngineError::RateOutOfRange {
+                planet,
+                what: "build progress",
+            };
+            let (mut delivered_g, mut cost_g, mut rate_g_per_h) = (0i64, 0i64, 0i64);
+            let mut eta: Option<Option<i64>> = Some(None);
+            for part in parts.values() {
+                let q = part.delivered;
+                delivered_g = delivered_g
+                    .checked_add(quantity(q, entity)?)
+                    .ok_or_else(over)?;
+                cost_g = cost_g.checked_add(part.cost_g).ok_or_else(over)?;
+                rate_g_per_h = rate_g_per_h
+                    .checked_add(q.rate_g_per_h())
+                    .ok_or_else(over)?;
+                if part.done() {
+                    continue;
+                }
+                let at = q
+                    .rising_crossing(part.cost_g)
+                    .map_err(|error| EngineError::Quantity {
+                        planet,
+                        entity,
+                        error,
+                    })?
+                    .filter(|_| q.rate_g_per_h() > 0);
+                // The build completes at the latest part; a part that never does stops it.
+                eta = match (eta, at) {
+                    (Some(latest), Some(at)) => Some(Some(latest.map_or(at, |l: i64| l.max(at)))),
+                    _ => None,
+                };
+            }
             Ok::<_, EngineError>(Progress {
-                delivered_g: quantity(q, entity)?,
+                delivered_g,
                 cost_g,
-                rate_g_per_h: q.rate_g_per_h(),
-                eta_ms: eta_ms.filter(|_| q.rate_g_per_h() > 0),
+                rate_g_per_h,
+                eta_ms: eta.flatten(),
             })
         };
         let mut buildings = Vec::new();
         for id in &p.buildings {
             let b = &self.buildings[id];
-            let (status, progress) = match b.state {
-                BuildingState::UnderConstruction {
-                    delivered, cost_g, ..
-                } => (
+            let (status, progress) = match &b.state {
+                BuildingState::UnderConstruction { parts } => (
                     BuildingStatus::UnderConstruction,
-                    Some(progress(delivered, cost_g, id.0)?),
+                    Some(progress(parts, id.0)?),
                 ),
                 BuildingState::Operational => (BuildingStatus::Operational, None),
-                BuildingState::Demolishing { ends_at_ms } => {
+                &BuildingState::Demolishing { ends_at_ms } => {
                     (BuildingStatus::Demolishing { ends_at_ms }, None)
                 }
             };
@@ -535,7 +562,7 @@ impl World {
                     kind: s.kind,
                     status: s.status,
                     label: flows.ship_builds.get(&s.id).map(|f| f.label),
-                    progress: progress(s.delivered, s.cost_g, s.id.0)?,
+                    progress: progress(&s.parts, s.id.0)?,
                 });
             }
         }
@@ -546,8 +573,11 @@ impl World {
             slots: p.slots,
             as_of: t,
             valid_until,
-            ore: stock(p.ore, p.ore_cap_g)?,
-            ingots: stock(p.ingots, p.ingot_cap_g)?,
+            stocks: p
+                .stocks
+                .iter()
+                .map(|(r, q)| Ok((*r, stock(*q, p.caps.get(r).copied().unwrap_or(0))?)))
+                .collect::<Result<_, EngineError>>()?,
             buildings,
             ship_builds,
             roster: p
@@ -566,16 +596,9 @@ impl World {
     /// demolition begins (Tom's decision, D-039).
     /// Never stored. `t` must be one at which the player's view is valid.
     pub fn score(&self, player: PlayerId, t: i64, rules: &Rules) -> Result<i64, ViewError> {
-        let specs = &rules.scoring;
-        let points = |kind: BuildingKind| match kind {
-            BuildingKind::Drill => specs.drill,
-            BuildingKind::Refinery => specs.refinery,
-            BuildingKind::Shipyard => specs.shipyard,
-        };
-        let ship_points = |kind: ShipKind| match kind {
-            ShipKind::ColonyShip => specs.colony_ship,
-            ShipKind::CargoVessel => specs.cargo_vessel,
-        };
+        // A kind the rules don't have scores nothing; check_against refuses such a world.
+        let points = |kind: BuildingKind| rules.buildings.get(&kind).map_or(0, |b| b.score);
+        let ship_points = |kind: ShipKind| rules.ships.get(&kind).map_or(0, |s| s.score);
         let read = |q: Quantity, planet: PlanetId, entity: u64| {
             q.value_at(t)
                 .map(i128::from)
@@ -598,17 +621,34 @@ impl World {
                 .ok_or_else(over)
         };
         let mut total: i128 = 0;
-        let (mut ore, mut ingots): (i128, i128) = (0, 0);
+        // Grams per resource, held and aboard, totalled before rounding.
+        let mut held: BTreeMap<Key, i128> = BTreeMap::new();
+        let mut hold = |r: Key, grams: i128| -> Result<(), ViewError> {
+            let sum = held.entry(r).or_insert(0);
+            *sum = add(*sum, grams)?;
+            Ok(())
+        };
+        // Partial credit over every resource of a build: points × Σ delivered ÷ Σ cost.
+        let build_partial = |points: i64, parts: &Deliveries, planet: PlanetId, entity: u64| {
+            let mut delivered: i128 = 0;
+            let mut cost: i64 = 0;
+            for part in parts.values() {
+                delivered = add(delivered, read(part.delivered, planet, entity)?)?;
+                cost = cost.checked_add(part.cost_g).ok_or_else(over)?;
+            }
+            partial(points, delivered, cost)
+        };
         for p in self.planets.values().filter(|p| p.owner == Some(player)) {
-            total = add(total, i128::from(specs.planet))?;
-            ore = add(ore, read(p.ore, p.id, p.id.0)?)?;
-            ingots = add(ingots, read(p.ingots, p.id, p.id.0)?)?;
+            total = add(total, i128::from(rules.planet_score))?;
+            for (r, q) in &p.stocks {
+                hold(*r, read(*q, p.id, p.id.0)?)?;
+            }
             for id in &p.buildings {
                 let b = &self.buildings[id];
-                let points = match b.state {
-                    BuildingState::UnderConstruction {
-                        delivered, cost_g, ..
-                    } => partial(points(b.kind), read(delivered, p.id, id.0)?, cost_g)?,
+                let points = match &b.state {
+                    BuildingState::UnderConstruction { parts } => {
+                        build_partial(points(b.kind), parts, p.id, id.0)?
+                    }
                     BuildingState::Operational => i128::from(points(b.kind)),
                     BuildingState::Demolishing { .. } => 0,
                 };
@@ -616,8 +656,10 @@ impl World {
             }
             for s in self.ship_builds.values() {
                 if p.buildings.contains(&s.shipyard) {
-                    let delivered = read(s.delivered, p.id, s.id.0)?;
-                    total = add(total, partial(ship_points(s.kind), delivered, s.cost_g)?)?;
+                    total = add(
+                        total,
+                        build_partial(ship_points(s.kind), &s.parts, p.id, s.id.0)?,
+                    )?;
                 }
             }
         }
@@ -625,8 +667,9 @@ impl World {
             total = add(total, i128::from(ship_points(ship.kind)))?;
         }
         for f in self.fleets.values().filter(|f| f.owner == player) {
-            ore = add(ore, i128::from(f.cargo.ore_g))?;
-            ingots = add(ingots, i128::from(f.cargo.ingots_g))?;
+            for (r, grams) in f.cargo.iter() {
+                hold(r, i128::from(grams))?;
+            }
         }
         // Once per resource: grams × points ÷ grams per point, rounded down (per_g is positive).
         let mass = |grams: i128, m: MassPoints| {
@@ -635,8 +678,12 @@ impl World {
                 .and_then(|x| x.checked_div(i128::from(m.per_g)))
                 .ok_or_else(over)
         };
-        total = add(total, mass(ore, specs.ore)?)?;
-        total = add(total, mass(ingots, specs.ingots)?)?;
+        // Every resource the rules score, in id order; one they don't have scores nothing.
+        for (r, grams) in held {
+            if let Some(spec) = rules.resources.get(&r) {
+                total = add(total, mass(grams, spec.score)?)?;
+            }
+        }
         i64::try_from(total).map_err(|_| ViewError::ScoreOutOfRange)
     }
 }

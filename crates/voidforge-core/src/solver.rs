@@ -1,24 +1,26 @@
 //! The per-planet solver, part 1: flows (Architectural Design, Per-planet solver, Flows, Halted
-//! and throttled; decision log D-025).
+//! and throttled; decision log D-025), on the forest solver since slice 72 PR 2b (D-090, D-091).
 //!
-//! [`planet_flows`] computes a planet's flows from its state at world time, in the
-//! architecture's order: Drill output e, Refinery demand q, Refinery intake A, ingot output O,
-//! ingot consumers, Drill actual, then net rates. Every division rounds down. Operational
-//! Drills and Refineries take their rates from the rules; builds use the start terms they
-//! store (D-022). Labels are derived here and never stored.
+//! [`planet_network`] turns a planet into a [`forest::Network`]: one stock per resource, classed
+//! empty, normal or full; an extractor for each operational building with that role, a converter
+//! for each with that role, and a draw for every resource still owed to a construction or an
+//! active ship build. [`planet_flows`] solves it and labels every building and build. Operational
+//! buildings take their rates from the rules; builds use the start terms they store (D-022).
+//! Labels are derived here and never stored.
 //!
 //! [`World::solve_planet`] is the solve itself (steps 1 to 5): bring every quantity to now,
-//! snapping crossings due now; refuse transitions, which are P1.7's; solve the flows; set net
-//! rates; schedule the earliest crossing or timer. [`Solver`] is the production steps: it runs the
-//! solve for each `PlanetChange` (D-025) and the fleet arrivals and returns of [`crate::fleet`]
-//! (D-027).
+//! snapping crossings due now; apply the transitions due now; solve the flows; set net rates;
+//! schedule the earliest crossing or timer. [`Solver`] is the production steps: it runs the solve
+//! for each `PlanetChange` (D-025) and the fleet arrivals and returns of [`crate::fleet`] (D-027).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::forest::{self, Class, Converter, Draw, Extractor, ForestError, Network, StockFlow};
+use crate::key::Key;
 use crate::quantity::Quantity;
-use crate::rules::Rules;
+use crate::rules::{Role, Rules};
 use crate::state::{
-    Building, BuildingId, BuildingKind, BuildingState, DomainEvent, EngineError, FleetId, Planet,
+    Building, BuildingId, BuildingState, Deliveries, DomainEvent, EngineError, FleetId, Planet,
     PlanetId, Ship, ShipBuild, ShipBuildId, ShipBuildStatus, ShipId, ShipLocation, StateError,
     Steps, World,
 };
@@ -65,28 +67,24 @@ impl Flow {
 /// A planet's flows at one instant, all in grams per hour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanetFlows {
-    /// e: rated extraction summed over operational Drills.
-    pub drill_output: i64,
-    /// q: rated intake summed over operational Refineries.
-    pub refinery_demand: i64,
-    /// A = min(q, ore limit, ingot limit).
-    pub refinery_intake: i64,
-    /// O = ingots per ore × A.
-    pub ingot_output: i64,
-    /// Rated demand summed over constructions and active ship builds.
-    pub ingot_demand: i64,
-    /// Ingots delivered to those consumers in total.
-    pub ingots_delivered: i64,
-    /// min(e, A) when the ore stock is full, otherwise e.
-    pub drill_actual: i64,
-    /// Ore stock net rate: Drill actual − A.
-    pub ore_net: i64,
-    /// Ingot stock net rate: O − ingots delivered.
-    pub ingot_net: i64,
-    /// Operational Drills, Refineries and Shipyards, and constructions.
+    /// Each stock's demand, claim, grant, production, outflow, discard and net rate.
+    pub stocks: BTreeMap<Key, StockFlow>,
+    /// Operational extractors (what they extract), converters (what they take in) and
+    /// shipyards (what their active builds are delivered), and constructions (what they are
+    /// delivered, over every resource still owed).
     pub buildings: BTreeMap<BuildingId, Flow>,
-    /// Active ship builds: what each is delivered.
+    /// Active ship builds: what each is delivered, over every resource still owed.
     pub ship_builds: BTreeMap<ShipBuildId, Flow>,
+    /// What each construction or active build is delivered of each resource still owed.
+    pub deliveries: BTreeMap<(u64, Key), i64>,
+}
+
+impl PlanetFlows {
+    /// The net rate of `resource`'s stock, 0 if the planet has none.
+    #[must_use]
+    pub fn net(&self, resource: Key) -> i64 {
+        self.stocks.get(&resource).map_or(0, |s| s.net)
+    }
 }
 
 /// Splits `supply` among consumers given as (entity ID, demand): equal shares capped at
@@ -128,25 +126,133 @@ pub fn even_split(supply: i64, demands: &[(u64, i64)]) -> Vec<i64> {
 }
 
 /// The flows of `planet` at world time, from its stored state and `rules`. Fails if the planet
-/// does not exist, a stock cannot be read at world time, or a total rate leaves 64 bits
-/// ([`EngineError::RateOutOfRange`], never a panic or a wrapped value).
+/// does not exist, a stock cannot be read at world time, a kind is not in the rules, or a total
+/// rate leaves 64 bits ([`EngineError::RateOutOfRange`], never a panic or a wrapped value).
 pub fn planet_flows(
     world: &World,
     planet: PlanetId,
     rules: &Rules,
 ) -> Result<PlanetFlows, EngineError> {
+    let amounts = stock_amounts(world, planet, world.time_ms)?;
+    flows_with(world, planet, rules, &amounts)
+}
+
+/// The planet's stocks read at `time_ms`.
+fn stock_amounts(
+    world: &World,
+    planet: PlanetId,
+    time_ms: i64,
+) -> Result<BTreeMap<Key, i64>, EngineError> {
     let p = world
         .planets
         .get(&planet)
         .ok_or_else(|| StateError::Link(format!("flows: planet {} does not exist", planet.0)))?;
-    let now = world.time_ms;
-    let read = |q: Quantity, what: &str| {
-        q.value_at(now)
-            .map_err(|e| StateError::Link(format!("flows: planet {} {what}: {e}", planet.0)))
+    p.stocks
+        .iter()
+        .map(|(r, q)| {
+            q.value_at(time_ms).map(|v| (*r, v)).map_err(|e| {
+                StateError::Link(format!("flows: planet {} {r}: {e}", planet.0)).into()
+            })
+        })
+        .collect()
+}
+
+/// The planet as a forest network at world time: its stocks classed by their amounts, its
+/// operational extractors and converters, and a draw for each resource still owed to a
+/// construction or an active build at an operational shipyard (D-091). Ids are the buildings'
+/// and builds' entity IDs. The engine solves exactly this network.
+///
+/// # Errors
+/// A stock that can't be read now, or a building whose kind the rules don't have.
+pub fn planet_network(
+    world: &World,
+    planet: PlanetId,
+    rules: &Rules,
+) -> Result<Network<Key>, EngineError> {
+    let amounts = stock_amounts(world, planet, world.time_ms)?;
+    network_with(world, planet, rules, &amounts).map(|(n, _)| n)
+}
+
+/// A draw for each resource of `parts` not yet delivered in full.
+fn owed(id: u64, parts: &Deliveries, draws: &mut Vec<Draw<Key>>) {
+    for (r, part) in parts {
+        if !part.done() {
+            draws.push(Draw {
+                id,
+                resource: *r,
+                rated_g_per_h: part.rated_g_per_h,
+            });
+        }
+    }
+}
+
+/// The network of an existing planet whose stocks hold `amounts`, and its operational
+/// shipyards.
+fn network_with(
+    world: &World,
+    planet: PlanetId,
+    rules: &Rules,
+    amounts: &BTreeMap<Key, i64>,
+) -> Result<(Network<Key>, Vec<BuildingId>), EngineError> {
+    let p = &world.planets[&planet];
+    let stocks = amounts
+        .iter()
+        .map(|(r, &v)| (*r, Class::of(v, p.caps.get(r).copied().unwrap_or(0))))
+        .collect();
+    let mut n = Network {
+        stocks,
+        extractors: Vec::new(),
+        converters: Vec::new(),
+        draws: Vec::new(),
     };
-    let ore = read(p.ore, "ore")?;
-    let ingots = read(p.ingots, "ingots")?;
-    flows_with(world, planet, rules, ore, ingots)
+    let mut shipyards = Vec::new();
+    for id in &p.buildings {
+        let b = &world.buildings[id];
+        match &b.state {
+            BuildingState::Operational => {
+                let spec = rules
+                    .buildings
+                    .get(&b.kind)
+                    .ok_or(EngineError::UnknownKind {
+                        entity: id.0,
+                        kind: b.kind.0,
+                    })?;
+                match spec.role {
+                    Role::Extractor {
+                        resource,
+                        rate_g_per_h,
+                    } => n.extractors.push(Extractor {
+                        id: id.0,
+                        resource,
+                        rated_g_per_h: rate_g_per_h,
+                    }),
+                    Role::Converter {
+                        input,
+                        a,
+                        output,
+                        b,
+                        intake_g_per_h,
+                    } => n.converters.push(Converter {
+                        id: id.0,
+                        input,
+                        a,
+                        output,
+                        b,
+                        rated_intake_g_per_h: intake_g_per_h,
+                    }),
+                    Role::Shipyard { .. } => shipyards.push(*id),
+                }
+            }
+            BuildingState::UnderConstruction { parts } => owed(id.0, parts, &mut n.draws),
+            BuildingState::Demolishing { .. } => {}
+        }
+    }
+    for s in world.ship_builds.values() {
+        if s.status == ShipBuildStatus::Active && shipyards.contains(&s.shipyard) {
+            owed(s.id.0, &s.parts, &mut n.draws);
+        }
+    }
+    Ok((n, shipyards))
 }
 
 /// A checked total of rates, so valid but extreme rules give an error rather than a panic in
@@ -162,120 +268,78 @@ fn total(
         .ok_or(EngineError::RateOutOfRange { planet, what })
 }
 
-/// The flows of an existing planet whose stocks hold `ore` and `ingots` grams.
+/// The flows of an existing planet whose stocks hold `amounts`: its network solved, and every
+/// building and build labelled.
 fn flows_with(
     world: &World,
     planet: PlanetId,
     rules: &Rules,
-    ore: i64,
-    ingots: i64,
+    amounts: &BTreeMap<Key, i64>,
 ) -> Result<PlanetFlows, EngineError> {
+    let (network, shipyards) = network_with(world, planet, rules, amounts)?;
+    let solved = forest::solve(&network).map_err(|e| match e {
+        ForestError::Overflow(what) => EngineError::RateOutOfRange { planet, what },
+        other => EngineError::Network {
+            planet,
+            problem: other.to_string(),
+        },
+    })?;
+    let mut buildings = BTreeMap::new();
+    for e in &network.extractors {
+        let rate = solved.extractors.get(&e.id).copied().unwrap_or(0);
+        buildings.insert(BuildingId(e.id), Flow::new(rate, e.rated_g_per_h));
+    }
+    for c in &network.converters {
+        let rate = solved.converters.get(&c.id).map_or(0, |f| f.intake);
+        buildings.insert(BuildingId(c.id), Flow::new(rate, c.rated_intake_g_per_h));
+    }
+    let deliveries = solved.draws;
+    // A build's flow is over every resource it is still owed: delivered against rated.
+    let mut owed: BTreeMap<u64, (i64, i64)> = BTreeMap::new();
+    for d in &network.draws {
+        let got = deliveries.get(&(d.id, d.resource)).copied().unwrap_or(0);
+        let entry = owed.entry(d.id).or_default();
+        entry.0 = total(planet, "build delivery", [entry.0, got])?;
+        entry.1 = total(planet, "build rated rate", [entry.1, d.rated_g_per_h])?;
+    }
     let p = &world.planets[&planet];
-    let specs = &rules.buildings;
-
-    let mut drills = Vec::new();
-    let mut refineries = Vec::new();
-    let mut shipyards = Vec::new();
-    let mut consumers: Vec<(u64, i64)> = Vec::new();
-    for id in &p.buildings {
-        let b = &world.buildings[id];
-        match (b.state, b.kind) {
-            (BuildingState::Operational, BuildingKind::Drill) => {
-                drills.push((id.0, specs.drill.output_g_per_h))
-            }
-            (BuildingState::Operational, BuildingKind::Refinery) => {
-                refineries.push((id.0, specs.refinery.intake_g_per_h))
-            }
-            (BuildingState::Operational, BuildingKind::Shipyard) => shipyards.push(*id),
-            (BuildingState::UnderConstruction { rated_g_per_h, .. }, _) => {
-                consumers.push((id.0, rated_g_per_h))
-            }
-            (BuildingState::Demolishing { .. }, _) => {}
+    let mut ship_builds = BTreeMap::new();
+    for s in world.ship_builds.values() {
+        if s.status == ShipBuildStatus::Active && shipyards.contains(&s.shipyard) {
+            let (got, rated) = owed.get(&s.id.0).copied().unwrap_or_default();
+            ship_builds.insert(s.id, Flow::new(got, rated));
         }
     }
-    let active: Vec<(ShipBuildId, BuildingId, i64)> = world
-        .ship_builds
-        .values()
-        .filter(|s| s.status == ShipBuildStatus::Active && shipyards.contains(&s.shipyard))
-        .map(|s| (s.id, s.shipyard, s.rated_g_per_h))
-        .collect();
-    consumers.extend(active.iter().map(|&(id, _, rated)| (id.0, rated)));
-    consumers.sort_unstable();
-
-    let ratio = specs.refinery.ingots_per_ore;
-    let e = total(planet, "Drill output", drills.iter().map(|d| d.1))?;
-    let q = total(planet, "Refinery demand", refineries.iter().map(|r| r.1))?;
-    let demand = total(planet, "ingot demand", consumers.iter().map(|c| c.1))?;
-    let ore_empty = ore <= 0;
-    let ore_full = ore >= p.ore_cap_g;
-    let ingots_empty = ingots <= 0;
-    let ingots_full = ingots >= p.ingot_cap_g;
-
-    let mut a = q;
-    if ore_empty {
-        a = a.min(e);
-    }
-    if ingots_full {
-        // ingots_per_ore is positive by validation (D-032).
-        a = a.min(demand.strict_div(ratio));
-    }
-    let o = ratio.checked_mul(a).ok_or(EngineError::RateOutOfRange {
-        planet,
-        what: "ingot output",
-    })?;
-    let delivered = if ingots_empty {
-        even_split(o, &consumers)
-    } else {
-        consumers.iter().map(|c| c.1).collect()
-    };
-    let drill_actual = if ore_full { e.min(a) } else { e };
-
-    let mut buildings = BTreeMap::new();
-    for (&(id, rated), share) in drills.iter().zip(even_split(drill_actual, &drills)) {
-        buildings.insert(BuildingId(id), Flow::new(share, rated));
-    }
-    for (&(id, rated), share) in refineries.iter().zip(even_split(a, &refineries)) {
-        buildings.insert(BuildingId(id), Flow::new(share, rated));
-    }
-    let given: BTreeMap<u64, i64> = consumers
-        .iter()
-        .zip(&delivered)
-        .map(|(c, &d)| (c.0, d))
-        .collect();
-    let mut ship_builds = BTreeMap::new();
-    for &(id, _, rated) in &active {
-        ship_builds.insert(id, Flow::new(given[&id.0], rated));
-    }
     for &yard in &shipyards {
-        let builds = active.iter().filter(|s| s.1 == yard);
+        let builds: Vec<&Flow> = world
+            .ship_builds
+            .values()
+            .filter(|s| s.shipyard == yard)
+            .filter_map(|s| ship_builds.get(&s.id))
+            .collect();
         let rate = total(
             planet,
             "Shipyard delivery",
-            builds.clone().map(|s| given[&s.0.0]),
+            builds.iter().map(|f| f.rate_g_per_h),
         )?;
-        let rated = total(planet, "Shipyard rated rate", builds.map(|s| s.2))?;
+        let rated = total(
+            planet,
+            "Shipyard rated rate",
+            builds.iter().map(|f| f.rated_g_per_h),
+        )?;
         buildings.insert(yard, Flow::new(rate, rated));
     }
     for id in &p.buildings {
-        if let BuildingState::UnderConstruction { rated_g_per_h, .. } = world.buildings[id].state {
-            buildings.insert(*id, Flow::new(given[&id.0], rated_g_per_h));
+        if let BuildingState::UnderConstruction { .. } = world.buildings[id].state {
+            let (got, rated) = owed.get(&id.0).copied().unwrap_or_default();
+            buildings.insert(*id, Flow::new(got, rated));
         }
     }
-
-    let ingots_delivered = total(planet, "ingots delivered", delivered.iter().copied())?;
-    // Both differences are of two values in 0..=i64::MAX, so neither can overflow.
     Ok(PlanetFlows {
-        drill_output: e,
-        refinery_demand: q,
-        refinery_intake: a,
-        ingot_output: o,
-        ingot_demand: demand,
-        ingots_delivered,
-        drill_actual,
-        ore_net: drill_actual.strict_sub(a),
-        ingot_net: o.strict_sub(ingots_delivered),
+        stocks: solved.stocks,
         buildings,
         ship_builds,
+        deliveries,
     })
 }
 
@@ -385,6 +449,7 @@ impl World {
         if self.is_poisoned() {
             return Err(EngineError::Poisoned);
         }
+        self.count_solve(planet)?;
         let saved = Saved::take(self, planet)?;
         let bound = self.transition_bound(planet);
         let result = self.solve(planet, rules, bound);
@@ -423,27 +488,26 @@ impl World {
     pub(crate) fn bring_planet(&mut self, planet: PlanetId) -> Result<(), EngineError> {
         let now = self.time_ms;
         let p = &self.planets[&planet];
-        let ore = bring(p.ore, now, Some(0), Some(p.ore_cap_g), planet, planet.0)?;
-        let ingots = bring(
-            p.ingots,
-            now,
-            Some(0),
-            Some(p.ingot_cap_g),
-            planet,
-            planet.0,
-        )?;
+        let mut stocks = BTreeMap::new();
+        for (r, q) in &p.stocks {
+            let cap = p.caps.get(r).copied().unwrap_or(0);
+            stocks.insert(*r, bring(*q, now, Some(0), Some(cap), planet, planet.0)?);
+        }
+        let bring_parts = |entity: u64, parts: &Deliveries| -> Result<Deliveries, EngineError> {
+            let mut out = parts.clone();
+            for part in out.values_mut() {
+                part.delivered =
+                    bring(part.delivered, now, None, Some(part.cost_g), planet, entity)?;
+            }
+            Ok(out)
+        };
         let mut brought = Vec::new();
         for id in &p.buildings {
-            match self.buildings[id].state {
-                BuildingState::UnderConstruction {
-                    delivered, cost_g, ..
-                } => {
-                    brought.push((
-                        id.0,
-                        bring(delivered, now, None, Some(cost_g), planet, id.0)?,
-                    ));
+            match &self.buildings[id].state {
+                BuildingState::UnderConstruction { parts } => {
+                    brought.push((id.0, bring_parts(id.0, parts)?));
                 }
-                BuildingState::Demolishing { ends_at_ms } if ends_at_ms < now => {
+                &BuildingState::Demolishing { ends_at_ms } if ends_at_ms < now => {
                     return Err(EngineError::MissedCrossing {
                         planet,
                         entity: id.0,
@@ -456,31 +520,27 @@ impl World {
         }
         for b in self.ship_builds.values() {
             if p.buildings.contains(&b.shipyard) && b.status == ShipBuildStatus::Active {
-                brought.push((
-                    b.id.0,
-                    bring(b.delivered, now, None, Some(b.cost_g), planet, b.id.0)?,
-                ));
+                brought.push((b.id.0, bring_parts(b.id.0, &b.parts)?));
             }
         }
         let p = self
             .planets
             .get_mut(&planet)
             .expect("checked by the caller");
-        p.ore = ore;
-        p.ingots = ingots;
-        for (entity, delivered) in brought {
-            self.set_delivered(entity, delivered);
+        p.stocks = stocks;
+        for (entity, parts) in brought {
+            self.set_parts(entity, parts);
         }
         Ok(())
     }
 
-    fn set_delivered(&mut self, entity: u64, quantity: Quantity) {
+    fn set_parts(&mut self, entity: u64, new: Deliveries) {
         if let Some(b) = self.buildings.get_mut(&BuildingId(entity))
-            && let BuildingState::UnderConstruction { delivered, .. } = &mut b.state
+            && let BuildingState::UnderConstruction { parts } = &mut b.state
         {
-            *delivered = quantity;
+            *parts = new;
         } else if let Some(b) = self.ship_builds.get_mut(&ShipBuildId(entity)) {
-            b.delivered = quantity;
+            b.parts = new;
         }
     }
 
@@ -572,7 +632,8 @@ impl World {
                 }
             }
             for yard in completed_at {
-                self.start_waiting_builds(yard, rules.buildings.shipyard.parallel_builds, now)?;
+                let limit = parallel_builds(rules, self.buildings[&yard].kind);
+                self.start_waiting_builds(yard, limit, now)?;
             }
         }
     }
@@ -582,13 +643,11 @@ impl World {
         let p = &self.planets[&planet];
         let mut due = Vec::new();
         for id in &p.buildings {
-            match self.buildings[id].state {
-                BuildingState::UnderConstruction {
-                    delivered, cost_g, ..
-                } if delivered.value_g() >= cost_g => {
+            match &self.buildings[id].state {
+                BuildingState::UnderConstruction { parts } if all_done(parts) => {
                     due.push((id.0, Due::Construction(*id)));
                 }
-                BuildingState::Demolishing { ends_at_ms } if ends_at_ms <= now => {
+                &BuildingState::Demolishing { ends_at_ms } if ends_at_ms <= now => {
                     due.push((id.0, Due::Demolition(*id)));
                 }
                 _ => {}
@@ -597,7 +656,7 @@ impl World {
         for b in self.ship_builds.values() {
             if p.buildings.contains(&b.shipyard)
                 && b.status == ShipBuildStatus::Active
-                && b.delivered.value_g() >= b.cost_g
+                && all_done(&b.parts)
             {
                 due.push((b.id.0, Due::Build(b.id)));
             }
@@ -629,14 +688,16 @@ impl World {
         for id in waiting.into_iter().take(free) {
             let b = self.ship_builds.get_mut(&id).expect("listed above");
             b.status = ShipBuildStatus::Active;
-            b.delivered = b
-                .delivered
-                .advanced_to(now)
-                .map_err(|error| EngineError::Quantity {
-                    planet: self.buildings[&yard].planet,
-                    entity: id.0,
-                    error,
-                })?;
+            for part in b.parts.values_mut() {
+                part.delivered =
+                    part.delivered
+                        .advanced_to(now)
+                        .map_err(|error| EngineError::Quantity {
+                            planet: self.buildings[&yard].planet,
+                            entity: id.0,
+                            error,
+                        })?;
+            }
         }
         Ok(())
     }
@@ -651,7 +712,8 @@ impl World {
     ) -> Result<(), EngineError> {
         let now = self.time_ms;
         let p = &self.planets[&planet];
-        let flows = flows_with(self, planet, rules, p.ore.value_g(), p.ingots.value_g())?;
+        let amounts: BTreeMap<Key, i64> = p.stocks.iter().map(|(r, q)| (*r, q.value_g())).collect();
+        let flows = flows_with(self, planet, rules, &amounts)?;
         let quantity = |entity| {
             move |error| EngineError::Quantity {
                 planet,
@@ -659,49 +721,49 @@ impl World {
                 error,
             }
         };
-        let ore = p
-            .ore
-            .with_rate(now, flows.ore_net)
-            .map_err(quantity(planet.0))?;
-        let ingots = p
-            .ingots
-            .with_rate(now, flows.ingot_net)
-            .map_err(quantity(planet.0))?;
-        let mut next = earliest(
-            crossing(ore, Some(0), Some(p.ore_cap_g)).map_err(quantity(planet.0))?,
-            crossing(ingots, Some(0), Some(p.ingot_cap_g)).map_err(quantity(planet.0))?,
-        );
+        let mut next = None;
+        let mut stocks = BTreeMap::new();
+        for (r, q) in &p.stocks {
+            let q = q
+                .with_rate(now, flows.net(*r))
+                .map_err(quantity(planet.0))?;
+            let cap = p.caps.get(r).copied().unwrap_or(0);
+            next = earliest(
+                next,
+                crossing(q, Some(0), Some(cap)).map_err(quantity(planet.0))?,
+            );
+            stocks.insert(*r, q);
+        }
+        let rate_parts = |entity: u64, parts: &Deliveries, next: &mut Option<i64>| {
+            let mut out = parts.clone();
+            for (r, part) in &mut out {
+                let rate = flows.deliveries.get(&(entity, *r)).copied().unwrap_or(0);
+                part.delivered = part
+                    .delivered
+                    .with_rate(now, rate)
+                    .map_err(quantity(entity))?;
+                *next = earliest(
+                    *next,
+                    crossing(part.delivered, None, Some(part.cost_g)).map_err(quantity(entity))?,
+                );
+            }
+            Ok::<_, EngineError>(out)
+        };
         let mut rated = Vec::new();
         for id in &p.buildings {
-            match self.buildings[id].state {
-                BuildingState::UnderConstruction {
-                    delivered, cost_g, ..
-                } => {
-                    let rate = flows.buildings[id].rate_g_per_h;
-                    let delivered = delivered.with_rate(now, rate).map_err(quantity(id.0))?;
-                    next = earliest(
-                        next,
-                        crossing(delivered, None, Some(cost_g)).map_err(quantity(id.0))?,
-                    );
-                    rated.push((id.0, delivered));
+            match &self.buildings[id].state {
+                BuildingState::UnderConstruction { parts } => {
+                    rated.push((id.0, rate_parts(id.0, parts, &mut next)?));
                 }
-                BuildingState::Demolishing { ends_at_ms } => {
+                &BuildingState::Demolishing { ends_at_ms } => {
                     next = earliest(next, Some(ends_at_ms))
                 }
                 BuildingState::Operational => {}
             }
         }
-        for (&id, flow) in &flows.ship_builds {
+        for &id in flows.ship_builds.keys() {
             let b = &self.ship_builds[&id];
-            let delivered = b
-                .delivered
-                .with_rate(now, flow.rate_g_per_h)
-                .map_err(quantity(id.0))?;
-            next = earliest(
-                next,
-                crossing(delivered, None, Some(b.cost_g)).map_err(quantity(id.0))?,
-            );
-            rated.push((id.0, delivered));
+            rated.push((id.0, rate_parts(id.0, &b.parts, &mut next)?));
         }
         after_now(next, now)?;
         // Scheduling bumps the version; check it here, so a failure changes nothing.
@@ -713,10 +775,9 @@ impl World {
             .planets
             .get_mut(&planet)
             .expect("checked by the caller");
-        p.ore = ore;
-        p.ingots = ingots;
-        for (entity, delivered) in rated {
-            self.set_delivered(entity, delivered);
+        p.stocks = stocks;
+        for (entity, parts) in rated {
+            self.set_parts(entity, parts);
         }
         self.schedule_planet(planet, next)
     }
@@ -753,7 +814,11 @@ impl Saved {
         })?;
         Ok(Self {
             planet: p.clone(),
-            buildings: p.buildings.iter().map(|id| world.buildings[id]).collect(),
+            buildings: p
+                .buildings
+                .iter()
+                .map(|id| world.buildings[id].clone())
+                .collect(),
             builds: world
                 .ship_builds
                 .values()
@@ -777,6 +842,19 @@ impl Saved {
         world.ships.retain(|id, _| id.0 < next_id);
         world.next_id = next_id;
         world.planets.insert(self.planet.id, self.planet);
+    }
+}
+
+/// Whether every resource of a build's cost is delivered.
+fn all_done(parts: &Deliveries) -> bool {
+    parts.values().all(|p| p.done())
+}
+
+/// How many builds a shipyard of `kind` runs at once; 0 for a kind without the role.
+pub(crate) fn parallel_builds(rules: &Rules, kind: crate::state::BuildingKind) -> u32 {
+    match rules.buildings.get(&kind).map(|b| b.role) {
+        Some(Role::Shipyard { parallel_builds }) => parallel_builds,
+        _ => 0,
     }
 }
 

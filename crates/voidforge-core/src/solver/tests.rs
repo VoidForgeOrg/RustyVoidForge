@@ -6,10 +6,10 @@ use proptest::test_runner::{Config, RngSeed};
 
 use super::*;
 use crate::quantity::Quantity;
+use crate::rules::ids::*;
 use crate::rules::test_rules;
 use crate::state::{
-    Building, BuildingKind, BuildingState, Planet, Player, PlayerId, Position, ShipBuild, ShipKind,
-    World,
+    Building, BuildingState, Delivery, Planet, Player, PlayerId, Position, ShipBuild, World,
 };
 
 const T: i64 = 1_000_000; // grams per ton
@@ -134,10 +134,11 @@ fn two_round_world() -> (World, PlanetId) {
             position: Position { x: 0, y: 0, z: 0 },
             owner: Some(alice),
             slots: 8,
-            ore_cap_g: 10_000 * T,
-            ingot_cap_g: 5_000 * T,
-            ore: Quantity::new(0, 0, 0),
-            ingots: Quantity::new(0, 0, 0),
+            caps: BTreeMap::from([(ORE, 10_000 * T), (INGOT, 5_000 * T)]),
+            stocks: BTreeMap::from([
+                (ORE, Quantity::new(0, 0, 0)),
+                (INGOT, Quantity::new(0, 0, 0)),
+            ]),
             buildings: [BuildingId(2)].into(),
             roster: BTreeSet::new(),
             version: 0,
@@ -149,7 +150,7 @@ fn two_round_world() -> (World, PlanetId) {
         Building {
             id: BuildingId(2),
             planet: p,
-            kind: BuildingKind::Shipyard,
+            kind: SHIPYARD,
             state: BuildingState::Operational,
         },
     );
@@ -159,10 +160,15 @@ fn two_round_world() -> (World, PlanetId) {
             ShipBuild {
                 id: ShipBuildId(id),
                 shipyard: BuildingId(2),
-                kind: ShipKind::CargoVessel,
-                delivered: Quantity::new(300 * T, 0, 0),
-                cost_g: 300 * T,
-                rated_g_per_h: 75 * T,
+                kind: CARGO_VESSEL,
+                parts: Deliveries::from([(
+                    INGOT,
+                    Delivery {
+                        delivered: Quantity::new(300 * T, 0, 0),
+                        cost_g: 300 * T,
+                        rated_g_per_h: 75 * T,
+                    },
+                )]),
                 status,
             },
         );
@@ -210,4 +216,33 @@ fn loop_guard_a_next_event_not_strictly_after_now_stops_the_engine() {
     );
     assert_eq!(after_now(Some(11), 10), Ok(()));
     assert_eq!(after_now(None, 10), Ok(()));
+}
+
+/// RULING-11 (2): a planet solved more often at one instant than its own change and two per
+/// fleet is a typed, loud error, never clamped. Outside an advance solves are not counted.
+#[test]
+fn loop_guard_same_instant_resolves_past_the_cap_stop_the_engine() {
+    let (mut w, p) = two_round_world();
+    // Commands' solves, outside an advance, are one per command and never counted.
+    for _ in 0..5 {
+        w.count_solve(p).unwrap();
+    }
+    // Inside an advance with no fleets the cap is 1.
+    w.set_advancing(true);
+    w.reset_solves();
+    w.begin_instant();
+    w.count_solve(p).unwrap();
+    assert_eq!(
+        w.count_solve(p),
+        Err(EngineError::ResolveLoop {
+            planet: p,
+            at_ms: 0,
+            solves: 2,
+            limit: 1,
+        })
+    );
+    // A new instant counts afresh.
+    w.time_ms = 1;
+    w.count_solve(p).unwrap();
+    w.set_advancing(false);
 }
