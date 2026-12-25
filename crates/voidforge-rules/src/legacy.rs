@@ -1,6 +1,7 @@
 //! The pre-catalog single-file parser, kept for tests only (slice 72 PR 1, D-088).
 //!
-//! It is not reachable from any binary: the loader reads only rule-set directories. Tests use it
+//! It is not reachable from any binary (only tests, and other crates' tests through the
+//! `test-support` feature, use it): the loader reads only rule-set directories. Tests use it
 //! to prove the new sets equal today's files value for value, and to keep exercising
 //! `Rules::validate`'s invariant checks on hand-edited files.
 

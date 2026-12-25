@@ -34,20 +34,26 @@ fn decimal(text: &str) -> Result<Decimal, String> {
         Some((w, f)) => (w, Some(f)),
         None => (text, None),
     };
-    if whole.is_empty() || whole.starts_with([',', '_']) || whole.ends_with([',', '_']) {
+    // Grouping: after a first group of 1 to 3 digits, each separator is followed by exactly three
+    // digits, with one separator kind per number. So "2,5 t" (a decimal comma) is refused, not
+    // read as 25 t.
+    let separators: Vec<char> = whole.chars().filter(|c| *c == ',' || *c == '_').collect();
+    if let Some(&kind) = separators.first() {
+        let groups: Vec<&str> = whole.split(kind).collect();
+        let grouped = separators.iter().all(|c| *c == kind)
+            && (1..=3).contains(&groups[0].len())
+            && groups[1..].iter().all(|g| g.len() == 3);
+        if !grouped {
+            return Err(format!(
+                "`{text}` is not a number: `{kind}` separates groups of three digits (1{kind}200, 1{kind}000{kind}000); write a fraction with a point, such as 2.5"
+            ));
+        }
+    }
+    if whole.is_empty() {
         return Err(bad());
     }
     let mut mantissa: i128 = 0;
-    let mut previous_separator = false;
-    for c in whole.chars() {
-        if c == ',' || c == '_' {
-            if previous_separator {
-                return Err(bad());
-            }
-            previous_separator = true;
-            continue;
-        }
-        previous_separator = false;
+    for c in whole.chars().filter(|c| *c != ',' && *c != '_') {
         let digit = c.to_digit(10).ok_or_else(bad)?;
         mantissa = mantissa
             .checked_mul(10)

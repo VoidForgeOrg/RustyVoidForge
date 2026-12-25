@@ -4,7 +4,6 @@
 //! seed do, and prints its version, hash and ids by category, or the first problem with its file and
 //! field. With no path it checks every set directory under `rules/`. Exit 0 when every set is
 //! valid and runs on today's engine, 1 otherwise, 2 on a usage error.
-//! `rules-check --lock` prints the legacy-file lines `rules/LOCK` should hold.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,23 +23,7 @@ fn sets_under(root: &Path) -> Result<Vec<PathBuf>, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("usage: rules-check [PATH ...] | rules-check --lock");
-        return ExitCode::SUCCESS;
-    }
-    if args.first().is_some_and(|a| a == "--lock") {
-        for name in ["v0.toml", "v0-fast.toml"] {
-            let path = Path::new("rules").join(name);
-            match std::fs::read(&path) {
-                Ok(bytes) => println!(
-                    "legacy-file {name} blake3:{}",
-                    voidforge_rules::hash::hex(blake3::hash(&bytes).as_bytes())
-                ),
-                Err(e) => {
-                    eprintln!("{}: {e}", path.display());
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
+        println!("usage: rules-check [PATH ...]");
         return ExitCode::SUCCESS;
     }
     let paths: Vec<PathBuf> = if args.is_empty() {
@@ -84,6 +67,9 @@ fn main() -> ExitCode {
                     "  ships: {}",
                     ids(c.ships.keys().map(|k| k.as_str()).collect())
                 );
+                for (path, value) in voidforge_rules::show::values(c) {
+                    println!("    {path} = {value}");
+                }
             }
             Err(e) => {
                 ok = false;

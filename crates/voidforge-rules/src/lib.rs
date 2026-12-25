@@ -5,7 +5,7 @@
 //! [`catalog::parse_set`] turns the files' text into a validated [`Catalog`]; it is pure, and the
 //! caller supplies the text. [`load`] is the one function that reads files: it reads a set's
 //! directory, resolves a derived set from its base, and accepts the two legacy single files only
-//! when their bytes match `rules/LOCK`. [`engine_rules`] maps a catalog onto today's engine rules,
+//! when their bytes are the legacy files' and their set still hashes to the legacy rules hash. [`engine_rules`] maps a catalog onto today's engine rules,
 //! refusing, with the id named, anything the engine can't run until slice 72 PR 2.
 //! [`hash::rules_hash`] is the set's `vf-rules-hash/1`.
 //!
@@ -27,10 +27,16 @@ pub mod adapter;
 pub mod catalog;
 pub mod dir;
 pub mod hash;
+pub mod show;
 pub mod units;
 
-#[cfg(test)]
-mod legacy;
+/// The pre-catalog single-file parser: for tests only, here and, through the `test-support`
+/// feature, in other crates' tests (the oracle's frozen rules, RULING-10). No binary enables it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod legacy;
+/// The legacy parser, as `voidforge_rules::parse`, which the oracle calls.
+#[cfg(any(test, feature = "test-support"))]
+pub use legacy::parse;
 
 use std::path::{Path, PathBuf};
 
@@ -110,11 +116,25 @@ pub fn catalog_from_files(
 /// files `rules/v0.toml` and `rules/v0-fast.toml`. Every error names the path or file it is about,
 /// so callers print it as it is.
 pub fn load(path: &Path) -> Result<Loaded, Error> {
-    let (dir, aliased) = dir::resolve(path)?;
+    let (dir, legacy) = dir::resolve(path)?;
     let catalog = dir::load_catalog(&dir)?;
+    let hash = hash::rules_hash(&catalog);
+    if let Some(legacy) = legacy {
+        let found = hash::hex(&hash);
+        if found != legacy.rules_hash {
+            return Err(Error::Io(format!(
+                "{}: the legacy {} stands for {}, but that set's rules hash is {found}, not the legacy file's {}; load {} by its directory instead",
+                path.display(),
+                legacy.file,
+                dir.display(),
+                legacy.rules_hash,
+                dir.display()
+            )));
+        }
+    }
+    let aliased = legacy.is_some();
     let rules =
         engine_rules(&catalog).map_err(|e| Error::InSet(dir.display().to_string(), Box::new(e)))?;
-    let hash = hash::rules_hash(&catalog);
     Ok(Loaded {
         dir,
         aliased,

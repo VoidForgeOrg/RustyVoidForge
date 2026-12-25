@@ -3,35 +3,69 @@
 //! A set is a directory; every `*.toml` file directly in it is read and handed, as text, to the
 //! pure [`crate::catalog::parse_set`]. A derived set names a sibling directory as its base. A
 //! single-file path is read only when it is one of the two legacy files (`v0.toml`,
-//! `v0-fast.toml`) and its bytes hash to what `LOCK`, beside it, records for that name: then it
-//! stands for the set directory of the same name. Any other file is refused, never swapped.
+//! `v0-fast.toml`) byte for byte, as compiled into the binary from 537781c: then it stands for the
+//! set directory of the same name, and that set must hash to the rules hash the legacy file had,
+//! or the load is refused. Any other file is refused, never swapped (RULING-2).
 
 use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::catalog::{self, Catalog, Set};
 
-/// The legacy single files the alias accepts, and the set each stands for.
-const LEGACY: [(&str, &str); 2] = [("v0.toml", "v0"), ("v0-fast.toml", "v0-fast")];
+/// A legacy single file the alias accepts. Every value is frozen at 537781c and compiled in, so
+/// nothing beside the file can vouch for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Legacy {
+    /// The file's name.
+    pub file: &'static str,
+    /// The BLAKE3 of its exact bytes.
+    pub file_blake3: &'static str,
+    /// The set directory it stands for, beside it.
+    pub set: &'static str,
+    /// The rules hash that set must have: the legacy file's own content as a catalog.
+    pub rules_hash: &'static str,
+}
 
-/// The name of the lock file in the rules directory.
-pub const LOCK: &str = "LOCK";
+/// The two legacy files.
+pub const LEGACY: [Legacy; 2] = [
+    Legacy {
+        file: "v0.toml",
+        file_blake3: "a20ced879a60a906e665c1211ee499fc89e992e8c9cdd3ec826bdac2683e3007",
+        set: "v0",
+        rules_hash: "abe40f51465150c6b42b1d1c6b41f7f61e81ebd4423d2871bcb6fbb6ad31dec8",
+    },
+    Legacy {
+        file: "v0-fast.toml",
+        file_blake3: "1b168c7984400f0d2b2fcf84f29f86c7fdc1dfe7fbc7aa77168322d098912bbf",
+        set: "v0-fast",
+        rules_hash: "abda48887fd36900ef8825e2e623ffef96954233d56ec65746d74e42efad54c7",
+    },
+];
 
 fn io(path: &Path, e: impl std::fmt::Display) -> Error {
     Error::Io(format!("{}: {e}", path.display()))
 }
 
 /// Reads every `*.toml` file directly in `dir`, as `(file name, text)`, by name.
+///
+/// Any other file in a set is refused and named, so a misnamed file (`hauler.tml`) cannot be
+/// silently left out. Dotfiles (editor swap and backup files) and `README*` are skipped, and so
+/// are directories.
 pub fn read_set_files(dir: &Path) -> Result<Vec<(String, String)>, Error> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
         let entry = entry.map_err(|e| io(dir, e))?;
         let path = entry.path();
-        let is_toml = path.extension().is_some_and(|x| x == "toml");
-        if !is_toml || !path.is_file() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !path.is_file() || name.starts_with('.') || name.starts_with("README") {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
+        if !path.extension().is_some_and(|x| x == "toml") {
+            return Err(Error::Io(format!(
+                "{}: not a rules file: a set holds only *.toml files (and README*); rename it to .toml or move it out",
+                path.display()
+            )));
+        }
         let text = std::fs::read_to_string(&path).map_err(|e| io(&path, e))?;
         files.push((name, text));
     }
@@ -83,12 +117,16 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog, Error> {
     }
 }
 
-/// The set directory a path names: the path itself, or for an exact legacy file the set it
-/// stands for.
-pub fn resolve(path: &Path) -> Result<(PathBuf, bool), Error> {
+/// Resolves a rules path to a set directory. A directory is itself. A legacy file is its set
+/// directory, with the rules hash the loaded set must have; any other file is refused.
+///
+/// # Errors
+/// [`Error::Io`]: the path cannot be read, or is a single file that is not a legacy file byte for
+/// byte.
+pub fn resolve(path: &Path) -> Result<(PathBuf, Option<&'static Legacy>), Error> {
     let meta = std::fs::metadata(path).map_err(|e| io(path, e))?;
     if meta.is_dir() {
-        return Ok((path.to_path_buf(), false));
+        return Ok((path.to_path_buf(), None));
     }
     let refuse = |why: &str| {
         Error::Io(format!(
@@ -100,34 +138,15 @@ pub fn resolve(path: &Path) -> Result<(PathBuf, bool), Error> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Some((_, set)) = LEGACY.iter().find(|(file, _)| *file == name) else {
+    let Some(legacy) = LEGACY.iter().find(|l| l.file == name) else {
         return Err(refuse(""));
     };
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let lock_path = parent.join(LOCK);
-    let lock = std::fs::read_to_string(&lock_path)
-        .map_err(|_| refuse(&format!(" (no {} beside it to check it against)", LOCK)))?;
-    let recorded = lock
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            let mut parts = l.split_whitespace();
-            match (parts.next(), parts.next(), parts.next()) {
-                (Some("legacy-file"), Some(file), Some(hash)) if file == name => {
-                    hash.strip_prefix("blake3:").map(str::to_owned)
-                }
-                _ => None,
-            }
-        })
-        .next()
-        .ok_or_else(|| refuse(&format!(" ({LOCK} records no hash for {name})")))?;
     let bytes = std::fs::read(path).map_err(|e| io(path, e))?;
-    let actual = crate::hash::hex(blake3::hash(&bytes).as_bytes());
-    if actual != recorded {
+    if crate::hash::hex(blake3::hash(&bytes).as_bytes()) != legacy.file_blake3 {
         return Err(refuse(&format!(
-            " (it differs from the {name} recorded in {LOCK}, so it is not the legacy file)"
+            " (it is not the legacy {name}, whose bytes the loader knows)"
         )));
     }
-    Ok((parent.join(set), true))
+    let parent = path.parent().unwrap_or(Path::new("."));
+    Ok((parent.join(legacy.set), Some(legacy)))
 }

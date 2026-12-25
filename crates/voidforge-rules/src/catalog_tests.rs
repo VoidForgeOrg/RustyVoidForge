@@ -68,6 +68,27 @@ fn unit_strings_convert_exactly() {
     assert_eq!(units::mass("1.5 t"), Ok(1_500_000));
     assert_eq!(units::mass("250 kg"), Ok(250_000));
     assert_eq!(units::mass("1,200 t"), Ok(1_200_000_000));
+    assert_eq!(units::mass("1_000_000 g"), Ok(1_000_000));
+    assert_eq!(units::mass("1,200,000.5 t"), Ok(1_200_000_500_000));
+    // A separator groups three digits, one kind per number: a decimal comma is refused, not read
+    // as a larger number.
+    for bad in [
+        "2,5 t",
+        "1,20,0 t",
+        "12,00 t",
+        "1234,567 t",
+        "1,000_000 t",
+        ",100 t",
+        "100, t",
+    ] {
+        let message = units::mass(bad).unwrap_err();
+        assert!(message.contains("is not a number"), "{bad}: {message}");
+    }
+    assert!(
+        units::mass("2,5 t")
+            .unwrap_err()
+            .contains("write a fraction with a point, such as 2.5")
+    );
     assert_eq!(units::mass("10_000 t"), Ok(10_000_000_000));
     assert_eq!(units::mass("0 t"), Ok(0));
     assert_eq!(units::duration("3 h"), Ok(10_800_000));
@@ -636,24 +657,72 @@ fn the_exact_legacy_files_alias_to_their_sets() {
     }
 }
 
+/// A copy of the legacy files and their sets, to edit.
+fn legacy_copy(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let rules = repo().join("rules");
+    for file in ["v0.toml", "v0-fast.toml"] {
+        std::fs::copy(rules.join(file), dir.join(file)).unwrap();
+    }
+    for set in ["v0", "v0-fast"] {
+        std::fs::create_dir_all(dir.join(set)).unwrap();
+        for entry in std::fs::read_dir(rules.join(set)).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(&path, dir.join(set).join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    dir
+}
+
+/// The compiled-in legacy values are the files' and sets' at 537781c, which the repository keeps.
+#[test]
+fn the_compiled_legacy_values_are_the_repositorys() {
+    for l in &dir::LEGACY {
+        let bytes = std::fs::read(repo().join("rules").join(l.file)).unwrap();
+        assert_eq!(
+            hash::hex(blake3::hash(&bytes).as_bytes()),
+            l.file_blake3,
+            "{}",
+            l.file
+        );
+        let set = load(&repo().join("rules").join(l.set)).unwrap();
+        assert_eq!(hash::hex(&set.hash), l.rules_hash, "{}", l.set);
+    }
+}
+
+#[test]
+fn the_exact_legacy_files_alias_anywhere_their_sets_are_unchanged() {
+    let dir = legacy_copy("legacy-ok");
+    for (file, set) in [("v0.toml", "v0"), ("v0-fast.toml", "v0-fast")] {
+        let loaded = load(&dir.join(file)).unwrap();
+        assert!(loaded.aliased);
+        assert_eq!(loaded.dir, dir.join(set));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_modified_or_unknown_single_file_is_refused() {
-    let dir = scratch("legacy");
-    let rules = repo().join("rules");
-    std::fs::copy(rules.join("LOCK"), dir.join("LOCK")).unwrap();
-    let v0 = std::fs::read(rules.join("v0.toml")).unwrap();
-    // One byte changed: no longer the legacy file.
+    let dir = legacy_copy("legacy");
+    let v0 = std::fs::read(dir.join("v0.toml")).unwrap();
+    // One byte changed, with a LOCK beside it regenerated for the new bytes, as review-r2 tried:
+    // nothing beside the file vouches for it.
     let mut changed = v0.clone();
     let at = changed.iter().position(|b| *b == b'8').unwrap();
     changed[at] = b'9';
     std::fs::write(dir.join("v0.toml"), &changed).unwrap();
+    std::fs::write(
+        dir.join("LOCK"),
+        format!(
+            "legacy-file v0.toml blake3:{}\n",
+            hash::hex(blake3::hash(&changed).as_bytes())
+        ),
+    )
+    .unwrap();
     let message = load(&dir.join("v0.toml")).unwrap_err().to_string();
     assert!(
-        message.contains("a single-file rules file is no longer read"),
-        "{message}"
-    );
-    assert!(
-        message.contains("differs from the v0.toml recorded in LOCK"),
+        message
+            .contains("a single-file rules file is no longer read (it is not the legacy v0.toml"),
         "{message}"
     );
     // The exact bytes under another name: not a known legacy path.
@@ -663,13 +732,43 @@ fn a_modified_or_unknown_single_file_is_refused() {
         message.contains("a single-file rules file is no longer read; use a rules directory"),
         "{message}"
     );
-    // The exact bytes with no LOCK beside them.
-    let bare = scratch("legacy-bare");
-    std::fs::write(bare.join("v0.toml"), &v0).unwrap();
-    let message = load(&bare.join("v0.toml")).unwrap_err().to_string();
-    assert!(message.contains("no LOCK beside it"), "{message}");
     let _ = std::fs::remove_dir_all(dir);
-    let _ = std::fs::remove_dir_all(bare);
+}
+
+#[test]
+fn the_legacy_files_refuse_an_edited_sibling_set() {
+    let dir = legacy_copy("legacy-sibling");
+    // The original bytes, with the drill's score changed in the sibling set: refused, never
+    // swapped. The edited set still loads by its directory.
+    let buildings = dir.join("v0/buildings.toml");
+    let text = std::fs::read_to_string(&buildings).unwrap();
+    assert_eq!(text.matches("score = 100\n").count(), 1);
+    std::fs::write(&buildings, text.replace("score = 100\n", "score = 101\n")).unwrap();
+    for (file, set) in [("v0.toml", "v0"), ("v0-fast.toml", "v0-fast")] {
+        let message = load(&dir.join(file)).unwrap_err().to_string();
+        assert!(
+            message.contains(&format!(
+                "the legacy {file} stands for {}, but that set's rules hash is",
+                dir.join(set).display()
+            )) && message.contains("load ")
+                && message.contains("by its directory instead"),
+            "{message}"
+        );
+        // v0-fast is derived from v0, so the edit reaches it too.
+        assert!(!load(&dir.join(set)).unwrap().aliased);
+    }
+    // The same with a LOCK beside the files regenerated for everything: still refused.
+    let mut lock = String::new();
+    for file in ["v0.toml", "v0-fast.toml"] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        lock.push_str(&format!(
+            "legacy-file {file} blake3:{}\n",
+            hash::hex(blake3::hash(&bytes).as_bytes())
+        ));
+    }
+    std::fs::write(dir.join("LOCK"), lock).unwrap();
+    assert!(load(&dir.join("v0.toml")).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -682,7 +781,9 @@ fn an_invalid_set_on_disk_names_its_file_and_field() {
     ) {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    std::fs::write(dir.join("notes.txt"), "not a rules file").unwrap();
+    // A README and editor dotfiles are skipped.
+    std::fs::write(dir.join("README.md"), "notes").unwrap();
+    std::fs::write(dir.join(".ships.toml.swp"), "editor state").unwrap();
     let message = load(&dir).unwrap_err().to_string();
     assert_eq!(
         message,
@@ -715,4 +816,47 @@ fn a_derived_set_needs_a_full_base() {
     let message = load(&root.join("a")).unwrap_err().to_string();
     assert!(message.contains("a derived set has only"), "{message}");
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_file_in_a_set_that_is_not_toml_is_refused_and_named() {
+    let dir = scratch("not-toml");
+    for (name, text) in V0_SET {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    std::fs::write(dir.join("hauler.tml"), "[ships.hauler]").unwrap();
+    let message = load(&dir).unwrap_err().to_string();
+    assert_eq!(
+        message,
+        format!(
+            "{}: not a rules file: a set holds only *.toml files (and README*); rename it to .toml or move it out",
+            dir.join("hauler.tml").display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rules_check_shows_every_value_as_converted() {
+    let c = catalog_from_files(&V0_SET, None).unwrap();
+    let values = show::values(&c);
+    let get = |path: &str| {
+        values
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("{path} is not shown"))
+    };
+    assert_eq!(get("buildings.shipyard.cost.iron_ingot"), "1,200 t");
+    assert_eq!(get("buildings.drill.extractor"), "10 t/h of iron_ore");
+    assert_eq!(get("ships.colony_ship.speed"), "10 u/h");
+    // "1.200 t" is accepted (it is 1.2 t), and shown as what it became, so Tom can catch it.
+    let set = edited("buildings.toml", "\"1,200 t\"", "\"1.200 t\"");
+    let files: Vec<(&str, &str)> = set.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    let c = catalog_from_files(&files, None).unwrap();
+    let values = show::values(&c);
+    assert!(values.contains(&(
+        "buildings.shipyard.cost.iron_ingot".to_owned(),
+        "1,200 kg".to_owned()
+    )));
 }

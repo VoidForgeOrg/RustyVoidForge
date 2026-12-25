@@ -2789,7 +2789,7 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **Ships** have `colonizes` and `cargo_capacity`. Costs are maps of resources, and each resource is an exact rate over the build time (D-022).
   - **The narrowed model (RULING-7, RULING-8) is checked at load.** Each resource has one source: all extractors, or all converters from one input. Alternative recipes from that input at other ratios are valid. Different-input alternatives, multi-input recipes, and cycles are refused with messages that name them.
   - **The rules hash, `vf-rules-hash/1`,** is BLAKE3-256 over the postcard encoding of a canonical struct. It holds every gameplay value in id order and no display text (`name`, `short`, `plural`, `order`, `description`, the set's name), and it hashes the derived values, not the derivation. `rules-check` prints it. The universe pin that uses it is PR 2.
-  - **Legacy paths.** `rules/v0.toml` and `rules/v0-fast.toml` stay byte-identical as fixtures. A path ending in one of those names is read as the set of the same name only when its bytes hash to what `rules/LOCK` beside it records. Any other single file is refused ("a single-file rules file is no longer read; use a rules directory"), never swapped. No old-format parser is reachable from a binary; it lives on in the crate's tests as the fixture's reader.
+  - **Legacy paths.** `rules/v0.toml` and `rules/v0-fast.toml` stay byte-identical as fixtures. A path ending in one of those names is read as the set beside it of the same name only when its bytes are the legacy file's, byte for byte, and the set it stands for still has the legacy file's rules hash. Both hashes are frozen at 537781c and compiled into the binary (`dir::LEGACY`), so nothing beside the file can vouch for it: a regenerated lock file, an edited file, or the original file beside an edited set is refused (review-r2's HIGH on 28027da). An intentionally edited `rules/v0/` therefore refuses the legacy paths, and is loaded by its directory. Any other single file is refused ("a single-file rules file is no longer read; use a rules directory"), never swapped. No old-format parser is reachable from a binary; it lives on in the crate's tests as the fixture's reader.
   - **Until PR 2, an adapter maps a catalog onto today's engine `Rules`.** Anything today's engine can't run is refused at load with "not supported until slice 72 PR 2", naming the ids:
     - other kinds or resources;
     - a refinery recipe not of the form `1 iron_ore -> k iron_ingot`;
@@ -2799,14 +2799,17 @@ Each entry records its date, the package that made it, the decision, the reasons
     Nothing is dropped. `Rules::validate` still runs on every loaded set.
   - **The crate's one file access** is `voidforge_rules::load` (`dir.rs`). Parsing stays pure: `catalog::parse_set` takes the files' text. voidforge-rules now depends on blake3 and postcard, both already in the tree for store.
   - **Errors name the file where one is known**, including problems found after the merge (`ships.toml: ships.hauler.cost: unknown resource "steel"`). A problem spanning entries names the set's directory.
-  - **`just rules-check [paths]`** checks sets without the suite and prints each set's version, hash and ids by category.
+  - **Numbers group digits strictly.** After a first group of one to three digits, each `,` or `_` is followed by exactly three digits, with one kind per number, so a decimal comma ("2,5 t") is refused instead of read as 25 t (review-r1's R1-1).
+  - **A set holds only `*.toml` files.** Any other regular file in it is refused and named, so a misnamed file is never silently left out; dotfiles (editor files) and `README*` are skipped (R1-2).
+  - **`just rules-check [paths]`** checks sets without the suite and prints each set's version, hash, ids by category, and every value as it was converted (`buildings.shipyard.cost.iron_ingot = 1,200 t`).
+  - **A known residual:** "1.200 t" is a valid number, 1.2 t, and cannot be refused; rules-check shows it as `1,200 kg`, which is how Tom catches it.
 - Tested by effect:
   - the `rules/v0/` set equals the legacy `rules/v0.toml` value for value, the derived `rules/v0-fast/` equals `rules/v0-fast.toml`, and main equals v0 but for its name;
   - every set under `rules/` loads;
   - unit strings, ids and recipes;
   - each validation refusal and each adapter refusal, with its message;
   - the hash ignores display text and file layout but not gameplay, and is pinned for v0;
-  - the exact legacy alias, a one-byte-modified legacy file, another name, and a missing LOCK;
+  - the exact legacy alias (in a copy too), a one-byte-modified legacy file with a regenerated lock beside it, another name, and the original bytes beside an edited sibling set (for both v0 and the derived v0-fast); the compiled values are checked against the repository's files;
   - seed through every set and both legacy paths, and a refused custom file;
   - `/rules` from the sets, field by field against the legacy files, with the all-distinct fixture now written as a set;
   - replay, discovering `rules/v<N>/`.
@@ -2814,7 +2817,8 @@ Each entry records its date, the package that made it, the decision, the reasons
   - D-025's divisibility rule still holds through `Rules::validate` until the engine moves onto the catalog (PR 2); the catalog itself doesn't require it.
   - The numeric overflow bounds for content today's engine can't run are PR 2's, with that engine.
   - serve doesn't log the hash yet (PR 2, beside the pin).
-- Where it's recorded: `rules/` (the sets, `LOCK`), `crates/voidforge-rules/` (`catalog.rs`, `units.rs`, `adapter.rs`, `hash.rs`, `dir.rs`, `bin/rules-check.rs`, the tests), the scripts and compose files that name rules.
+- Where it's recorded: `rules/` (the sets), `crates/voidforge-rules/` (`catalog.rs`, `units.rs`, `adapter.rs`, `hash.rs`, `dir.rs`, `bin/rules-check.rs`, the tests), the scripts and compose files that name rules.
+
 ### D-089: the pre-catalog preservation oracle
 
 - Date and package: 2026-12-25, slice 72 PR 0 (mission voidforge-mvp, slice 72-catalog: PROPOSAL.md v4 §2.7; the lead's routing after RULING-9).

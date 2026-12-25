@@ -11,6 +11,10 @@ repository.workspace = true
 name = "rules-check"
 path = "src/bin/rules-check.rs"
 
+[features]
+# The legacy single-file parser, for other crates' tests only (RULING-10); never a binary's.
+test-support = []
+
 [dependencies]
 blake3.workspace = true
 postcard.workspace = true

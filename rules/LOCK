@@ -1,8 +1,0 @@
-# rules/LOCK: hashes the rules loader checks (slice 72, decision log D-088). Change it only on
-# purpose, in review; `just rules-check --lock` prints the legacy lines from the files.
-#
-# legacy-file: the two single-file rules files as of 537781c. A path ending in one of these names
-# is read as the set directory of the same name (rules/v0/, rules/v0-fast/) only when its bytes
-# hash to the value here; any other single file is refused, never swapped.
-legacy-file v0.toml blake3:a20ced879a60a906e665c1211ee499fc89e992e8c9cdd3ec826bdac2683e3007
-legacy-file v0-fast.toml blake3:1b168c7984400f0d2b2fcf84f29f86c7fdc1dfe7fbc7aa77168322d098912bbf
