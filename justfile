@@ -137,13 +137,19 @@ nightly-golden:
     .github/scripts/nightly-golden.sh
 
 # The replay tool (decision log D-041), for example `just replay golden tests/golden` or
-# `just replay postgres --rules rules/v0.toml --build <id>`. Exit codes: 0 verified, 1 diverged,
+# `just replay postgres --rules rules/v0 --build <id>`. Exit codes: 0 verified, 1 diverged,
 # 2 usage, 3 refused, 4 input error, 5 telemetry.
 replay *args:
     cargo run -q -p voidforge-replay --locked -- {{args}}
 
+# Checks rule sets without running the suite (slice 72, D-088): every set under rules/, or the
+# paths given. Prints each set's version, rules hash and ids by category, or the first problem with its
+# file and field; exits 1 if any set is invalid or can't run yet.
+rules-check *paths:
+    cargo run -q -p voidforge-rules --locked --bin rules-check -- {{paths}}
+
 # Bootstraps the dev universe in the local stack's voidforge_dev database, never voidforge
-# (decision log D-043): SEED (20261018) and PLAYERS (100) on Rules v0, or RULES=fast. Refuses
+# (decision log D-043): SEED (20261018) and PLAYERS (100) on rules/main/, or RULES=v0 or RULES=fast. Refuses
 # (exit 3) when voidforge_dev already holds a universe, and prints that universe's hash.
 seed:
     .github/scripts/seed.sh seed
@@ -153,7 +159,8 @@ seed-reset:
     .github/scripts/seed.sh reset
 
 # Serves the API over voidforge_dev, never voidforge (decision log D-050), on localhost:8080 with
-# the local dex. Ctrl-C stops it with a final snapshot. RULES=fast uses rules/v0-fast.toml.
+# the local dex. Ctrl-C stops it with a final snapshot. The rules are rules/main/ (D-088); RULES=v0
+# uses rules/v0/ and RULES=fast rules/v0-fast/.
 # Exports to the stack's collector unless OTEL_EXPORTER_OTLP_ENDPOINT says otherwise (D-085).
 serve:
     .github/scripts/serve.sh

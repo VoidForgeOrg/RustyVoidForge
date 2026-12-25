@@ -21,7 +21,30 @@ fn goldens() -> PathBuf {
 /// Rules v0, passed explicitly for golden copies under the target directory, which may be outside
 /// the repository (P2.7 QA L1): the default search looks only above the golden.
 fn v0() -> String {
-    repo().join("rules/v0.toml").to_str().unwrap().to_owned()
+    repo().join("rules/v0").to_str().unwrap().to_owned()
+}
+
+/// A copy of `rules/v0/` under `name` with one edit to its `rules.toml` (slice 72, D-088).
+fn edited_v0(name: &str, old: &str, new: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("replay-cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(repo().join("rules/v0")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        if path.file_name().unwrap() == "rules.toml" {
+            assert_eq!(
+                text.matches(old).count(),
+                1,
+                "rules/v0/rules.toml has {old} once"
+            );
+            text = text.replacen(old, new, 1);
+        }
+        std::fs::write(dir.join(path.file_name().unwrap()), text).unwrap();
+    }
+    dir
 }
 
 struct Run {
@@ -304,13 +327,7 @@ fn a_build_or_rules_mismatch_is_refused() {
     assert_eq!(v["result"], "refused");
     assert_eq!(v["sources"][0]["divergence"]["what"], "build");
 
-    let rules = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-cli/v1.toml");
-    let text = std::fs::read_to_string(repo().join("rules/v0.toml")).unwrap();
-    assert!(
-        text.contains("version = 0"),
-        "rules/v0.toml names its version"
-    );
-    std::fs::write(&rules, text.replacen("version = 0", "version = 1", 1)).unwrap();
+    let rules = edited_v0("v1", "version = 0", "version = 1");
     let (code, v) = json(&[
         "golden",
         goldens().join("start-and-build").to_str().unwrap(),
@@ -332,14 +349,11 @@ fn a_scoring_error_diverges_and_is_never_a_score() {
         s["score"] = Value::from(i64::MIN);
     }
     write_manifest(&dir, &m);
-    let rules = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-cli/score-max.toml");
-    let text = std::fs::read_to_string(repo().join("rules/v0.toml")).unwrap();
-    assert!(
-        text.contains("planet = 1_000"),
-        "rules/v0.toml names the planet's score"
+    let rules = edited_v0(
+        "score-max",
+        "planet = 1_000",
+        &format!("planet = {}", i64::MAX),
     );
-    let max = text.replacen("planet = 1_000", &format!("planet = {}", i64::MAX), 1);
-    std::fs::write(&rules, max).unwrap();
     let args = [
         "golden",
         dir.to_str().unwrap(),

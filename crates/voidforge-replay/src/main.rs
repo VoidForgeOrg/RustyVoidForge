@@ -61,7 +61,7 @@ enum Command {
         /// Golden directories, or directories of goldens (for example tests/golden).
         #[arg(required = true)]
         paths: Vec<PathBuf>,
-        /// The rules file (default: rules/v<N>.toml in the nearest ancestor that has it).
+        /// The rule set (default: the directory rules/v<N>/ in the nearest ancestor that has it).
         #[arg(long)]
         rules: Option<PathBuf>,
         /// One JSON document on stdout.
@@ -80,7 +80,7 @@ struct PostgresArgs {
     /// The database (default: DATABASE_URL). It is never printed.
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     database_url: String,
-    /// The rules file; its version must be the log's.
+    /// The rule set directory, or an exact legacy file; its version must be the log's (D-088).
     #[arg(long)]
     rules: PathBuf,
     /// The snapshot to start from, by seq (default: the earliest).
@@ -539,17 +539,18 @@ fn verify_golden_dir(dir: &Path, rules: Option<&Path>) -> Source {
     source.with(outcome)
 }
 
-/// The rules: the file given, or `rules/v<version>.toml` in the nearest ancestor of `near`.
+/// The rules: the set given, or the set directory `rules/v<version>/` in the nearest ancestor of
+/// `near` (slice 72, D-088).
 fn load_rules(given: Option<&Path>, near: &Path, version: u32) -> Result<Rules, VerifyError> {
     let path = match given {
         Some(p) => p.to_path_buf(),
         None => {
-            let name = format!("rules/v{version}.toml");
+            let name = format!("rules/v{version}");
             std::path::absolute(near)
                 .map_err(|e| VerifyError::Input(e.to_string()))?
                 .ancestors()
                 .map(|a| a.join(&name))
-                .find(|p| p.is_file())
+                .find(|p| p.is_dir())
                 .ok_or_else(|| {
                     VerifyError::Input(format!("no {name} found above the source; pass --rules"))
                 })?
@@ -559,10 +560,9 @@ fn load_rules(given: Option<&Path>, near: &Path, version: u32) -> Result<Rules, 
 }
 
 fn read_rules(path: &Path) -> Result<Rules, VerifyError> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| VerifyError::Input(format!("{}: {e}", path.display())))?;
-    voidforge_rules::parse(&text)
-        .map_err(|e| VerifyError::Input(format!("{}: {e}", path.display())))
+    voidforge_rules::load(path)
+        .map(|set| set.rules)
+        .map_err(|e| VerifyError::Input(e.to_string()))
 }
 
 // --- Postgres ---

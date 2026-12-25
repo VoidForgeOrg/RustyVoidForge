@@ -2774,6 +2774,51 @@ Each entry records its date, the package that made it, the decision, the reasons
 - Known limit: a database dropped while a scrape reads its size can fail that scrape's query (one gap on the panel, an error in `just logs collector`). Only `just db-test`'s cleanup drops databases on the local stack.
 - Where it's recorded: `deploy/collector/collector.yaml`, `deploy/grafana/dashboards/vf-stack.json`, `.github/scripts/test-collector-probes.py`.
 
+### D-088: rule sets as a data-driven catalog: the format and loader
+
+- Date and package: 2026-12-25, slice 72 PR 1 (mission voidforge-mvp, slice 72-catalog: PROPOSAL.md v4 and RULING.md through RULING-9; Tom's answers in RULING-4 and RULING-8).
+- Decision:
+  - **A rule set is a directory.** Every `*.toml` file directly in it is read, and the category tables (`resources`, `buildings`, `ships`) merge across files. `version`, `name`, `planet`, `homeworld`, `scoring` and `worldgen` are each set once. A duplicate id names both files. File order and file split never matter.
+  - **The sets:**
+    - `rules/main/` is Tom's set and the default for `just serve`, `just seed` and the images. It starts as a copy of v0 under the name `main`.
+    - `rules/v0/` is the game design's numbers.
+    - `rules/v0-fast/` is derived from v0 (`derive = { from = "v0", time_scale = 3_600 }`): rates and speeds are multiplied by the scale, and durations are divided by it exactly, or the set is refused.
+  - **Ids** are `[a-z][a-z0-9_]{0,31}` and permanent once a universe uses them. Today's five kinds and two resources keep their wire names.
+  - **Quantities are unit strings** (`"150 t"`, `"3 h"`, `"10 t/h"`, `"150 u"`, `"10 u/h"`). Each converts exactly to grams, milliseconds, grams per hour, distance units or distance units per hour, or is refused with its file and field named. No float is ever formed.
+  - **Buildings have exactly one role**: an extractor (`extracts = "10 t/h of iron_ore"`), a converter (`recipe = "1 iron_ore -> 2 iron_ingot"` in lowest terms, with `speed` measured on its input and a whole number of batches), or a shipyard.
+  - **Ships** have `colonizes` and `cargo_capacity`. Costs are maps of resources, and each resource is an exact rate over the build time (D-022).
+  - **The narrowed model (RULING-7, RULING-8) is checked at load.** Each resource has one source: all extractors, or all converters from one input. Alternative recipes from that input at other ratios are valid. Different-input alternatives, multi-input recipes, and cycles are refused with messages that name them.
+  - **The rules hash, `vf-rules-hash/1`,** is BLAKE3-256 over the postcard encoding of a canonical struct. It holds every gameplay value in id order and no display text (`name`, `short`, `plural`, `order`, `description`, the set's name), and it hashes the derived values, not the derivation. `rules-check` prints it. The universe pin that uses it is PR 2.
+  - **Legacy paths.** `rules/v0.toml` and `rules/v0-fast.toml` stay byte-identical as fixtures. A path ending in one of those names is read as the set beside it of the same name only when its bytes are the legacy file's, byte for byte, and the set it stands for still has the legacy file's rules hash. Both hashes are frozen at 537781c and compiled into the binary (`dir::LEGACY`), so nothing beside the file can vouch for it: a regenerated lock file, an edited file, or the original file beside an edited set is refused (review-r2's HIGH on 28027da). An intentionally edited `rules/v0/` therefore refuses the legacy paths, and is loaded by its directory. Any other single file is refused ("a single-file rules file is no longer read; use a rules directory"), never swapped. No old-format parser is reachable from a binary; it lives on in the crate's tests as the fixture's reader.
+  - **Until PR 2, an adapter maps a catalog onto today's engine `Rules`.** Anything today's engine can't run is refused at load with "not supported until slice 72 PR 2", naming the ids:
+    - other kinds or resources;
+    - a refinery recipe not of the form `1 iron_ore -> k iron_ingot`;
+    - costs in other resources;
+    - other homeworld buildings.
+
+    Nothing is dropped. `Rules::validate` still runs on every loaded set.
+  - **The crate's one file access** is `voidforge_rules::load` (`dir.rs`). Parsing stays pure: `catalog::parse_set` takes the files' text. voidforge-rules now depends on blake3 and postcard, both already in the tree for store.
+  - **Errors name the file where one is known**, including problems found after the merge (`ships.toml: ships.hauler.cost: unknown resource "steel"`). A problem spanning entries names the set's directory.
+  - **Numbers group digits strictly.** After a first group of one to three digits, each `,` or `_` is followed by exactly three digits, with one kind per number, so a decimal comma ("2,5 t") is refused instead of read as 25 t (review-r1's R1-1).
+  - **A set holds only `*.toml` files.** Any other regular file in it is refused and named, so a misnamed file is never silently left out; dotfiles (editor files) and a `README*` that isn't `*.toml` are skipped (R1-2; a `README.toml` is read like any set file, dev-qa's LOW A). A subdirectory is refused the same way, since a set is flat (R1-4).
+  - **`just rules-check [paths]`** checks sets without the suite and prints each set's version, hash, ids by category, and every value as it was converted (`buildings.shipyard.cost.iron_ingot = 1,200 t`).
+  - **A known residual:** "1.200 t" is a valid number, 1.2 t, and cannot be refused; rules-check shows it as `1,200 kg`, which is how Tom catches it.
+- Tested by effect:
+  - the `rules/v0/` set equals the legacy `rules/v0.toml` value for value, the derived `rules/v0-fast/` equals `rules/v0-fast.toml`, and main equals v0 but for its name;
+  - every set under `rules/` loads;
+  - unit strings, ids and recipes;
+  - each validation refusal and each adapter refusal, with its message;
+  - the hash ignores display text and file layout but not gameplay, and is pinned for v0;
+  - the exact legacy alias (in a copy too), a one-byte-modified legacy file with a regenerated lock beside it, another name, and the original bytes beside an edited sibling set (for both v0 and the derived v0-fast); the compiled values are checked against the repository's files;
+  - seed through every set and both legacy paths, and a refused custom file;
+  - `/rules` from the sets, field by field against the legacy files, with the all-distinct fixture now written as a set;
+  - replay, discovering `rules/v<N>/`.
+- Known limits:
+  - D-025's divisibility rule still holds through `Rules::validate` until the engine moves onto the catalog (PR 2); the catalog itself doesn't require it.
+  - The numeric overflow bounds for content today's engine can't run are PR 2's, with that engine.
+  - serve doesn't log the hash yet (PR 2, beside the pin).
+- Where it's recorded: `rules/` (the sets), `crates/voidforge-rules/` (`catalog.rs`, `units.rs`, `adapter.rs`, `hash.rs`, `dir.rs`, `bin/rules-check.rs`, the tests), the scripts and compose files that name rules.
+
 ### D-089: the pre-catalog preservation oracle
 
 - Date and package: 2026-12-25, slice 72 PR 0 (mission voidforge-mvp, slice 72-catalog: PROPOSAL.md v4 §2.7; the lead's routing after RULING-9).

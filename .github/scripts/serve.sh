@@ -6,8 +6,8 @@
 # voidforge database. serve itself refuses a database without a universe (exit 3) before migrating
 # anything, so run `just seed` first.
 #
-# RULES=fast uses rules/v0-fast.toml instead of rules/v0.toml; the universe must have been seeded
-# with the same rules. The token checks use the local dex (D-046's defaults).
+# The rules are the set rules/main/ (slice 72, D-088); RULES=v0 uses rules/v0/ and RULES=fast
+# rules/v0-fast/. The universe must have been seeded with the same rules version. The token checks use the local dex (D-046's defaults).
 #
 # It exports to the stack's collector (localhost:4318) unless OTEL_EXPORTER_OTLP_ENDPOINT says
 # otherwise; set it empty to keep telemetry local (P7.6e, D-085, as `just images-up`). With the stack
@@ -15,10 +15,11 @@
 set -euo pipefail
 
 db=voidforge_dev
-case "${RULES:-v0}" in
-    v0) rules=rules/v0.toml ;;
-    fast) rules=rules/v0-fast.toml ;;
-    *) echo "error: RULES is v0 or fast, not ${RULES}" >&2; exit 2 ;;
+case "${RULES:-main}" in
+    main) rules=rules/main ;;
+    v0) rules=rules/v0 ;;
+    fast) rules=rules/v0-fast ;;
+    *) echo "error: RULES is main, v0 or fast, not ${RULES}" >&2; exit 2 ;;
 esac
 [ "$db" = voidforge_dev ] || { echo "error: refusing database $db" >&2; exit 2; }
 # The queries are checked against .sqlx/, never against this database (D-034). `cargo run` finds the

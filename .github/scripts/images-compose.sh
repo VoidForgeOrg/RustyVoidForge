@@ -57,7 +57,7 @@ curl -sf -o /dev/null "$issuer/.well-known/openid-configuration" || { say "no de
 port=$(python3 .github/scripts/free-port.py)
 unset VOIDFORGE_RELEASE
 export VOIDFORGE_DATABASE_URL="$url_base/$db" VOIDFORGE_PORT="$port" VOIDFORGE_ISSUER="$issuer" \
-    VOIDFORGE_RULES_FILE=v0-fast.toml VOIDFORGE_WEB_CLIENT_SECRET=voidforge-web-local-test-secret
+    VOIDFORGE_RULES_FILE=v0-fast VOIDFORGE_WEB_CLIENT_SECRET=voidforge-web-local-test-secret
 up=0
 cleanup() {
     local code=$?
@@ -79,7 +79,7 @@ trap cleanup EXIT
 # 1. Its own universe, seeded from the server image.
 sql "CREATE DATABASE \"$db\""
 docker run --rm --network host -e VOIDFORGE_DATABASE_URL "$server_image" \
-    seed --seed 20261020 --players 2 --rules /etc/voidforge/rules/v0-fast.toml > "$log_dir/seed.log" 2>&1 \
+    seed --seed 20261020 --players 2 --rules /etc/voidforge/rules/v0-fast > "$log_dir/seed.log" 2>&1 \
     || { say "seed failed:"; cat "$log_dir/seed.log" >&2; exit 1; }
 
 # 2. Both up, health-gated.

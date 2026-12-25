@@ -6,18 +6,19 @@
 # owner's voidforge database, and it never overwrites a universe: `seed` refuses (exit 3) when
 # voidforge_dev already holds one; `reset` drops and recreates voidforge_dev, and only it, first.
 #
-# SEED (default 20261018) and PLAYERS (default 100) pick the universe; RULES=fast uses
-# rules/v0-fast.toml instead of rules/v0.toml.
+# SEED (default 20261018) and PLAYERS (default 100) pick the universe. The rules are the set
+# rules/main/ (slice 72, D-088); RULES=v0 uses rules/v0/ and RULES=fast rules/v0-fast/.
 set -euo pipefail
 
 mode="${1:-seed}"
 db=voidforge_dev
 seed="${SEED:-20261018}"
 players="${PLAYERS:-100}"
-case "${RULES:-v0}" in
-    v0) rules=rules/v0.toml ;;
-    fast) rules=rules/v0-fast.toml ;;
-    *) echo "error: RULES is v0 or fast, not ${RULES}" >&2; exit 2 ;;
+case "${RULES:-main}" in
+    main) rules=rules/main ;;
+    v0) rules=rules/v0 ;;
+    fast) rules=rules/v0-fast ;;
+    *) echo "error: RULES is main, v0 or fast, not ${RULES}" >&2; exit 2 ;;
 esac
 psql=(docker compose -f deploy/compose.yaml exec -T postgres psql -U voidforge -X -q -v ON_ERROR_STOP=1 -At)
 sql() { "${psql[@]}" -d postgres -c "$1" < /dev/null; }

@@ -4,10 +4,49 @@
 use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
 use voidforge_core::rules::{BuildCost, DISTANCE_UNITS_PER_WORLD_UNIT, GRAMS_PER_TON, Rules};
 
-use super::*;
+use voidforge_core::rules::RulesError;
 
+use super::legacy::{LegacyError as Error, parse};
+use super::{catalog_from_files, engine_rules};
+
+// The legacy single files, kept as fixtures: the new sets must equal them value for value, and
+// the invalid-file tests below edit them to exercise `Rules::validate` (slice 72 PR 1, D-088).
 const V0: &str = include_str!("../../../rules/v0.toml");
 const V0_FAST: &str = include_str!("../../../rules/v0-fast.toml");
+
+/// The files of `rules/v0/`.
+pub(crate) const V0_SET: [(&str, &str); 4] = [
+    (
+        "buildings.toml",
+        include_str!("../../../rules/v0/buildings.toml"),
+    ),
+    (
+        "resources.toml",
+        include_str!("../../../rules/v0/resources.toml"),
+    ),
+    ("rules.toml", include_str!("../../../rules/v0/rules.toml")),
+    ("ships.toml", include_str!("../../../rules/v0/ships.toml")),
+];
+
+/// The files of `rules/main/`.
+const MAIN_SET: [(&str, &str); 4] = [
+    (
+        "buildings.toml",
+        include_str!("../../../rules/main/buildings.toml"),
+    ),
+    (
+        "resources.toml",
+        include_str!("../../../rules/main/resources.toml"),
+    ),
+    ("rules.toml", include_str!("../../../rules/main/rules.toml")),
+    ("ships.toml", include_str!("../../../rules/main/ships.toml")),
+];
+
+/// The files of `rules/v0-fast/`.
+const V0_FAST_SET: [(&str, &str); 1] = [(
+    "rules.toml",
+    include_str!("../../../rules/v0-fast/rules.toml"),
+)];
 
 /// The fast variant's factor: an hour of play takes a second.
 const SPEEDUP: i64 = 3_600;
@@ -28,8 +67,43 @@ fn units(world_units: i64) -> i64 {
     world_units * DISTANCE_UNITS_PER_WORLD_UNIT
 }
 
+/// Rules v0, from the `rules/v0/` set.
 fn v0() -> Rules {
-    parse(V0).expect("rules/v0.toml is valid")
+    engine_rules(&catalog_from_files(&V0_SET, None).expect("rules/v0/ is valid"))
+        .expect("rules/v0/ runs on today's engine")
+}
+
+/// Rules v0-fast, derived from `rules/v0/`.
+fn v0_fast() -> Rules {
+    engine_rules(&catalog_from_files(&V0_FAST_SET, Some(&V0_SET)).expect("rules/v0-fast/ is valid"))
+        .expect("rules/v0-fast/ runs on today's engine")
+}
+
+#[test]
+fn the_v0_set_equals_the_legacy_v0_file_value_for_value() {
+    assert_eq!(v0(), parse(V0).expect("rules/v0.toml is valid"));
+}
+
+#[test]
+fn the_derived_v0_fast_set_equals_the_legacy_v0_fast_file_value_for_value() {
+    assert_eq!(
+        v0_fast(),
+        parse(V0_FAST).expect("rules/v0-fast.toml is valid")
+    );
+}
+
+#[test]
+fn main_starts_as_v0_under_its_own_name() {
+    let main =
+        engine_rules(&catalog_from_files(&MAIN_SET, None).expect("rules/main/ is valid")).unwrap();
+    assert_eq!(main.name, "main");
+    assert_eq!(
+        Rules {
+            name: "v0".to_owned(),
+            ..main
+        },
+        v0()
+    );
 }
 
 #[test]
@@ -176,13 +250,12 @@ fn accelerated(base: &Rules) -> Rules {
 
 #[test]
 fn v0_fast_is_exactly_v0_with_an_hour_per_second() {
-    let fast = parse(V0_FAST).expect("rules/v0-fast.toml is valid");
-    assert_eq!(fast, accelerated(&v0()));
+    assert_eq!(v0_fast(), accelerated(&v0()));
 }
 
 #[test]
 fn v0_fast_reads_like_v0_on_the_unchanged_clock() {
-    let (slow, fast) = (v0(), parse(V0_FAST).unwrap());
+    let (slow, fast) = (v0(), v0_fast());
     // A Drill's output: one fast second equals one v0 hour, read through P1.1 quantities.
     let slow_ore = Quantity::new(0, slow.buildings.drill.output_g_per_h, 0);
     let fast_ore = Quantity::new(0, fast.buildings.drill.output_g_per_h, 0);
@@ -223,7 +296,8 @@ fn v0_fast_reads_like_v0_on_the_unchanged_clock() {
     assert_eq!(MS_PER_HOUR, 3_600_000);
 }
 
-// Invalid files: each is the real v0 file with one edit, so a failure can only come from it.
+// Invalid files: each is the legacy v0 file with one edit, so a failure can only come from it.
+// They exercise `Rules::validate`, which every loaded set also passes through `engine_rules`.
 
 fn edited(old: &str, new: &str) -> String {
     assert_eq!(

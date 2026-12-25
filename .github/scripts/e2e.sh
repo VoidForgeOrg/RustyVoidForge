@@ -37,7 +37,7 @@ set -euo pipefail
 seed=20261020
 # Alice, bob, the player the web walk registers (P6.4) and the one register-check.py registers (P6.3).
 players=4
-rules=rules/v0-fast.toml
+rules=rules/v0-fast
 # E2E_ISSUER points at another dex with the CI config, for example a throwaway one on another
 # port, so a run needn't touch the stack's own dex. Since P6.1 a dex needs its Postgres beside it,
 # so that is a second stack of your own (deploy/README.md; D-071).

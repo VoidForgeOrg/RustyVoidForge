@@ -1,0 +1,15 @@
+# Rules v0's resources. `name` and `short` are display text; `order` sorts lists (ties by id).
+
+[resources.iron_ore]
+name = "Iron ore"
+short = "ore"
+order = 10
+planet_cap = "10,000 t"                 # storage on each planet
+score = { points = 1, per = "10 t" }
+
+[resources.iron_ingot]
+name = "Iron ingots"
+short = "ingots"
+order = 20
+planet_cap = "5,000 t"
+score = { points = 2, per = "10 t" }
