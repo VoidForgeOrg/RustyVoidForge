@@ -10,6 +10,7 @@
 
 pub mod determinism;
 pub mod golden;
+pub mod pre_catalog;
 
 /// Rules v0's ids and reads in v0's terms (D-091).
 pub use voidforge_rules::v0;

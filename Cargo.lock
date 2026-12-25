@@ -3077,6 +3077,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "thiserror",
  "voidforge-core",
  "voidforge-rules",
 ]
