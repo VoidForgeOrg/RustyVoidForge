@@ -2773,3 +2773,29 @@ Each entry records its date, the package that made it, the decision, the reasons
 - Tested by effect: `test-collector-probes.py` runs the real config beside a scratch Postgres holding `voidforge_dev` and two `_sqlx_test_*` databases. It checks that `voidforge_dev` and `voidforge` are exported, that the test databases arrive as one `_sqlx_test_*` row equal to their sum, and that no template is exported. Planted breaks: D-084's two names, and the test databases unfolded.
 - Known limit: a database dropped while a scrape reads its size can fail that scrape's query (one gap on the panel, an error in `just logs collector`). Only `just db-test`'s cleanup drops databases on the local stack.
 - Where it's recorded: `deploy/collector/collector.yaml`, `deploy/grafana/dashboards/vf-stack.json`, `.github/scripts/test-collector-probes.py`.
+
+### D-089: the pre-catalog preservation oracle
+
+- Date and package: 2026-12-25, slice 72 PR 0 (mission voidforge-mvp, slice 72-catalog: PROPOSAL.md v4 §2.7; the lead's routing after RULING-9).
+- Decision:
+  - **What is recorded.** Before the engine moves onto the catalog (D-088, PR 2), today's engine records what it does, step by step, into `tests/oracle/pre-catalog/`. That's 70 runs:
+    - the six golden scenarios, from each golden's start and records;
+    - 64 of the determinism suite's command economies, 165 commands over 100 hours each.
+  - **Every live due event is its own advance,** so crossing times and completion order are pinned, not only command instants.
+  - **A step records:**
+    - its input (advance, command or recall);
+    - its outcome;
+    - every domain event;
+    - the format-1 state hash;
+    - the BLAKE3 of the World's lossless JSON dump.
+
+    The full dump is kept at step 0, every 100th step and the end, for diagnosis. Full dumps at every step would exceed 100 MB, and the hash checks the same equality. The files are plain JSON Lines (8.2 MB), with no compression and so no new dependency; `.gitattributes` keeps them out of diffs.
+  - **It's never re-blessed.** `just oracle-record` writes only into an empty directory. The rules are a frozen copy of `rules/v0.toml`, pinned by BLAKE3, so `rules/` can change without moving the proof.
+  - **The proof.** The check replays every run and compares every step. In PR 0 it proves the recording is faithful. PR 2 reruns the same inputs on the catalog engine through a strict, test-only id mapping and frozen copies of today's World types (PROPOSAL §2.7). PR 2 also brings that mapping's negative tests and the oracle's catalog in the new format.
+- Tested by effect:
+  - today's engine reproduces all 17,616 steps;
+  - the golden runs' state hashes after each record, and at the end, equal the goldens' own blessed manifests, which is independent of the recorder;
+  - every event kind, every action, and both accepted and rejected outcomes occur (29 rejection reasons in all);
+  - the rules copy is pinned;
+  - a tampered step fails, naming that step.
+- Where it's recorded: `tests/oracle/pre-catalog/` (with its README), `crates/voidforge-store/tests/oracle.rs`, `just oracle-record`.

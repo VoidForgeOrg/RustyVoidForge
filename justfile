@@ -158,6 +158,11 @@ seed-reset:
 serve:
     .github/scripts/serve.sh
 
+# Records the slice 72 preservation oracle into tests/oracle/pre-catalog/ (decision log D-089), once:
+# it refuses a directory that already holds a recording, because the oracle is never re-blessed.
+oracle-record:
+    VOIDFORGE_ORACLE_RECORD=1 cargo nextest run -p voidforge-store --test oracle --locked --run-ignored only -E 'test(=record)' --no-capture
+
 # Records every golden scenario through the host into tests/golden/ (decision log D-040). Golden
 # files change only this way, and a reviewer checks every change: call it out in the PR body.
 bless:
