@@ -32,6 +32,12 @@ pub struct Rules {
     pub version: u32,
     /// A human-readable name such as `v0` or `v0-fast`.
     pub name: String,
+    /// The rule set's `vf-rules-hash/1`, which a universe is pinned to from its first snapshot
+    /// (D-091; PROPOSAL §2.5): set by the loader from the catalog the rules came from. The engine
+    /// never reads it, and nothing recomputes it, so rules edited in a test keep their set's
+    /// pin. Rules with no catalog behind them (the core's own tests, the legacy test parser)
+    /// carry zeros.
+    pub hash: [u8; 32],
     /// Building slots on every planet.
     pub slots: u32,
     /// Every resource, by id.
@@ -595,6 +601,7 @@ pub(crate) fn test_rules() -> Rules {
     Rules {
         version: 0,
         name: "core test rules".to_string(),
+        hash: [0; 32],
         slots: 8,
         resources: BTreeMap::from([
             (

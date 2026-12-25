@@ -397,7 +397,7 @@ async fn recovery_through_postgres_is_byte_identical(pool: PgPool) {
     let mut pg = PgLog::new(pool.clone());
     pg.write_snapshot(&SnapshotRow::new(
         0,
-        &snapshot::encode(&start(&e, &rules), &build()).unwrap(),
+        &snapshot::encode(&start(&e, &rules), &build(), &rules.hash).unwrap(),
     ))
     .await
     .unwrap();
@@ -550,11 +550,12 @@ async fn every_golden_recovers_through_postgres(pool: PgPool) {
             &files.start,
             &Expected {
                 rules_version: rules.version,
+                rules_hash: &rules.hash,
                 engine_build: &fixture(),
             },
         )
         .unwrap();
-        let snap = snapshot::encode(&decoded.world, &fixture()).unwrap();
+        let snap = snapshot::encode(&decoded.world, &fixture(), &v0_rules().hash).unwrap();
         assert_eq!(snap.bytes, files.start, "{name}: the start re-encodes");
         pg.write_snapshot(&SnapshotRow::new(0, &snap))
             .await

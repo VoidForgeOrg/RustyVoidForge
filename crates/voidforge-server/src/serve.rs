@@ -1047,8 +1047,13 @@ async fn recover_universe(url: String, rules: Rules) -> Result<(Rules, Recovered
     let recovered = voidforge_host::recover(&mut log, &rules, &build)
         .await
         .map_err(|e| match e {
+            // A pin refusal: other rules than the universe's, or a universe from before the
+            // catalog (D-091). Their text is numbers and hex hashes only (D-086).
             RecoverError::Snapshot {
-                error: SnapshotError::RulesMismatch { .. },
+                error:
+                    SnapshotError::RulesMismatch { .. }
+                    | SnapshotError::RulesChanged { .. }
+                    | SnapshotError::PredatesCatalog { .. },
                 ..
             }
             | RecoverError::Replay(ReplayError::RulesMismatch { .. }) => fail(

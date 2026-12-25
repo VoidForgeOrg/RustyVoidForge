@@ -641,7 +641,10 @@ async fn run_seed(at: &Where, points: &[&str], seed: u64, commands: u64) -> Seen
     let e = economy(seed, commands);
     let start = e.world(&rules);
     // The bootstrap snapshot at seq 0 (P2.9 writes it for a real universe).
-    let row = SnapshotRow::new(0, &snapshot::encode(&start, &build()).unwrap());
+    let row = SnapshotRow::new(
+        0,
+        &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
+    );
     match at {
         Where::File(dir) => FileLog::new(dir).write_snapshot(&row).await.unwrap(),
         Where::Pg(url) => PgLog::lazy_url(url)

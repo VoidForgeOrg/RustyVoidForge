@@ -297,7 +297,7 @@ async fn api_with(
     extra: Option<axum::Router<AppState>>,
 ) -> Api {
     let url = url(pool);
-    let snap = snapshot::encode(&w, &build()).unwrap();
+    let snap = snapshot::encode(&w, &build(), &v0_rules().hash).unwrap();
     voidforge_store::bootstrap(&url, &snap, EPOCH)
         .await
         .unwrap();

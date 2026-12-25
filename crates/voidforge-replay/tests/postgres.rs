@@ -14,6 +14,13 @@ use voidforge_store::log::{LogStore, PgLog, SnapshotRow};
 use voidforge_store::replay;
 use voidforge_store::snapshot::{self, EngineBuild, Expected};
 
+/// Rules v0's pin, from the shipped set.
+fn v0_hash() -> [u8; 32] {
+    voidforge_rules::load(&repo().join("rules/v0"))
+        .unwrap()
+        .hash
+}
+
 const BIN: &str = env!("CARGO_BIN_EXE_voidforge-replay");
 
 fn repo() -> PathBuf {
@@ -61,13 +68,14 @@ async fn load_on(pool: &PgPool, name: &str, start_build: &EngineBuild) {
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )
     .unwrap();
     pg.write_snapshot(&SnapshotRow::new(
         0,
-        &snapshot::encode(&start.world, start_build).unwrap(),
+        &snapshot::encode(&start.world, start_build, &v0_hash()).unwrap(),
     ))
     .await
     .unwrap();
@@ -77,7 +85,7 @@ async fn load_on(pool: &PgPool, name: &str, start_build: &EngineBuild) {
     for r in &records {
         replay::replay_record(&mut world, r, &rules, &build).unwrap();
         if r.seq == 4 || r.seq == 8 {
-            let snap = snapshot::encode(&world, &build).unwrap();
+            let snap = snapshot::encode(&world, &build, &v0_hash()).unwrap();
             pg.write_snapshot(&SnapshotRow::new(r.seq, &snap))
                 .await
                 .unwrap();
@@ -324,6 +332,7 @@ async fn later_snapshots_are_checked_at_their_own_time(pool: PgPool) {
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )
@@ -339,7 +348,7 @@ async fn later_snapshots_are_checked_at_their_own_time(pool: PgPool) {
         .unwrap();
     assert!(events.is_empty());
     let mut pg = PgLog::new(pool.clone());
-    let shutdown = snapshot::encode(&world, &build).unwrap();
+    let shutdown = snapshot::encode(&world, &build, &v0_hash()).unwrap();
     pg.write_snapshot(&SnapshotRow::new(last.seq, &shutdown))
         .await
         .unwrap();

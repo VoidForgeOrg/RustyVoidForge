@@ -202,6 +202,8 @@ impl File {
         Ok(Rules {
             version: self.version,
             name: self.name,
+            // A legacy file has no catalog, so no rules hash (Rules::hash).
+            hash: [0; 32],
             slots: self.planet.slots,
             resources: BTreeMap::from([
                 (

@@ -161,6 +161,20 @@ pub(crate) fn snapshot_error(seq: Option<i64>, e: SnapshotError) -> VerifyError 
             expected.to_string(),
             found.to_string(),
         ),
+        SnapshotError::RulesChanged {
+            expected, found, ..
+        } => VerifyError::refused(
+            seq,
+            "rules_hash",
+            snapshot::hex(&expected),
+            snapshot::hex(&found),
+        ),
+        SnapshotError::PredatesCatalog { format } => VerifyError::refused(
+            seq,
+            "format",
+            snapshot::FORMAT.to_string(),
+            format.to_string(),
+        ),
         other => VerifyError::diverged(seq, "snapshot", "a valid snapshot", other.to_string()),
     }
 }
@@ -202,6 +216,9 @@ pub const KINDS: &[&str] = &[
     "build",
     "rules_version",
     "kind",
+    // The rules pin and a pre-catalog source (D-091).
+    "rules_hash",
+    "format",
 ];
 
 /// `what` as a label from [`KINDS`], or `other`.
@@ -583,6 +600,7 @@ fn decode_row(row: &SnapshotRow, rules: &Rules) -> Result<World, VerifyError> {
         &row.payload,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &row_build,
         },
     )

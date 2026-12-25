@@ -102,6 +102,7 @@ pub fn to_rules(c: &Catalog) -> Rules {
     Rules {
         version: c.version,
         name: c.name.clone(),
+        hash: crate::hash::rules_hash(c),
         slots: c.slots,
         resources,
         buildings,

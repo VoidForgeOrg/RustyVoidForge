@@ -315,7 +315,8 @@ fn bootstrap(
     })?;
     out.planets = Some(world.planets.len());
     let build = EngineBuild::new(ENGINE_BUILD).map_err(|e| input(e.to_string()))?;
-    let snap = snapshot::encode(&world, &build).map_err(|e| input(e.to_string()))?;
+    // The seq-0 snapshot pins the universe to these rules: its header carries their hash (D-091).
+    let snap = snapshot::encode(&world, &build, &rules.hash).map_err(|e| input(e.to_string()))?;
     let state_hash = hex(&snap.header.state_hash);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

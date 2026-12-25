@@ -14,6 +14,9 @@ use voidforge_store::snapshot::{
 use voidforge_testkit::determinism::{Economy, canonical_bytes, run_economy};
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, busy_world, v0_rules};
 
+/// A rules pin for codec tests: any fixed 32 bytes.
+const PIN: [u8; 32] = [0x5a; 32];
+
 const H: i64 = 3_600_000;
 
 fn build() -> EngineBuild {
@@ -23,6 +26,7 @@ fn build() -> EngineBuild {
 fn expect<'a>(world: &World, build: &'a EngineBuild) -> Expected<'a> {
     Expected {
         rules_version: world.rules_version,
+        rules_hash: &PIN,
         engine_build: build,
     }
 }
@@ -30,14 +34,14 @@ fn expect<'a>(world: &World, build: &'a EngineBuild) -> Expected<'a> {
 /// Encode, decode and re-encode: the same bytes and hash, and the same World.
 fn assert_round_trip(world: &World) -> snapshot::Snapshot {
     let b = build();
-    let first = snapshot::encode(world, &b).unwrap();
+    let first = snapshot::encode(world, &b, &PIN).unwrap();
     let Decoded {
         header,
         world: back,
     } = snapshot::decode(&first.bytes, &expect(world, &b)).unwrap();
     assert_eq!(&back, world, "the decoded World equals the original");
     assert_eq!(header, first.header);
-    let second = snapshot::encode(&back, &b).unwrap();
+    let second = snapshot::encode(&back, &b, &PIN).unwrap();
     assert!(
         second.bytes == first.bytes,
         "re-encoding gives identical bytes"
@@ -62,6 +66,7 @@ fn header_for(world: &World, payload: &[u8]) -> Header {
         engine_build: build().as_str().to_owned(),
         game_time_ms: world.time_ms,
         state_hash: snapshot::hash_payload(payload),
+        rules_hash: PIN,
     }
 }
 
@@ -130,7 +135,7 @@ fn round_trip_an_empty_world_at_the_extremes_of_time() {
 #[test]
 fn the_layout_is_magic_header_payload() {
     let w = busy_world();
-    let s = snapshot::encode(&w, &build()).unwrap();
+    let s = snapshot::encode(&w, &build(), &PIN).unwrap();
     let payload = canonical_bytes(&w);
     assert!(
         s.payload() == payload.as_slice(),
@@ -140,11 +145,12 @@ fn the_layout_is_magic_header_payload() {
     assert_eq!(
         s.header,
         Header {
-            format: 1,
+            format: 2,
             rules_version: w.rules_version,
             engine_build: "0.1.0+test".to_owned(),
             game_time_ms: w.time_ms,
             state_hash: blake3::hash(&payload).into(),
+            rules_hash: PIN,
         }
     );
 }
@@ -152,8 +158,8 @@ fn the_layout_is_magic_header_payload() {
 #[test]
 fn the_hash_covers_the_world_payload_only() {
     let w = busy_world();
-    let a = snapshot::encode(&w, &EngineBuild::new("0.1.0+aaaa").unwrap()).unwrap();
-    let b = snapshot::encode(&w, &EngineBuild::new("0.1.0+bbbbbbbb").unwrap()).unwrap();
+    let a = snapshot::encode(&w, &EngineBuild::new("0.1.0+aaaa").unwrap(), &PIN).unwrap();
+    let b = snapshot::encode(&w, &EngineBuild::new("0.1.0+bbbbbbbb").unwrap(), &PIN).unwrap();
     assert!(a.bytes != b.bytes, "the headers differ");
     assert_eq!(
         a.header.state_hash, b.header.state_hash,
@@ -186,7 +192,10 @@ fn a_poisoned_world_is_never_snapshotted() {
     };
     assert!(w.apply(&demolish, i64::MAX - 1, &rules).is_err());
     assert!(w.is_poisoned());
-    assert_eq!(snapshot::encode(&w, &build()), Err(SnapshotError::Poisoned));
+    assert_eq!(
+        snapshot::encode(&w, &build(), &PIN),
+        Err(SnapshotError::Poisoned)
+    );
     assert_eq!(snapshot::state_hash(&w), Err(SnapshotError::Poisoned));
 }
 
@@ -222,7 +231,7 @@ fn engine_build_identities_are_validated() {
 #[test]
 fn decode_refuses_bad_magic_and_truncated_magic() {
     let w = busy_world();
-    let mut bytes = snapshot::encode(&w, &build()).unwrap().bytes;
+    let mut bytes = snapshot::encode(&w, &build(), &PIN).unwrap().bytes;
     for len in 0..MAGIC.len() {
         assert_eq!(
             decode_err(&bytes[..len], &w),
@@ -241,7 +250,7 @@ fn decode_refuses_bad_magic_and_truncated_magic() {
 #[test]
 fn decode_refuses_a_truncated_or_malformed_header() {
     let w = busy_world();
-    let bytes = snapshot::encode(&w, &build()).unwrap().bytes;
+    let bytes = snapshot::encode(&w, &build(), &PIN).unwrap().bytes;
     assert_eq!(
         decode_err(&bytes[..MAGIC.len()], &w),
         SnapshotError::Truncated("header")
@@ -269,7 +278,7 @@ fn decode_refuses_a_truncated_or_malformed_header() {
 fn decode_refuses_an_unknown_format() {
     let w = busy_world();
     let payload = canonical_bytes(&w);
-    for format in [0, 2, u16::MAX] {
+    for format in [0, 3, u16::MAX] {
         let header = Header {
             format,
             ..header_for(&w, &payload)
@@ -281,13 +290,76 @@ fn decode_refuses_an_unknown_format() {
     }
 }
 
+/// A format-1 snapshot is a pre-catalog universe: refused by name, before its header (another
+/// shape) is read, and by `decode_any` too, since no build reads it (D-091).
+#[test]
+fn a_format_1_snapshot_predates_the_catalog() {
+    let w = busy_world();
+    let mut bytes = snapshot::encode(&w, &build(), &PIN).unwrap().bytes;
+    bytes[MAGIC.len()] = 0x01;
+    let refused = SnapshotError::PredatesCatalog { format: 1 };
+    assert_eq!(decode_err(&bytes, &w), refused);
+    assert_eq!(snapshot::decode_any(&bytes), Err(refused.clone()));
+    // Only the format byte and the rest of the envelope's magic: still refused by name.
+    assert_eq!(
+        snapshot::decode_any(&bytes[..=MAGIC.len()]),
+        Err(refused.clone())
+    );
+    assert_eq!(
+        refused.to_string(),
+        "this universe predates the catalog (snapshot format 1); reset it to continue"
+    );
+}
+
+/// The rules pin: a reader with other rules than the snapshot's is refused with both hashes as
+/// hex, and nothing else (D-086).
+#[test]
+fn another_rules_hash_is_rules_changed() {
+    let w = busy_world();
+    let b = build();
+    let s = snapshot::encode(&w, &b, &PIN).unwrap();
+    let other = [0xa5; 32];
+    let e = snapshot::decode(
+        &s.bytes,
+        &Expected {
+            rules_version: w.rules_version,
+            rules_hash: &other,
+            engine_build: &b,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        SnapshotError::RulesChanged {
+            version: w.rules_version,
+            expected: PIN,
+            found: other,
+        }
+    );
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "the rules changed: rules version {} is pinned to {}, but {} is loaded",
+            w.rules_version,
+            "5a".repeat(32),
+            "a5".repeat(32)
+        )
+    );
+    // decode_any reads it: inspection needs no rules.
+    assert_eq!(
+        snapshot::decode_any(&s.bytes).unwrap().header.rules_hash,
+        PIN
+    );
+}
+
 #[test]
 fn decode_refuses_another_rules_version_or_build() {
     let w = busy_world();
     let b = build();
-    let s = snapshot::encode(&w, &b).unwrap();
+    let s = snapshot::encode(&w, &b, &PIN).unwrap();
     let other_rules = Expected {
         rules_version: w.rules_version + 1,
+        rules_hash: &PIN,
         engine_build: &b,
     };
     assert_eq!(
@@ -312,7 +384,7 @@ fn decode_refuses_another_rules_version_or_build() {
 #[test]
 fn decode_refuses_a_payload_that_does_not_match_the_hash() {
     let w = busy_world();
-    let mut bytes = snapshot::encode(&w, &build()).unwrap().bytes;
+    let mut bytes = snapshot::encode(&w, &build(), &PIN).unwrap().bytes;
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     assert_eq!(decode_err(&bytes, &w), SnapshotError::HashMismatch);
@@ -381,6 +453,7 @@ fn decode_refuses_a_header_that_disagrees_with_its_world() {
     let b = build();
     let reader = Expected {
         rules_version: w.rules_version + 1,
+        rules_hash: &PIN,
         engine_build: &b,
     };
     assert_eq!(
@@ -464,7 +537,7 @@ fn decode_refuses_a_non_canonical_payload() {
 #[test]
 fn every_truncation_is_a_typed_error() {
     let w = busy_world();
-    let bytes = snapshot::encode(&w, &build()).unwrap().bytes;
+    let bytes = snapshot::encode(&w, &build(), &PIN).unwrap().bytes;
     for len in 0..bytes.len() {
         let err = decode_err(&bytes[..len], &w);
         assert!(
@@ -480,7 +553,7 @@ fn every_truncation_is_a_typed_error() {
 #[test]
 fn every_single_byte_flip_is_a_typed_error() {
     let w = busy_world();
-    let bytes = snapshot::encode(&w, &build()).unwrap().bytes;
+    let bytes = snapshot::encode(&w, &build(), &PIN).unwrap().bytes;
     for i in 0..bytes.len() {
         for mask in [0x01, 0x80, 0xff] {
             let mut flipped = bytes.clone();
@@ -493,14 +566,14 @@ fn every_single_byte_flip_is_a_typed_error() {
 
 #[test]
 fn decode_refuses_a_non_canonical_header() {
-    // The header's first field, format 1, written as an overlong varint (0x81 0x00 instead of
-    // 0x01). postcard accepts it and decodes the same header, so only the re-encoding check can
+    // The header's first field, format 2, written as an overlong varint (0x82 0x00 instead of
+    // 0x02). postcard accepts it and decodes the same header, so only the re-encoding check can
     // refuse it (P2.2 review LOW 1; D-038). The payload and hash are untouched.
     let w = busy_world();
-    let s = snapshot::encode(&w, &build()).unwrap();
+    let s = snapshot::encode(&w, &build(), &PIN).unwrap();
     let mut bytes = s.bytes.clone();
-    assert_eq!(bytes[MAGIC.len()], 0x01, "format 1 is one varint byte");
-    bytes.splice(MAGIC.len()..=MAGIC.len(), [0x81, 0x00]);
+    assert_eq!(bytes[MAGIC.len()], 0x02, "format 2 is one varint byte");
+    bytes.splice(MAGIC.len()..=MAGIC.len(), [0x82, 0x00]);
     assert_eq!(decode_err(&bytes, &w), SnapshotError::NonCanonicalHeader);
     // decode_any refuses it too: only the build and rules expectations are skipped there.
     assert_eq!(

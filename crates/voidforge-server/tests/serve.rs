@@ -1110,7 +1110,9 @@ async fn bootstrap_refuses_an_epoch_outside_the_window_before_connecting() {
         .rules;
     let world = voidforge_worldgen::generate(7, 1, &rules).unwrap();
     let build = voidforge_store::snapshot::EngineBuild::new("serve-test").unwrap();
-    let snap = voidforge_store::snapshot::encode(&world, &build).unwrap();
+    let snap =
+        voidforge_store::snapshot::encode(&world, &build, &voidforge_testkit::v0_rules().hash)
+            .unwrap();
     for epoch in [-1, EPOCH_END] {
         let e = voidforge_store::bootstrap("postgres://u@127.0.0.1:1/none", &snap, epoch)
             .await
@@ -2072,7 +2074,7 @@ async fn a_snapshot_header_naming_another_build_is_withheld(pool: PgPool) {
             .unwrap();
     let world = snapshot::decode_any(&bytes).unwrap().world;
     let planted = EngineBuild::new(format!("0.1.0-{CANARY_SECRET}+deadbee")).unwrap();
-    let snap = snapshot::encode(&world, &planted).unwrap();
+    let snap = snapshot::encode(&world, &planted, &voidforge_testkit::v0_rules().hash).unwrap();
     // The control: under the old rendering the mismatch quotes the planted build.
     let expected = EngineBuild::new(
         sqlx::query_scalar::<_, String>("SELECT engine_build FROM snapshots WHERE seq = $1")
@@ -2086,6 +2088,7 @@ async fn a_snapshot_header_naming_another_build_is_withheld(pool: PgPool) {
         &snap.bytes,
         &snapshot::Expected {
             rules_version: world.rules_version,
+            rules_hash: &voidforge_testkit::v0_rules().hash,
             engine_build: &expected,
         },
     )

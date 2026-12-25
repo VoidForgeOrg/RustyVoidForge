@@ -218,6 +218,7 @@ fn golden_run(name: &str, rules: &Rules) -> (Header, Vec<Recorded>) {
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )

@@ -164,6 +164,7 @@ async fn nightly_invariants() {
         &row.payload,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )

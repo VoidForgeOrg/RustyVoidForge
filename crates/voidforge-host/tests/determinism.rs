@@ -76,7 +76,7 @@ fn recovered_run(seed: u64) -> String {
         let start_world = start(&e, &rules);
         let row = SnapshotRow::new(
             0,
-            &snapshot::encode(&start_world, &common::build()).unwrap(),
+            &snapshot::encode(&start_world, &common::build(), &v0_rules().hash).unwrap(),
         );
         log.clone().write_snapshot(&row).await.unwrap();
         let script = e.script();

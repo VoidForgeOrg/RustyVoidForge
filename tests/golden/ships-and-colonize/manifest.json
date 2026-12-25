@@ -2,72 +2,73 @@
   "scenario": "ships-and-colonize",
   "about": "Ships are queued, built three at once and one waiting build is cancelled; two lone Colony Ships reach one planet at the same millisecond: the lower fleet ID colonizes it and its emptied fleet is removed, and the other fails.",
   "rules_version": 0,
+  "rules_hash": "abe40f51465150c6b42b1d1c6b41f7f61e81ebd4423d2871bcb6fbb6ad31dec8",
   "engine_build": "0.1.0+golden",
-  "start_hash": "c21fe3f7d06a29b055b8448cdda90b2fbc97226ede17b784f2bb5626684e963e",
+  "start_hash": "69720a296b1e0319ed8071144fabcc131be711d6643f77d5c3e1c109f5af9a81",
   "records": [
     {
       "seq": 1,
       "game_time": 0,
-      "state_hash": "9aa0107b6a7a9267e04c90aec08fa3cd61d8adb69a313cf2d2523704f661fee8"
+      "state_hash": "038f8227bb451df7af416c90bc572363740627a7e5f7beed3505e19e4c3ba5a6"
     },
     {
       "seq": 2,
       "game_time": 0,
-      "state_hash": "561fe6f6bc037eebbfde0dd907ef8a98993bae2b126c8598e5f68820f31b9296"
+      "state_hash": "6e7a90b6132d4d7da3b08a489fca95fafc6fb8453f093618f5f248872d7b1c3e"
     },
     {
       "seq": 3,
       "game_time": 0,
-      "state_hash": "8bbd60a10b7c9f9e03e24596a762a2c1644bd226eadbb9d3def58c2614f5a547"
+      "state_hash": "ee975828d1a3f6dffbdefa19d23c4dd6727b689a81e50630333ae51ac69c7179"
     },
     {
       "seq": 4,
       "game_time": 0,
-      "state_hash": "b556383139004dd62431303902b029ad9b193ed6b5a040db0e66e3114fb7e246"
+      "state_hash": "d22f856ba346e815abca8eac17bc01fc1820aece5776090d3e05a867781f8ecc"
     },
     {
       "seq": 5,
       "game_time": 3600000,
-      "state_hash": "60fee705fae9ac13cbd86191c8edadb43d8fec0df9c4e6041f1495cbe27b4c99"
+      "state_hash": "bad9cf3cfb56df1a5c1dfaeae1592ae2e2e31051986557d6ac5c8de76b52829e"
     },
     {
       "seq": 6,
       "game_time": 14400000,
-      "state_hash": "452a5b906d20379cc9d472c62885227ae17b2ecb95e372c6201f11910946c354"
+      "state_hash": "173520028c2b14f9a4cbdcc51f8b1514739b5ca70c7331fe6a2d364a4224120c"
     },
     {
       "seq": 7,
       "game_time": 36000000,
-      "state_hash": "c63d646738ed78bced0453c721b0c3f536f003e9f0db7e49e68cba61e8756f5e"
+      "state_hash": "618dbf92aaacb0da69bb393b8d83f0a32e1af49d9a981c517740f4df7426e4b2"
     },
     {
       "seq": 8,
       "game_time": 39600000,
-      "state_hash": "285ac9239fa40f856f41c3314b622534fe76e66ba9e3948f63726f6d7a688e0e"
+      "state_hash": "dcb22d0f87f912122c3a19f6291f8f55718b04f5b4dbb0760baeb1293f539ff8"
     },
     {
       "seq": 9,
       "game_time": 39600000,
-      "state_hash": "cc83a47c65fdebe06de9890463b8f9f9b0dd23df8b4e52def7fa4d889c0c0189"
+      "state_hash": "cc5af8b6dfa4a2445d413f2e04236802c55d86ba8bf92713878b0c09c7a12506"
     },
     {
       "seq": 10,
       "game_time": 39600000,
-      "state_hash": "5fdaa195a951e75a9ef992a3dc07c96d59be51c422b6c5c40ef926ba817640c7"
+      "state_hash": "4cac37fa65d34a7bc7b8f90a48b6a421c7e4b303255a6f9adf22d35790816d7b"
     },
     {
       "seq": 11,
       "game_time": 39600000,
-      "state_hash": "4ae9fa47a885b012b3693f63ddc3c08f24b031db554b36e623c30eeb0e5c389d"
+      "state_hash": "5a0153de49c13bd172ef0858c397a5b7318dee752b81dcdf156262efba05a00f"
     },
     {
       "seq": 12,
       "game_time": 50400000,
-      "state_hash": "592ff787fb99365bf023dfefbf11f121a6a7080e38c3a1d1cca8bd6ad7e06872"
+      "state_hash": "b9e17417c179731a5b9f80623e09ce40d7133c78667e307ab3644490ad995314"
     }
   ],
   "end_ms": 57600000,
-  "end_hash": "01bb01542721b6bfe31bda4f832d27e0fdac0f54eef3fafe4029a6211457aa8b",
+  "end_hash": "5411748badfc176572346a88b69d66237b54de897fa95a63e7a0c5c14d953afb",
   "scores": [
     {
       "player": "01928c5e-7a3b-7c2d-9e4f-5a6b7c8d9e0f",

@@ -910,17 +910,18 @@ impl<S: LogStore, C: Clock> Host<S, C> {
             return;
         }
         let span = tracing::info_span!("host.snapshot", seq, state_hash = tracing::field::Empty);
-        let written = match snapshot::encode(&self.world, &self.config.engine_build) {
-            Ok(snap) => {
-                span.record("state_hash", hex(&snap.header.state_hash));
-                self.store
-                    .write_snapshot(&SnapshotRow::new(seq, &snap))
-                    .instrument(span.clone())
-                    .await
-                    .map_err(Unwritten::Store)
-            }
-            Err(e) => Err(Unwritten::Encode(e.to_string())),
-        };
+        let written =
+            match snapshot::encode(&self.world, &self.config.engine_build, &self.rules.hash) {
+                Ok(snap) => {
+                    span.record("state_hash", hex(&snap.header.state_hash));
+                    self.store
+                        .write_snapshot(&SnapshotRow::new(seq, &snap))
+                        .instrument(span.clone())
+                        .await
+                        .map_err(Unwritten::Store)
+                }
+                Err(e) => Err(Unwritten::Encode(e.to_string())),
+            };
         match written {
             Ok(()) => {
                 self.gauges
@@ -1104,6 +1105,9 @@ fn snapshot_telemetry(e: &SnapshotError) -> String {
         | SnapshotError::Truncated(_)
         | SnapshotError::BadMagic
         | SnapshotError::UnknownFormat(_)
+        // A format number, a version and hashes as hex from fixed-size bytes (D-086).
+        | SnapshotError::PredatesCatalog { .. }
+        | SnapshotError::RulesChanged { .. }
         | SnapshotError::RulesMismatch { .. }
         | SnapshotError::HashMismatch
         | SnapshotError::BadPayload(_)
@@ -1187,6 +1191,7 @@ pub async fn recover<S: LogStore>(
         .map_err(|error| RecoverError::Snapshot { seq, error })?;
     let expect = Expected {
         rules_version: rules.version,
+        rules_hash: &rules.hash,
         engine_build: &row_build,
     };
     let decoded = snapshot::decode(&row.payload, &expect)

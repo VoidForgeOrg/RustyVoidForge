@@ -70,7 +70,7 @@ async fn interrupted(e: &Economy, rules: &Rules, split: usize, crash: bool, ever
     let mut l = log.clone();
     l.write_snapshot(&SnapshotRow::new(
         0,
-        &snapshot::encode(&start, &build()).unwrap(),
+        &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
     ))
     .await
     .unwrap();
@@ -280,6 +280,7 @@ async fn snapshots_follow_the_schedule_between_turns() {
             &row.payload,
             &snapshot::Expected {
                 rules_version: 0,
+                rules_hash: &v0_rules().hash,
                 engine_build: &build(),
             },
         )
@@ -431,7 +432,7 @@ async fn ran(n: usize, every: u64) -> (MemoryLog, World) {
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&world, &build()).unwrap(),
+            &snapshot::encode(&world, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();
@@ -581,7 +582,7 @@ async fn bootstrapped(log: &MemoryLog) -> (World, voidforge_core::state::PlanetI
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&world, &build()).unwrap(),
+            &snapshot::encode(&world, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();
@@ -736,7 +737,7 @@ async fn a_host_spawned_on_a_non_empty_log_reads_the_log_head() {
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&start, &build()).unwrap(),
+            &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();
@@ -788,7 +789,7 @@ async fn economy_log() -> MemoryLog {
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&start, &build()).unwrap(),
+            &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();

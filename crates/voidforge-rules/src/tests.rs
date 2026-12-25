@@ -75,6 +75,14 @@ fn v0() -> Rules {
         .expect("rules/v0/ runs on today's engine")
 }
 
+/// Rules without their set's pin, to compare with the legacy parser's, which has none.
+fn unpinned(rules: Rules) -> Rules {
+    Rules {
+        hash: [0; 32],
+        ..rules
+    }
+}
+
 /// Rules v0-fast, derived from `rules/v0/`.
 fn v0_fast() -> Rules {
     engine_rules(&catalog_from_files(&V0_FAST_SET, Some(&V0_SET)).expect("rules/v0-fast/ is valid"))
@@ -83,13 +91,13 @@ fn v0_fast() -> Rules {
 
 #[test]
 fn the_v0_set_equals_the_legacy_v0_file_value_for_value() {
-    assert_eq!(v0(), parse(V0).expect("rules/v0.toml is valid"));
+    assert_eq!(unpinned(v0()), parse(V0).expect("rules/v0.toml is valid"));
 }
 
 #[test]
 fn the_derived_v0_fast_set_equals_the_legacy_v0_fast_file_value_for_value() {
     assert_eq!(
-        v0_fast(),
+        unpinned(v0_fast()),
         parse(V0_FAST).expect("rules/v0-fast.toml is valid")
     );
 }
@@ -242,7 +250,9 @@ fn accelerated(base: &Rules) -> Rules {
 
 #[test]
 fn v0_fast_is_exactly_v0_with_an_hour_per_second() {
-    assert_eq!(v0_fast(), accelerated(&v0()));
+    assert_eq!(unpinned(v0_fast()), unpinned(accelerated(&v0())));
+    // Two sets, two pins.
+    assert_ne!(v0_fast().hash, v0().hash);
 }
 
 #[test]

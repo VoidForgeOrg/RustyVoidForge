@@ -26,6 +26,9 @@ use voidforge_testkit::determinism::{
 };
 use voidforge_testkit::{busy_world, v0_rules};
 
+/// A rules pin for codec tests: any fixed 32 bytes.
+const PIN: [u8; 32] = [0x5a; 32];
+
 /// The architecture's scale: 100 hours.
 const SPAN_MS: i64 = 100 * MS_PER_HOUR;
 /// Commands per generated script, as the testkit suite uses.
@@ -50,14 +53,15 @@ fn build() -> EngineBuild {
 /// Encode, decode and re-encode: identical bytes, the same World, and the D-024 hash.
 fn round_trip(world: &World) -> Vec<u8> {
     let b = build();
-    let s = snapshot::encode(world, &b).unwrap();
+    let s = snapshot::encode(world, &b, &PIN).unwrap();
     let expect = Expected {
         rules_version: world.rules_version,
+        rules_hash: &PIN,
         engine_build: &b,
     };
     let back = snapshot::decode(&s.bytes, &expect).unwrap().world;
     assert!(&back == world, "the decoded World equals the original");
-    let again = snapshot::encode(&back, &b).unwrap();
+    let again = snapshot::encode(&back, &b, &PIN).unwrap();
     assert!(again.bytes == s.bytes, "re-encoding gives identical bytes");
     assert_eq!(
         s.header.state_hash,
@@ -164,7 +168,10 @@ fn state_hash_is_blake3_of_the_determinism_canonical_bytes() {
         let direct: [u8; 32] = blake3::hash(&canonical_bytes(w)).into();
         assert_eq!(snapshot::state_hash(w).unwrap(), direct);
         assert_eq!(
-            snapshot::encode(w, &build()).unwrap().header.state_hash,
+            snapshot::encode(w, &build(), &PIN)
+                .unwrap()
+                .header
+                .state_hash,
             direct
         );
     }

@@ -111,7 +111,9 @@ pub fn record(s: &Scenario) -> Files {
 
     let rules = &s.rules;
     let build = fixture();
-    let start = snapshot::encode(&s.world, &build).unwrap().bytes;
+    let start = snapshot::encode(&s.world, &build, &rules.hash)
+        .unwrap()
+        .bytes;
     let mut world = s.world.clone();
     let mut checkpoints = Vec::new();
     for r in &records {
@@ -148,6 +150,7 @@ pub fn record(s: &Scenario) -> Files {
         scenario: s.name.to_owned(),
         about: s.about.to_owned(),
         rules_version: rules.version,
+        rules_hash: snapshot::hex(&rules.hash),
         engine_build: FIXTURE.to_owned(),
         start_hash: hash(&s.world),
         records: checkpoints,
