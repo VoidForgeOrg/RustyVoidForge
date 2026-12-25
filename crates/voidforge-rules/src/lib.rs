@@ -29,6 +29,7 @@ pub mod dir;
 pub mod hash;
 pub mod show;
 pub mod units;
+pub mod v0;
 
 /// The pre-catalog single-file parser: for tests only, here and, through the `test-support`
 /// feature, in other crates' tests (the oracle's frozen rules, RULING-10). No binary enables it.
@@ -40,7 +41,6 @@ pub use legacy::parse;
 
 use std::path::{Path, PathBuf};
 
-pub use adapter::Unsupported;
 pub use catalog::{Catalog, CatalogError, Id};
 use voidforge_core::rules::{Rules, RulesError};
 
@@ -53,10 +53,7 @@ pub enum Error {
     /// The set's files are not a valid catalog: the file, the field and the problem are named.
     #[error("invalid rules: {0}")]
     Catalog(CatalogError),
-    /// A valid catalog that today's engine can't run yet.
-    #[error("{0}")]
-    Unsupported(#[from] Unsupported),
-    /// Mapped onto today's engine rules, a value breaks one of the engine's invariants.
+    /// Mapped onto the engine's rules, a value breaks one of the engine's invariants.
     #[error("invalid rules: {0}")]
     Invalid(#[from] RulesError),
     /// One of the errors above, about the set at this path.
@@ -75,13 +72,13 @@ pub struct Loaded {
     pub catalog: Catalog,
     /// Its `vf-rules-hash/1`.
     pub hash: [u8; 32],
-    /// Today's engine rules for it, validated.
+    /// The engine's rules for it, validated.
     pub rules: Rules,
 }
 
-/// Today's engine rules for a catalog, validated by [`Rules::validate`].
+/// The engine's rules for a catalog, validated by [`Rules::validate`].
 pub fn engine_rules(catalog: &Catalog) -> Result<Rules, Error> {
-    let rules = adapter::to_rules(catalog)?;
+    let rules = adapter::to_rules(catalog);
     rules.validate()?;
     Ok(rules)
 }

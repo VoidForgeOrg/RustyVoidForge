@@ -717,11 +717,7 @@ fn check_cost(
             return Err(err(None, format!("{path}.cost: unknown resource \"{id}\"")));
         }
         positive(&format!("{path}.cost.{id}"), *grams)?;
-        let rate = voidforge_core::rules::BuildCost {
-            cost_g: *grams,
-            build_time_ms,
-        }
-        .rate_g_per_h();
+        let rate = voidforge_core::rules::build_rate_g_per_h(*grams, build_time_ms);
         if rate.is_none() {
             return Err(err(
                 None,

@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use super::tests::V0_SET;
 use super::*;
+use voidforge_core::key::Key;
+use voidforge_core::rules::Role as EngineRole;
+use voidforge_core::state::{BuildingKind, ShipKind};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -466,72 +469,80 @@ fn optional_fields_take_their_documented_defaults() {
     assert_eq!(drill.display.plural, None);
 }
 
-// --- The adapter: what today's engine can't run is refused, naming it ---
+// --- The adapter: every valid catalog runs, one to one (PR 2b, D-091) ---
 
-fn unsupported(files: &[(String, String)]) -> String {
+fn runs(files: &[(String, String)]) -> Rules {
     let c = catalog(files).expect("a valid catalog");
-    match engine_rules(&c) {
-        Err(e @ Error::Unsupported(_)) => e.to_string(),
-        other => panic!("expected an unsupported catalog, got {other:?}"),
-    }
+    engine_rules(&c).expect("the engine runs every valid catalog")
 }
 
+fn k(id: &str) -> Key {
+    Key::new(id).unwrap()
+}
+
+/// What PR 1 refused as "not supported until PR 2" now runs.
 #[test]
-fn a_catalog_beyond_todays_engine_is_refused_by_id() {
+fn catalogs_beyond_v0_now_run() {
     let hauler = "[ships.hauler]\nname = \"Hauler\"\ncost = { iron_ingot = \"300 t\" }\nbuild_time = \"4 h\"\nspeed = \"12 u/h\"\ncargo_capacity = \"900 t\"\nscore = 150\n";
+    let rules = runs(&with_file("more.toml", hauler));
+    let spec = &rules.ships[&ShipKind(k("hauler"))];
     assert_eq!(
-        unsupported(&with_file("more.toml", hauler)),
-        "not supported until slice 72 PR 2: ships hauler: today's engine has only colony_ship, cargo_vessel"
+        (spec.cargo_capacity_g, spec.colonizes),
+        (900_000_000, false)
     );
-    let message = unsupported(&with_file("more.toml", SCRAP));
-    assert!(message.contains("resources scrap"), "{message}");
+    let rules = runs(&with_file("more.toml", SCRAP));
+    assert!(rules.resources.contains_key(&k("scrap")));
     let bloomery = converter(
         "bloomery",
         "3 iron_ore -> 4 iron_ingot",
         "12 t/h of iron_ore",
     );
-    let message = unsupported(&with_file("more.toml", &bloomery));
-    assert!(message.contains("buildings bloomery"), "{message}");
-    let message = unsupported(&edited(
+    let rules = runs(&with_file("more.toml", &bloomery));
+    assert!(matches!(
+        rules.buildings[&BuildingKind(k("bloomery"))].role,
+        EngineRole::Converter { a: 3, b: 4, .. }
+    ));
+    let rules = runs(&edited(
         "buildings.toml",
         "\"1 iron_ore -> 2 iron_ingot\"",
         "\"2 iron_ore -> 3 iron_ingot\"",
     ));
-    assert!(
-        message.contains("buildings.refinery") && message.contains("1 iron_ore -> k iron_ingot"),
-        "{message}"
-    );
-    let message = unsupported(&edited(
+    assert!(matches!(
+        rules.buildings[&BuildingKind(k("refinery"))].role,
+        EngineRole::Converter { a: 2, b: 3, .. }
+    ));
+    let rules = runs(&edited(
         "ships.toml",
         "cost = { iron_ingot = \"300 t\" }",
         "cost = { iron_ingot = \"300 t\", iron_ore = \"40 t\" }",
     ));
-    assert!(
-        message.contains("ships.cargo_vessel.cost in iron_ore"),
-        "{message}"
-    );
-    let message = unsupported(&edited(
+    let cost = &rules.ships[&ShipKind(k("cargo_vessel"))].cost;
+    assert_eq!(cost[&k("iron_ore")], 40_000_000);
+    assert_eq!(cost[&k("iron_ingot")], 300_000_000);
+    let rules = runs(&edited(
         "rules.toml",
         "refinery = 1 }",
         "refinery = 1, shipyard = 1 }",
     ));
-    assert!(
-        message.contains("homeworld.buildings shipyard"),
-        "{message}"
-    );
+    assert_eq!(rules.homeworld.buildings[&BuildingKind(k("shipyard"))], 1);
 }
 
 #[test]
-fn a_one_to_k_refinery_ratio_still_runs_today() {
-    let c = catalog(&edited(
+fn a_one_to_k_refinery_ratio_runs() {
+    let rules = runs(&edited(
         "buildings.toml",
         "\"1 iron_ore -> 2 iron_ingot\"",
         "\"1 iron_ore -> 4 iron_ingot\"",
-    ))
-    .unwrap();
-    let rules = engine_rules(&c).unwrap();
-    assert_eq!(rules.buildings.refinery.ingots_per_ore, 4);
-    assert_eq!(rules.buildings.refinery.output_g_per_h, 32_000_000);
+    ));
+    assert!(matches!(
+        rules.buildings[&BuildingKind(k("refinery"))].role,
+        EngineRole::Converter {
+            a: 1,
+            b: 4,
+            intake_g_per_h: 8_000_000,
+            ..
+        }
+    ));
 }
 
 // --- The hash ---

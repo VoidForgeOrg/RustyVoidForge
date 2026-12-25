@@ -270,7 +270,7 @@ impl Rules {
                     rate_g_per_h,
                 } => {
                     known(format!("{path}.extractor"), &resource)?;
-                    positive(format!("{path}.extractor.rate"), rate_g_per_h)?;
+                    positive(format!("{path}.extractor.extracts"), rate_g_per_h)?;
                 }
                 Role::Converter {
                     input,
@@ -281,9 +281,9 @@ impl Rules {
                 } => {
                     known(format!("{path}.converter.input"), &input)?;
                     known(format!("{path}.converter.output"), &output)?;
-                    positive(format!("{path}.converter.a"), a)?;
-                    positive(format!("{path}.converter.b"), b)?;
-                    positive(format!("{path}.converter.intake"), intake_g_per_h)?;
+                    positive(format!("{path}.converter.recipe"), a)?;
+                    positive(format!("{path}.converter.recipe"), b)?;
+                    positive(format!("{path}.converter.speed"), intake_g_per_h)?;
                 }
                 Role::Shipyard { parallel_builds } => {
                     positive(

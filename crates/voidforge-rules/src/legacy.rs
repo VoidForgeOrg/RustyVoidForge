@@ -6,10 +6,14 @@
 //! `Rules::validate`'s invariant checks on hand-edited files.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use voidforge_core::key::Key;
 use voidforge_core::rules::{
-    BuildCost, BuildingSpecs, DrillSpec, HomeworldSpec, MassPoints, PlanetSpec, RefinerySpec,
-    Rules, RulesError, ScoringSpecs, ShipSpec, ShipSpecs, ShipyardSpec, WorldgenSpec,
+    BuildingSpec, HomeworldSpec, MassPoints, ResourceSpec, Role, Rules, RulesError, ShipSpec,
+    WorldgenSpec,
 };
+use voidforge_core::state::{BuildingKind, ShipKind};
 
 /// Why a legacy rules file was rejected.
 #[derive(Debug, thiserror::Error)]
@@ -27,7 +31,7 @@ pub enum LegacyError {
 pub fn parse(text: &str) -> Result<Rules, LegacyError> {
     let file: File =
         toml::from_str(text).map_err(|error| LegacyError::Schema(error.to_string()))?;
-    let rules = file.into_rules();
+    let rules = file.into_rules()?;
     rules.validate()?;
     Ok(rules)
 }
@@ -150,77 +154,135 @@ struct Worldgen {
 }
 
 impl File {
-    fn into_rules(self) -> Rules {
+    /// The legacy file in the catalog's shape, under Rules v0's ids (D-091). Its refinery is a
+    /// `1 iron_ore -> k iron_ingot` converter; the file's own `output_g_per_h` must be the
+    /// intake times k, as the legacy rules required.
+    fn into_rules(self) -> Result<Rules, RulesError> {
+        let r = &self.buildings.refinery;
+        let expected = i128::from(r.intake_g_per_h) * i128::from(r.ingots_per_ore);
+        if i128::from(r.output_g_per_h) != expected {
+            return Err(RulesError {
+                field: "buildings.refinery.output_g_per_h".to_owned(),
+                problem: format!(
+                    "must be intake_g_per_h times ingots_per_ore ({} x {} = {expected}), got {}",
+                    r.intake_g_per_h, r.ingots_per_ore, r.output_g_per_h
+                ),
+            });
+        }
+        let key = Key::from_static;
+        let (ore, ingot) = (key("iron_ore"), key("iron_ingot"));
+        let ingots = |g: i64| BTreeMap::from([(ingot, g)]);
         let b = self.buildings;
         let s = self.ships;
-        let ship = |ship: Ship| ShipSpec {
-            build: BuildCost {
-                cost_g: ship.cost_g,
-                build_time_ms: ship.build_time_ms,
-            },
+        let sc = self.scoring;
+        let building = |cost_g, build_time_ms, demolition_time_ms, score, role| BuildingSpec {
+            cost: ingots(cost_g),
+            build_time_ms,
+            demolition_time_ms,
+            score,
+            role,
+        };
+        let ship = |ship: Ship, colonizes, score| ShipSpec {
+            cost: ingots(ship.cost_g),
+            build_time_ms: ship.build_time_ms,
             speed_du_per_h: ship.speed_du_per_h,
             cargo_capacity_g: ship.cargo_capacity_g,
+            colonizes,
+            score,
         };
         let mass = |mass: Mass| MassPoints {
             points: mass.points,
             per_g: mass.per_g,
         };
-        Rules {
+        let (drill, refinery, shipyard) = (
+            BuildingKind(key("drill")),
+            BuildingKind(key("refinery")),
+            BuildingKind(key("shipyard")),
+        );
+        Ok(Rules {
             version: self.version,
             name: self.name,
-            planet: PlanetSpec {
-                slots: self.planet.slots,
-                ore_cap_g: self.planet.ore_cap_g,
-                ingot_cap_g: self.planet.ingot_cap_g,
-            },
+            slots: self.planet.slots,
+            resources: BTreeMap::from([
+                (
+                    ore,
+                    ResourceSpec {
+                        planet_cap_g: self.planet.ore_cap_g,
+                        score: mass(sc.ore),
+                    },
+                ),
+                (
+                    ingot,
+                    ResourceSpec {
+                        planet_cap_g: self.planet.ingot_cap_g,
+                        score: mass(sc.ingots),
+                    },
+                ),
+            ]),
+            buildings: BTreeMap::from([
+                (
+                    drill,
+                    building(
+                        b.drill.cost_g,
+                        b.drill.build_time_ms,
+                        b.drill.demolition_time_ms,
+                        sc.drill,
+                        Role::Extractor {
+                            resource: ore,
+                            rate_g_per_h: b.drill.output_g_per_h,
+                        },
+                    ),
+                ),
+                (
+                    refinery,
+                    building(
+                        b.refinery.cost_g,
+                        b.refinery.build_time_ms,
+                        b.refinery.demolition_time_ms,
+                        sc.refinery,
+                        Role::Converter {
+                            input: ore,
+                            a: 1,
+                            output: ingot,
+                            b: b.refinery.ingots_per_ore,
+                            intake_g_per_h: b.refinery.intake_g_per_h,
+                        },
+                    ),
+                ),
+                (
+                    shipyard,
+                    building(
+                        b.shipyard.cost_g,
+                        b.shipyard.build_time_ms,
+                        b.shipyard.demolition_time_ms,
+                        sc.shipyard,
+                        Role::Shipyard {
+                            parallel_builds: b.shipyard.parallel_builds,
+                        },
+                    ),
+                ),
+            ]),
+            ships: BTreeMap::from([
+                (
+                    ShipKind(key("colony_ship")),
+                    ship(s.colony_ship, true, sc.colony_ship),
+                ),
+                (
+                    ShipKind(key("cargo_vessel")),
+                    ship(s.cargo_vessel, false, sc.cargo_vessel),
+                ),
+            ]),
             homeworld: HomeworldSpec {
-                drills: self.homeworld.drills,
-                refineries: self.homeworld.refineries,
-                ore_g: self.homeworld.ore_g,
-                ingots_g: self.homeworld.ingots_g,
+                buildings: BTreeMap::from([
+                    (drill, self.homeworld.drills),
+                    (refinery, self.homeworld.refineries),
+                ]),
+                stocks: BTreeMap::from([
+                    (ore, self.homeworld.ore_g),
+                    (ingot, self.homeworld.ingots_g),
+                ]),
             },
-            buildings: BuildingSpecs {
-                drill: DrillSpec {
-                    build: BuildCost {
-                        cost_g: b.drill.cost_g,
-                        build_time_ms: b.drill.build_time_ms,
-                    },
-                    demolition_time_ms: b.drill.demolition_time_ms,
-                    output_g_per_h: b.drill.output_g_per_h,
-                },
-                refinery: RefinerySpec {
-                    build: BuildCost {
-                        cost_g: b.refinery.cost_g,
-                        build_time_ms: b.refinery.build_time_ms,
-                    },
-                    demolition_time_ms: b.refinery.demolition_time_ms,
-                    intake_g_per_h: b.refinery.intake_g_per_h,
-                    ingots_per_ore: b.refinery.ingots_per_ore,
-                    output_g_per_h: b.refinery.output_g_per_h,
-                },
-                shipyard: ShipyardSpec {
-                    build: BuildCost {
-                        cost_g: b.shipyard.cost_g,
-                        build_time_ms: b.shipyard.build_time_ms,
-                    },
-                    demolition_time_ms: b.shipyard.demolition_time_ms,
-                    parallel_builds: b.shipyard.parallel_builds,
-                },
-            },
-            ships: ShipSpecs {
-                colony_ship: ship(s.colony_ship),
-                cargo_vessel: ship(s.cargo_vessel),
-            },
-            scoring: ScoringSpecs {
-                planet: self.scoring.planet,
-                drill: self.scoring.drill,
-                refinery: self.scoring.refinery,
-                shipyard: self.scoring.shipyard,
-                colony_ship: self.scoring.colony_ship,
-                cargo_vessel: self.scoring.cargo_vessel,
-                ore: mass(self.scoring.ore),
-                ingots: mass(self.scoring.ingots),
-            },
+            planet_score: sc.planet,
             worldgen: WorldgenSpec {
                 planets_per_expected_player: self.worldgen.planets_per_expected_player,
                 cube_size_du: self.worldgen.cube_size_du,
@@ -229,6 +291,6 @@ impl File {
                 homeworld_neighbor_radius_du: self.worldgen.homeworld_neighbor_radius_du,
                 homeworld_min_neighbors: self.worldgen.homeworld_min_neighbors,
             },
-        }
+        })
     }
 }
