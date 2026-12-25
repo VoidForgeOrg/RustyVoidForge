@@ -452,7 +452,7 @@ fn an_aggregate_rate_beyond_64_bits_is_a_typed_error_not_a_panic_or_a_wrap() {
     let before = w.clone();
     let overflow = EngineError::RateOutOfRange {
         planet: p,
-        what: "Drill output",
+        what: "extraction",
     };
     assert_eq!(v0::flows(&w, p, &rules), Err(overflow.clone()));
     assert_eq!(w.solve_planet(p, &rules), Err(overflow));
@@ -476,7 +476,7 @@ fn an_ingot_output_beyond_64_bits_is_a_typed_error() {
     let before = w.clone();
     let overflow = EngineError::RateOutOfRange {
         planet: p,
-        what: "ingot output",
+        what: "product output",
     };
     assert_eq!(v0::flows(&w, p, &rules), Err(overflow.clone()));
     assert_eq!(w.solve_planet(p, &rules), Err(overflow));

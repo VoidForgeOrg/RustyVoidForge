@@ -12,7 +12,7 @@ fn every_game_code_is_a_core_reason_code_verbatim() {
         .into_iter()
         .filter(|c| c.is_game_rule())
         .collect();
-    assert_eq!(game.len(), 31);
+    assert_eq!(game.len(), 32);
     for code in game {
         let wire = serde_json::to_value(code).unwrap();
         let core: Rejection = serde_json::from_value(wire.clone())

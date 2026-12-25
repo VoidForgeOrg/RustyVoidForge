@@ -786,6 +786,7 @@ fn apply_reason_codes_are_their_serialized_names() {
         Rejection::NotOperational,
         Rejection::ShipyardHasBuilds,
         Rejection::NotAShipyard,
+        Rejection::UnknownKind,
         Rejection::ShipyardNotOperational,
         Rejection::UnknownFleet,
         Rejection::UnknownShip,
@@ -833,7 +834,7 @@ fn apply_commands_round_trip_in_their_snake_case_form() {
     // Phase 3's).
     let json = serde_json::to_string(&c).unwrap();
     assert!(
-        json.ends_with(r#""action":{"build_building":{"planet":1042,"kind":"Refinery"}}}"#),
+        json.ends_with(r#""action":{"build_building":{"planet":1042,"kind":"refinery"}}}"#),
         "{json}"
     );
     assert_eq!(serde_json::from_str::<Command>(&json).unwrap(), c);

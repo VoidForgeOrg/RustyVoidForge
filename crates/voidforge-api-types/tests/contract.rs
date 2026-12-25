@@ -366,10 +366,10 @@ fn every_code_has_its_ruled_status() {
         .into_iter()
         .filter(|c| c.is_game_rule())
         .collect();
-    assert_eq!(game.len(), 31, "the core's 31 reason codes (D-028, D-029)");
+    assert_eq!(game.len(), 32, "the core's 32 reason codes (D-028, D-029, D-091)");
     assert_eq!(
         by_status(422).len(),
-        32,
+        33,
         "the game codes and idempotency_key_conflict"
     );
     assert!(by_status(422).contains("idempotency_key_conflict"));
