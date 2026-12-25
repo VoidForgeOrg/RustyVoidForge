@@ -6,6 +6,7 @@
 
 use voidforge_core::command::{Action, Command};
 use voidforge_core::state::*;
+use voidforge_testkit::v0;
 use voidforge_testkit::{ALICE, WorldBuilder};
 const H: i64 = 3_600_000;
 const T: i64 = 1_000_000;
@@ -41,16 +42,20 @@ fn qa_hand_derived_homeworld_to_colony() {
     b.candidates(&[home]);
     let mut w = b.build();
     ok(&mut w, Action::JoinGame, 0, &r);
-    let ing = |w: &World, p: PlanetId, t: i64| w.planets[&p].ingots.value_at(t).unwrap();
+    let ing =
+        |w: &World, p: PlanetId, t: i64| w.planets[&p].stocks[&v0::INGOT].value_at(t).unwrap();
     assert_eq!(
-        (w.planets[&home].ore.value_g(), ing(&w, home, 0)),
+        (
+            w.planets[&home].stocks[&v0::ORE].value_g(),
+            ing(&w, home, 0)
+        ),
         (2_000 * T, 1_500 * T)
     );
     ok(
         &mut w,
         Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Shipyard,
+            kind: v0::SHIPYARD,
         },
         0,
         &r,
@@ -58,7 +63,7 @@ fn qa_hand_derived_homeworld_to_colony() {
     let yard = *w.planets[&home]
         .buildings
         .iter()
-        .find(|b| w.buildings[b].kind == BuildingKind::Shipyard)
+        .find(|b| w.buildings[b].kind == v0::SHIPYARD)
         .unwrap();
     assert_eq!(
         w.planets[&home].next_event.map(|n| n.at_ms),
@@ -74,7 +79,7 @@ fn qa_hand_derived_homeworld_to_colony() {
         &mut w,
         Action::QueueShip {
             shipyard: yard,
-            kind: ShipKind::ColonyShip,
+            kind: v0::COLONY_SHIP,
         },
         50 * H,
         &r,
@@ -83,7 +88,7 @@ fn qa_hand_derived_homeworld_to_colony() {
         &mut w,
         Action::QueueShip {
             shipyard: yard,
-            kind: ShipKind::CargoVessel,
+            kind: v0::CARGO_VESSEL,
         },
         50 * H,
         &r,
@@ -92,7 +97,7 @@ fn qa_hand_derived_homeworld_to_colony() {
     assert_eq!(
         w.ships
             .values()
-            .filter(|s| s.kind == ShipKind::CargoVessel)
+            .filter(|s| s.kind == v0::CARGO_VESSEL)
             .count(),
         1,
         "Cargo Vessel at 54 h"
@@ -107,10 +112,7 @@ fn qa_hand_derived_homeworld_to_colony() {
         Action::AssembleFleet {
             planet: home,
             ships,
-            cargo: Cargo {
-                ore_g: 0,
-                ingots_g: 150 * T,
-            },
+            cargo: v0::cargo(0, 150 * T),
         },
         60 * H,
         &r,
@@ -143,7 +145,7 @@ fn qa_hand_derived_homeworld_to_colony() {
         &mut w,
         Action::BuildBuilding {
             planet: colony,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
         645 * H / 10,
         &r,
@@ -154,15 +156,18 @@ fn qa_hand_derived_homeworld_to_colony() {
         "150 t at 50 t/h: 3 h, ingots reach 0 at the same instant"
     );
     let ev = w.advance_to(675 * H / 10, &r).unwrap();
-    assert!(ev.iter().any(|e| matches!(e, DomainEvent::BuildingCompleted { planet, kind: BuildingKind::Drill, .. } if *planet == colony)), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, DomainEvent::BuildingCompleted { planet, kind: v0::DRILL, .. } if *planet == colony)), "{ev:?}");
     assert_eq!(ing(&w, colony, 675 * H / 10), 0);
     assert_eq!(
-        w.planets[&colony].ore.rate_g_per_h(),
+        w.planets[&colony].stocks[&v0::ORE].rate_g_per_h(),
         10 * T,
         "the colony's Drill now extracts 10 t/h"
     );
     let t = 675 * H / 10;
-    assert_eq!(w.planets[&home].ore.value_at(t).unwrap(), 2_135 * T);
+    assert_eq!(
+        w.planets[&home].stocks[&v0::ORE].value_at(t).unwrap(),
+        2_135 * T
+    );
     assert_eq!(ing(&w, home, t), 130 * T);
     assert_eq!(
         w.score(ALICE, t, &r).unwrap(),

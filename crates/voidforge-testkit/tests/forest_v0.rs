@@ -1,31 +1,34 @@
-//! The forest solver against today's solver on v0 (slice 72 PR 2a, D-090; PROPOSAL v4 §2.7, "the
-//! solver oracle"): on random v0 planets, at and between the stock bounds, over every mix of
-//! Drills, Refineries, Shipyards, constructions, demolitions and ship builds, the forest gives
-//! `planet_flows`' every field. Rules v0 and v0-fast both.
+//! The engine's v0 network (slice 72 PR 2b, D-090, D-091; PROPOSAL v4 §2.7, "the solver
+//! oracle"). PR 2a showed, on these same random v0 planets, that the forest on the network below
+//! gives the pre-catalog solver's every flow. Here the engine's own builder,
+//! [`planet_network`], must build exactly that network from the catalog-shaped World (#102's N2),
+//! and the engine's flows must be the forest's on it. The network below is written from v0's
+//! rules by hand, sharing no code with the engine's builder. Rules v0 and v0-fast both.
 
 use proptest::prelude::*;
 use voidforge_core::forest::{self, Class, Converter, Draw, Extractor, Network};
+use voidforge_core::key::Key;
 use voidforge_core::quantity::Quantity;
 use voidforge_core::rules::Rules;
-use voidforge_core::solver::planet_flows;
+use voidforge_core::solver::{planet_flows, planet_network};
 use voidforge_core::state::{
-    BuildingKind, BuildingState, PlanetId, ShipBuildStatus, ShipKind, World,
+    BuildingId, BuildingState, PlanetId, ShipBuildId, ShipBuildStatus, World,
 };
-use voidforge_testkit::{WorldBuilder, v0_fast_rules, v0_rules};
+use voidforge_testkit::{WorldBuilder, v0, v0_fast_rules, v0_rules};
 
-const ORE: &str = "iron_ore";
-const INGOTS: &str = "iron_ingot";
+const ORE: Key = v0::ORE;
+const INGOTS: Key = v0::INGOT;
 
-/// The planet as a forest network, built from the World as PR 2b's engine will.
-fn network(w: &World, p: PlanetId, rules: &Rules) -> Network<&'static str> {
+/// The planet as v0's network, by hand: Drills extract ore, Refineries turn 1 ore into k
+/// ingots, and constructions and active builds at operational Shipyards draw ingots.
+fn network(w: &World, p: PlanetId, rules: &Rules) -> Network<Key> {
     let planet = &w.planets[&p];
-    let ore = planet.ore.value_at(w.time_ms).unwrap();
-    let ingots = planet.ingots.value_at(w.time_ms).unwrap();
-    let b = &rules.buildings;
+    let ore = planet.stocks[&ORE].value_at(w.time_ms).unwrap();
+    let ingots = planet.stocks[&INGOTS].value_at(w.time_ms).unwrap();
     let mut n = Network {
         stocks: [
-            (ORE, Class::of(ore, planet.ore_cap_g)),
-            (INGOTS, Class::of(ingots, planet.ingot_cap_g)),
+            (ORE, Class::of(ore, v0::ore_cap_g(rules))),
+            (INGOTS, Class::of(ingots, v0::ingot_cap_g(rules))),
         ]
         .into(),
         extractors: vec![],
@@ -35,25 +38,26 @@ fn network(w: &World, p: PlanetId, rules: &Rules) -> Network<&'static str> {
     let mut yards = vec![];
     for id in &planet.buildings {
         let building = &w.buildings[id];
-        match (building.state, building.kind) {
-            (BuildingState::Operational, BuildingKind::Drill) => n.extractors.push(Extractor {
+        match (&building.state, building.kind) {
+            (BuildingState::Operational, v0::DRILL) => n.extractors.push(Extractor {
                 id: id.0,
                 resource: ORE,
-                rated_g_per_h: b.drill.output_g_per_h,
+                rated_g_per_h: v0::drill_output_g_per_h(rules),
             }),
-            (BuildingState::Operational, BuildingKind::Refinery) => n.converters.push(Converter {
+            (BuildingState::Operational, v0::REFINERY) => n.converters.push(Converter {
                 id: id.0,
                 input: ORE,
                 a: 1,
                 output: INGOTS,
-                b: b.refinery.ingots_per_ore,
-                rated_intake_g_per_h: b.refinery.intake_g_per_h,
+                b: v0::ingots_per_ore(rules),
+                rated_intake_g_per_h: v0::refinery_intake_g_per_h(rules),
             }),
-            (BuildingState::Operational, BuildingKind::Shipyard) => yards.push(*id),
-            (BuildingState::UnderConstruction { rated_g_per_h, .. }, _) => n.draws.push(Draw {
+            (BuildingState::Operational, v0::SHIPYARD) => yards.push(*id),
+            (BuildingState::Operational, other) => panic!("not a v0 building: {other:?}"),
+            (state @ BuildingState::UnderConstruction { .. }, _) => n.draws.push(Draw {
                 id: id.0,
                 resource: INGOTS,
-                rated_g_per_h,
+                rated_g_per_h: v0::construction(state).unwrap().rated_g_per_h,
             }),
             (BuildingState::Demolishing { .. }, _) => {}
         }
@@ -63,7 +67,7 @@ fn network(w: &World, p: PlanetId, rules: &Rules) -> Network<&'static str> {
             n.draws.push(Draw {
                 id: s.id.0,
                 resource: INGOTS,
-                rated_g_per_h: s.rated_g_per_h,
+                rated_g_per_h: v0::delivery(&s.parts).rated_g_per_h,
             });
         }
     }
@@ -128,31 +132,27 @@ fn world(m: &Mix) -> (World, PlanetId, Rules) {
     let mut b = WorldBuilder::with_rules(rules.clone());
     let p = b.planet(None);
     for _ in 0..m.drills {
-        b.building(p, BuildingKind::Drill, BuildingState::Operational);
+        b.building(p, v0::DRILL, BuildingState::Operational);
     }
     for _ in 0..m.refineries {
-        b.building(p, BuildingKind::Refinery, BuildingState::Operational);
+        b.building(p, v0::REFINERY, BuildingState::Operational);
     }
     let yards: Vec<_> = (0..m.yards)
-        .map(|_| b.building(p, BuildingKind::Shipyard, BuildingState::Operational))
+        .map(|_| b.building(p, v0::SHIPYARD, BuildingState::Operational))
         .collect();
-    let kinds = [
-        BuildingKind::Drill,
-        BuildingKind::Refinery,
-        BuildingKind::Shipyard,
-    ];
+    let kinds = [v0::DRILL, v0::REFINERY, v0::SHIPYARD];
     for &k in &m.constructions {
         b.construction(p, kinds[usize::from(k)], 0);
     }
     for _ in 0..m.demolitions {
-        b.demolition(p, BuildingKind::Drill);
+        b.demolition(p, v0::DRILL);
     }
     if !yards.is_empty() {
         for (i, &(active, colony)) in m.builds.iter().enumerate() {
             let kind = if colony {
-                ShipKind::ColonyShip
+                v0::COLONY_SHIP
             } else {
-                ShipKind::CargoVessel
+                v0::CARGO_VESSEL
             };
             let status = if active {
                 ShipBuildStatus::Active
@@ -163,7 +163,7 @@ fn world(m: &Mix) -> (World, PlanetId, Rules) {
         }
     }
     let planet = &b.world().planets[&p];
-    let (ore_cap, ingot_cap) = (planet.ore_cap_g, planet.ingot_cap_g);
+    let (ore_cap, ingot_cap) = (planet.caps[&ORE], planet.caps[&INGOTS]);
     b.stocks(
         p,
         Quantity::new(level(ore_cap, m.ore), 0, 0),
@@ -172,53 +172,47 @@ fn world(m: &Mix) -> (World, PlanetId, Rules) {
     (b.build(), p, rules)
 }
 
-/// Every field of today's flows, from the forest's.
+/// The engine's network is v0's, and its flows are the forest's on it.
 fn agrees(m: &Mix) -> Result<(), TestCaseError> {
     let (w, p, rules) = world(m);
-    let today = planet_flows(&w, p, &rules).unwrap();
     let n = network(&w, p, &rules);
-    let f = forest::solve(&n).unwrap();
-    let (ore, ingots) = (f.stocks[ORE], f.stocks[INGOTS]);
     prop_assert_eq!(
-        today.drill_output,
-        n.extractors.iter().map(|e| e.rated_g_per_h).sum::<i64>()
+        &planet_network(&w, p, &rules).unwrap(),
+        &n,
+        "the engine's network"
     );
-    prop_assert_eq!(today.drill_actual, ore.production, "drill actual");
-    prop_assert_eq!(today.refinery_intake, ingots.granted, "refinery intake");
-    prop_assert_eq!(today.refinery_intake, ore.outflow, "ore outflow");
-    prop_assert_eq!(today.ingot_output, ingots.production, "ingot output");
-    prop_assert_eq!(today.ingot_demand, ingots.demand, "ingot demand");
-    prop_assert_eq!(today.ingots_delivered, ingots.outflow, "ingots delivered");
-    prop_assert_eq!(today.ore_net, ore.net, "ore net");
-    prop_assert_eq!(today.ingot_net, ingots.net, "ingot net");
+    let engine = planet_flows(&w, p, &rules).unwrap();
+    let f = forest::solve(&n).unwrap();
+    prop_assert_eq!(&engine.stocks, &f.stocks, "stocks");
     // On v0 a build's rate divides by ingots per ore (D-025), so nothing is ever discarded.
-    prop_assert_eq!((ore.discard, ingots.discard), (0, 0));
+    prop_assert_eq!((f.stocks[&ORE].discard, f.stocks[&INGOTS].discard), (0, 0));
     for e in &n.extractors {
         prop_assert_eq!(
-            today.buildings[&voidforge_core::state::BuildingId(e.id)].rate_g_per_h,
+            engine.buildings[&BuildingId(e.id)].rate_g_per_h,
             f.extractors[&e.id]
         );
     }
     for c in &n.converters {
         prop_assert_eq!(
-            today.buildings[&voidforge_core::state::BuildingId(c.id)].rate_g_per_h,
+            engine.buildings[&BuildingId(c.id)].rate_g_per_h,
             f.converters[&c.id].intake
         );
     }
     for d in &n.draws {
         let got = f.draws[&(d.id, INGOTS)];
-        let want = today
+        let want = engine
             .buildings
-            .get(&voidforge_core::state::BuildingId(d.id))
+            .get(&BuildingId(d.id))
             .map(|x| x.rate_g_per_h)
             .or_else(|| {
-                today
+                engine
                     .ship_builds
-                    .get(&voidforge_core::state::ShipBuildId(d.id))
+                    .get(&ShipBuildId(d.id))
                     .map(|x| x.rate_g_per_h)
             })
             .unwrap();
         prop_assert_eq!(want, got, "draw {}", d.id);
+        prop_assert_eq!(engine.deliveries[&(d.id, INGOTS)], got, "delivery {}", d.id);
     }
     Ok(())
 }
@@ -232,7 +226,7 @@ proptest! {
     })]
 
     #[test]
-    fn the_forest_gives_todays_flows_on_v0(m in mix()) {
+    fn the_engine_builds_v0s_network_and_solves_it_by_the_forest(m in mix()) {
         agrees(&m)?;
     }
 }

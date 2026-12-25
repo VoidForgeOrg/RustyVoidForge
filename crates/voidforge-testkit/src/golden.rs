@@ -9,6 +9,7 @@
 //! (so it can name a ship or fleet the run created). Each cue states whether it must be accepted
 //! or rejected with a given reason, so a scenario cannot quietly stop doing what it says.
 
+use crate::v0;
 use std::collections::BTreeSet;
 
 use voidforge_core::command::Action;
@@ -216,21 +217,21 @@ fn start_and_build() -> Scenario {
             Cue::new(0, BOB, |_| Action::JoinGame),
             Cue::new(0, ALICE, move |_| Action::BuildBuilding {
                 planet: home_a,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             }),
             Cue::new(0, ALICE, move |_| Action::BuildBuilding {
                 planet: home_a,
-                kind: BuildingKind::Refinery,
+                kind: v0::REFINERY,
             }),
             Cue::new(0, BOB, move |_| Action::BuildBuilding {
                 planet: home_b,
-                kind: BuildingKind::Shipyard,
+                kind: v0::SHIPYARD,
             }),
             Cue::new(H, ALICE, move |w| Action::CancelConstruction {
-                building: newest_building(w, home_a, BuildingKind::Refinery),
+                building: newest_building(w, home_a, v0::REFINERY),
             }),
             Cue::new(5 * H, ALICE, move |w| Action::DemolishBuilding {
-                building: building(w, home_a, BuildingKind::Drill, true),
+                building: building(w, home_a, v0::DRILL, true),
             }),
         ],
         end_ms: 13 * H,
@@ -267,15 +268,15 @@ fn starve_and_resume() -> Scenario {
         cues: vec![
             Cue::new(0, BOB, move |_| Action::BuildBuilding {
                 planet: home_b,
-                kind: BuildingKind::Shipyard,
+                kind: v0::SHIPYARD,
             }),
             Cue::new(0, BOB, move |_| Action::BuildBuilding {
                 planet: home_b,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             }),
             Cue::new(5 * H, ALICE, move |_| Action::BuildBuilding {
                 planet: home_a,
-                kind: BuildingKind::Shipyard,
+                kind: v0::SHIPYARD,
             }),
         ],
         end_ms: 20 * H,
@@ -296,7 +297,7 @@ fn ships_and_colonize() -> Scenario {
         Quantity::new(2_000 * T, 0, 0),
         Quantity::new(3_000 * T, 0, 0),
     );
-    let yard = b.building(home, BuildingKind::Shipyard, BuildingState::Operational);
+    let yard = b.building(home, v0::SHIPYARD, BuildingState::Operational);
     let world = finish(b);
     let queue = move |kind| {
         move |_: &World| Action::QueueShip {
@@ -306,7 +307,7 @@ fn ships_and_colonize() -> Scenario {
     };
     let colony_fleet = move |w: &World| Action::AssembleFleet {
         planet: home,
-        ships: roster(w, home, Some(ShipKind::ColonyShip))
+        ships: roster(w, home, Some(v0::COLONY_SHIP))
             .into_iter()
             .take(1)
             .collect(),
@@ -325,10 +326,10 @@ fn ships_and_colonize() -> Scenario {
         rules: v0_rules(),
         world,
         cues: vec![
-            Cue::new(0, ALICE, queue(ShipKind::CargoVessel)),
-            Cue::new(0, ALICE, queue(ShipKind::ColonyShip)),
-            Cue::new(0, ALICE, queue(ShipKind::ColonyShip)),
-            Cue::new(0, ALICE, queue(ShipKind::CargoVessel)),
+            Cue::new(0, ALICE, queue(v0::CARGO_VESSEL)),
+            Cue::new(0, ALICE, queue(v0::COLONY_SHIP)),
+            Cue::new(0, ALICE, queue(v0::COLONY_SHIP)),
+            Cue::new(0, ALICE, queue(v0::CARGO_VESSEL)),
             Cue::new(H, ALICE, move |w| Action::CancelShipBuild {
                 build: newest_ship_build(w, yard),
             }),
@@ -349,11 +350,11 @@ fn transport_and_recall() -> Scenario {
     let colony = b.planet(Some(ALICE));
     at(&mut b, home, 0, 0);
     at(&mut b, colony, 30, 0);
-    b.ship(ALICE, ShipKind::CargoVessel, home);
-    b.ship(ALICE, ShipKind::CargoVessel, home);
+    b.ship(ALICE, v0::CARGO_VESSEL, home);
+    b.ship(ALICE, v0::CARGO_VESSEL, home);
     let world = finish(b);
     let first_vessel = move |w: &World| -> BTreeSet<ShipId> {
-        roster(w, home, Some(ShipKind::CargoVessel))
+        roster(w, home, Some(v0::CARGO_VESSEL))
             .into_iter()
             .take(1)
             .collect()
@@ -369,10 +370,7 @@ fn transport_and_recall() -> Scenario {
             Cue::new(0, ALICE, move |w| Action::AssembleFleet {
                 planet: home,
                 ships: first_vessel(w),
-                cargo: Cargo {
-                    ore_g: 0,
-                    ingots_g: 400 * T,
-                },
+                cargo: v0::cargo(0, 400 * T),
             }),
             Cue::new(0, ALICE, move |w| Action::SendFleet {
                 fleet: newest_fleet(w),
@@ -382,10 +380,7 @@ fn transport_and_recall() -> Scenario {
             Cue::new(0, ALICE, move |w| Action::AssembleFleet {
                 planet: home,
                 ships: first_vessel(w),
-                cargo: Cargo {
-                    ore_g: 300 * T,
-                    ingots_g: 0,
-                },
+                cargo: v0::cargo(300 * T, 0),
             }),
             Cue::new(0, ALICE, move |w| Action::SendFleet {
                 fleet: newest_fleet(w),
@@ -419,9 +414,9 @@ fn rejections_and_retries() -> Scenario {
     let home_b = b.player(BOB);
     at(&mut b, home_a, 0, 0);
     at(&mut b, home_b, 50, 0);
-    b.ship(ALICE, ShipKind::CargoVessel, home_a);
+    b.ship(ALICE, v0::CARGO_VESSEL, home_a);
     let world = finish(b);
-    let drill = move |w: &World| building(w, home_a, BuildingKind::Drill, true);
+    let drill = move |w: &World| building(w, home_a, v0::DRILL, true);
     Scenario {
         name: "rejections-and-retries",
         about: "A rejection per command family, each logged with its reason and changing nothing; \
@@ -434,12 +429,12 @@ fn rejections_and_retries() -> Scenario {
             Cue::new(0, CAROL, |_| Action::JoinGame).rejected("no_free_homeworld"),
             Cue::new(0, CAROL, move |_| Action::BuildBuilding {
                 planet: home_a,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             })
             .rejected("not_joined"),
             Cue::new(0, ALICE, move |_| Action::BuildBuilding {
                 planet: home_b,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             })
             .rejected("not_owner"),
             Cue::new(0, ALICE, move |w| Action::CancelConstruction {
@@ -448,7 +443,7 @@ fn rejections_and_retries() -> Scenario {
             .rejected("not_under_construction"),
             Cue::new(0, ALICE, move |w| Action::QueueShip {
                 shipyard: drill(w),
-                kind: ShipKind::CargoVessel,
+                kind: v0::CARGO_VESSEL,
             })
             .rejected("not_a_shipyard"),
             Cue::new(0, ALICE, move |_| Action::AssembleFleet {
@@ -463,20 +458,20 @@ fn rejections_and_retries() -> Scenario {
             .rejected("unknown_fleet"),
             Cue::new(H, ALICE, move |_| Action::BuildBuilding {
                 planet: home_a,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             })
             .key("build-drill-1")
             .retried(),
             Cue::new(2 * H, ALICE, move |_| Action::BuildBuilding {
                 planet: home_b,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             })
             .key("build-elsewhere")
             .retried()
             .rejected("not_owner"),
             Cue::new(4 * H, BOB, move |_| Action::BuildBuilding {
                 planet: home_b,
-                kind: BuildingKind::Refinery,
+                kind: v0::REFINERY,
             })
             .key("build-drill-1"),
         ],
@@ -495,7 +490,7 @@ fn whole_loop() -> Scenario {
     at(&mut b, colony, 45, 0);
     b.candidates(&[home]);
     let world = finish(b);
-    let yard = move |w: &World| building(w, home, BuildingKind::Shipyard, true);
+    let yard = move |w: &World| building(w, home, v0::SHIPYARD, true);
     Scenario {
         name: "whole-loop",
         about: "The Phase 1 gate's whole Game Design loop, hand-derived by QA: join, a Shipyard, \
@@ -507,23 +502,20 @@ fn whole_loop() -> Scenario {
             Cue::new(0, ALICE, |_| Action::JoinGame),
             Cue::new(0, ALICE, move |_| Action::BuildBuilding {
                 planet: home,
-                kind: BuildingKind::Shipyard,
+                kind: v0::SHIPYARD,
             }),
             Cue::new(50 * H, ALICE, move |w| Action::QueueShip {
                 shipyard: yard(w),
-                kind: ShipKind::ColonyShip,
+                kind: v0::COLONY_SHIP,
             }),
             Cue::new(50 * H, ALICE, move |w| Action::QueueShip {
                 shipyard: yard(w),
-                kind: ShipKind::CargoVessel,
+                kind: v0::CARGO_VESSEL,
             }),
             Cue::new(60 * H, ALICE, move |w| Action::AssembleFleet {
                 planet: home,
                 ships: roster(w, home, None),
-                cargo: Cargo {
-                    ore_g: 0,
-                    ingots_g: 150 * T,
-                },
+                cargo: v0::cargo(0, 150 * T),
             }),
             Cue::new(60 * H, ALICE, move |w| Action::SendFleet {
                 fleet: newest_fleet(w),
@@ -532,7 +524,7 @@ fn whole_loop() -> Scenario {
             }),
             Cue::new(645 * H / 10, ALICE, move |_| Action::BuildBuilding {
                 planet: colony,
-                kind: BuildingKind::Drill,
+                kind: v0::DRILL,
             }),
         ],
         end_ms: 675 * H / 10,

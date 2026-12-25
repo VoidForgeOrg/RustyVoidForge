@@ -6,11 +6,11 @@
 mod common;
 
 use std::time::Duration;
+use voidforge_testkit::v0;
 
 use common::{EPOCH, GatedLog, PATIENCE, clock_at};
 use voidforge_core::command::{Action, Command};
 use voidforge_core::quantity::MS_PER_HOUR;
-use voidforge_core::state::BuildingKind;
 use voidforge_store::log::{IdempotencyKey, MemoryLog};
 use voidforge_telemetry::testing::capture;
 use voidforge_testkit::{ALICE, WorldBuilder, v0_rules};
@@ -39,7 +39,7 @@ async fn a_turn_held_in_the_database_shows_while_it_lasts() {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     };
     let log = GatedLog::closed(MemoryLog::new()).gated_key_lookups();

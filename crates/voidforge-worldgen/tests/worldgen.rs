@@ -8,6 +8,7 @@ use voidforge_core::command::{Action, Command};
 use voidforge_core::rules::{DISTANCE_UNITS_PER_WORLD_UNIT, Rules};
 use voidforge_core::state::{PlanetId, World};
 use voidforge_testkit::determinism::{canonical_bytes, mix};
+use voidforge_testkit::v0;
 use voidforge_testkit::{ALICE, v0_rules};
 use voidforge_worldgen::{MAX_PLANETS, WorldgenError, generate};
 
@@ -25,8 +26,8 @@ fn altered_rules() -> Rules {
     g.homeworld_min_spacing_du = 160 * U;
     g.homeworld_neighbor_radius_du = 110 * U;
     g.homeworld_min_neighbors = 4;
-    rules.planet.slots = 6;
-    rules.planet.ore_cap_g = 7_000_000_000;
+    rules.slots = 6;
+    v0::set_cap(&mut rules, v0::ORE, 7_000_000_000);
     rules.validate().unwrap();
     rules
 }
@@ -100,16 +101,15 @@ fn default_slots_and_caps_from_the_rules_and_nothing_else() {
     for (rules, _, w) in worlds() {
         for p in w.planets.values() {
             assert_eq!(
-                (p.slots, p.ore_cap_g, p.ingot_cap_g),
-                (
-                    rules.planet.slots,
-                    rules.planet.ore_cap_g,
-                    rules.planet.ingot_cap_g
-                )
+                (p.slots, p.caps[&v0::ORE], p.caps[&v0::INGOT]),
+                (rules.slots, v0::ore_cap_g(&rules), v0::ingot_cap_g(&rules))
             );
             assert_eq!(p.owner, None);
             assert!(p.buildings.is_empty() && p.roster.is_empty());
-            assert_eq!((p.ore.value_g(), p.ingots.value_g()), (0, 0));
+            assert_eq!(
+                (p.stocks[&v0::ORE].value_g(), p.stocks[&v0::INGOT].value_g()),
+                (0, 0)
+            );
         }
         assert!(w.players.is_empty() && w.ships.is_empty() && w.fleets.is_empty());
     }

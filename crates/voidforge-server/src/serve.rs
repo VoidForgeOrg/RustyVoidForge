@@ -1120,7 +1120,10 @@ async fn start(
         .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
     tracing::info!(epoch_unix_ms = epoch, "starting the host");
     // `GET /rules` answers the rules just verified against the universe, built once (D-058).
-    let rules_body = crate::rules_view::body(&rules);
+    // The wire's types are closed until slice 72 PR 3, so a catalog with ids it can't carry is
+    // refused here, before anything starts, naming them (D-091).
+    let rules_body = crate::rules_view::body(&rules)
+        .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
     let store_url = url.clone();
     // One fence for every write to the universe (D-078): the host's log, a new account, and the
     // API's gate on writing requests.

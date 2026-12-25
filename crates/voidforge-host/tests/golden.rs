@@ -228,7 +228,7 @@ fn tampered_goldens_are_pinpointed() {
 fn a_scoring_error_is_never_verified_as_a_score() {
     let (name, files) = on_disk().into_iter().next().unwrap();
     let mut rules = v0_rules();
-    rules.scoring.planet = i64::MAX;
+    rules.planet_score = i64::MAX;
     rules.validate().unwrap();
     // Scoring weights don't change the simulation: the records and hashes still replay, and only
     // the end's scores fail.

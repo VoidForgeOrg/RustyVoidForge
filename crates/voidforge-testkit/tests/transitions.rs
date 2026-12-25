@@ -7,9 +7,10 @@
 use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
 use voidforge_core::rules::GRAMS_PER_TON;
 use voidforge_core::state::{
-    BuildingId, BuildingKind, BuildingState, DomainEvent, EngineError, PlanetId, ShipBuildId,
-    ShipBuildStatus, ShipId, ShipKind, ShipLocation, World,
+    BuildingId, BuildingState, DomainEvent, EngineError, PlanetId, ShipBuildId, ShipBuildStatus,
+    ShipId, ShipLocation, World,
 };
+use voidforge_testkit::v0;
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, v0_rules};
 
 const T: i64 = GRAMS_PER_TON;
@@ -25,14 +26,19 @@ fn home() -> (WorldBuilder, PlanetId) {
 
 /// Sets a build's delivered ingots, as if it had been fed that much so far.
 fn delivered(w: &mut World, id: ShipBuildId, grams: i64) {
-    w.ship_builds.get_mut(&id).unwrap().delivered = Quantity::new(grams, 0, w.time_ms);
+    w.ship_builds
+        .get_mut(&id)
+        .unwrap()
+        .parts
+        .get_mut(&v0::INGOT)
+        .unwrap()
+        .delivered = Quantity::new(grams, 0, w.time_ms);
 }
 
 fn construction_delivered(w: &mut World, id: BuildingId, grams: i64) {
-    if let BuildingState::UnderConstruction { delivered, .. } =
-        &mut w.buildings.get_mut(&id).unwrap().state
+    if let BuildingState::UnderConstruction { parts } = &mut w.buildings.get_mut(&id).unwrap().state
     {
-        *delivered = Quantity::new(grams, 0, w.time_ms);
+        parts.get_mut(&v0::INGOT).unwrap().delivered = Quantity::new(grams, 0, w.time_ms);
     }
 }
 
@@ -46,7 +52,7 @@ fn solved(b: WorldBuilder, p: PlanetId, edit: impl FnOnce(&mut World)) -> World 
 #[test]
 fn transitions_a_construction_completes_when_its_delivered_ingots_reach_its_cost() {
     let (mut b, p) = home();
-    let drill = b.construction(p, BuildingKind::Drill, 0);
+    let drill = b.construction(p, v0::DRILL, 0);
     let mut w = solved(b, p, |w| construction_delivered(w, drill, 140 * T));
     // 10 t to go at 50 t/h from stock: 12 minutes.
     assert_eq!(w.planets[&p].next_event.unwrap().at_ms, H / 5);
@@ -56,7 +62,7 @@ fn transitions_a_construction_completes_when_its_delivered_ingots_reach_its_cost
         [DomainEvent::BuildingCompleted {
             planet: p,
             building: drill,
-            kind: BuildingKind::Drill
+            kind: v0::DRILL
         }]
     );
     assert_eq!(w.buildings[&drill].state, BuildingState::Operational);
@@ -66,17 +72,17 @@ fn transitions_a_construction_completes_when_its_delivered_ingots_reach_its_cost
 #[test]
 fn cascade_a_completed_building_changes_the_flows_within_the_same_solve() {
     let (mut b, p) = home();
-    let drill = b.construction(p, BuildingKind::Drill, 0);
+    let drill = b.construction(p, v0::DRILL, 0);
     let mut w = solved(b, p, |w| construction_delivered(w, drill, 140 * T));
     assert_eq!(
-        w.planets[&p].ore.rate_g_per_h(),
+        w.planets[&p].stocks[&v0::ORE].rate_g_per_h(),
         2 * T,
         "one Drill (10) less one Refinery (8)"
     );
     w.advance_to(H / 5, &v0_rules()).unwrap();
     // The completing solve already counts the new Drill: 20 − 8.
-    assert_eq!(w.planets[&p].ore.rate_g_per_h(), 12 * T);
-    assert_eq!(w.planets[&p].ore.checkpoint_ms(), H / 5);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].rate_g_per_h(), 12 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].checkpoint_ms(), H / 5);
 }
 
 /// A homeworld with an operational Shipyard, `active` cargo builds and `waiting` more.
@@ -85,13 +91,13 @@ fn shipyard(
     waiting: usize,
 ) -> (WorldBuilder, PlanetId, BuildingId, Vec<ShipBuildId>) {
     let (mut b, p) = home();
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
     let mut builds = Vec::new();
     for _ in 0..active {
-        builds.push(b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active));
+        builds.push(b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active));
     }
     for _ in 0..waiting {
-        builds.push(b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Waiting));
+        builds.push(b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Waiting));
     }
     (b, p, yard, builds)
 }
@@ -109,13 +115,13 @@ fn transitions_a_ship_build_completes_joins_the_roster_and_starts_the_next_waiti
             planet: p,
             shipyard: yard,
             ship,
-            kind: ShipKind::CargoVessel
+            kind: v0::CARGO_VESSEL
         }]
     );
     let s = &w.ships[&ship];
     assert_eq!(
         (s.owner, s.location, s.kind),
-        (ALICE, ShipLocation::Roster(p), ShipKind::CargoVessel)
+        (ALICE, ShipLocation::Roster(p), v0::CARGO_VESSEL)
     );
     assert!(w.planets[&p].roster.contains(&ship));
     assert!(!w.ship_builds.contains_key(&builds[0]));
@@ -123,7 +129,9 @@ fn transitions_a_ship_build_completes_joins_the_roster_and_starts_the_next_waiti
     assert_eq!(w.ship_builds[&builds[3]].status, ShipBuildStatus::Active);
     assert_eq!(w.ship_builds[&builds[4]].status, ShipBuildStatus::Waiting);
     assert_eq!(
-        w.ship_builds[&builds[3]].delivered.checkpoint_ms(),
+        w.ship_builds[&builds[3]].parts[&v0::INGOT]
+            .delivered
+            .checkpoint_ms(),
         8 * 60_000
     );
     w.check_links().unwrap();
@@ -162,7 +170,7 @@ fn transitions_a_shipyard_starts_waiting_builds_up_to_its_parallel_limit() {
 #[test]
 fn transitions_a_demolition_ends_and_frees_its_slot() {
     let (mut b, p) = home();
-    let refinery = b.demolition(p, BuildingKind::Refinery); // ends at 1 h
+    let refinery = b.demolition(p, v0::REFINERY); // ends at 1 h
     let mut w = solved(b, p, |_| {});
     let before = w.planets[&p].buildings.len();
     let events = w.advance_to(2 * H, &v0_rules()).unwrap();
@@ -171,7 +179,7 @@ fn transitions_a_demolition_ends_and_frees_its_slot() {
         [DomainEvent::DemolitionCompleted {
             planet: p,
             building: refinery,
-            kind: BuildingKind::Refinery
+            kind: v0::REFINERY
         }]
     );
     assert!(!w.buildings.contains_key(&refinery));
@@ -185,7 +193,7 @@ fn transitions_a_demolition_end_before_now_is_a_missed_event() {
     let p = b.player(ALICE);
     let refinery = b.building(
         p,
-        BuildingKind::Refinery,
+        v0::REFINERY,
         BuildingState::Demolishing { ends_at_ms: H },
     );
     let mut w = b.build();
@@ -208,10 +216,10 @@ fn transitions_several_at_once_all_apply_before_rates_are_set() {
     // ends, and a Cargo Vessel build completes (225 t + 75 t/h). IDs: construction, demolition,
     // Shipyard, build.
     let (mut b, p) = home();
-    let drill = b.construction(p, BuildingKind::Drill, 0);
-    let refinery = b.demolition(p, BuildingKind::Refinery);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
-    let build = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
+    let drill = b.construction(p, v0::DRILL, 0);
+    let refinery = b.demolition(p, v0::REFINERY);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
+    let build = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
     let mut w = solved(b, p, |w| {
         construction_delivered(w, drill, 100 * T);
         delivered(w, build, 225 * T);
@@ -225,23 +233,23 @@ fn transitions_several_at_once_all_apply_before_rates_are_set() {
             DomainEvent::BuildingCompleted {
                 planet: p,
                 building: drill,
-                kind: BuildingKind::Drill
+                kind: v0::DRILL
             },
             DomainEvent::DemolitionCompleted {
                 planet: p,
                 building: refinery,
-                kind: BuildingKind::Refinery
+                kind: v0::REFINERY
             },
             DomainEvent::ShipCompleted {
                 planet: p,
                 shipyard: yard,
                 ship,
-                kind: ShipKind::CargoVessel
+                kind: v0::CARGO_VESSEL
             },
         ]
     );
     // Rates were set once, after all three: two Drills (20) less one Refinery (8).
-    assert_eq!(w.planets[&p].ore.rate_g_per_h(), 12 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].rate_g_per_h(), 12 * T);
     assert_eq!(
         w.planets[&p].version, 2,
         "two solves: at 0, then once at 1 h for all three"
@@ -251,8 +259,8 @@ fn transitions_several_at_once_all_apply_before_rates_are_set() {
 #[test]
 fn events_come_out_of_an_advance_in_the_order_they_happened() {
     let (mut b, p) = home();
-    let drill = b.construction(p, BuildingKind::Drill, 0);
-    let refinery = b.demolition(p, BuildingKind::Refinery);
+    let drill = b.construction(p, v0::DRILL, 0);
+    let refinery = b.demolition(p, v0::REFINERY);
     let mut w = solved(b, p, |w| construction_delivered(w, drill, 140 * T));
     let events = w.advance_to(2 * H, &v0_rules()).unwrap();
     assert_eq!(
@@ -261,12 +269,12 @@ fn events_come_out_of_an_advance_in_the_order_they_happened() {
             DomainEvent::BuildingCompleted {
                 planet: p,
                 building: drill,
-                kind: BuildingKind::Drill
+                kind: v0::DRILL
             },
             DomainEvent::DemolitionCompleted {
                 planet: p,
                 building: refinery,
-                kind: BuildingKind::Refinery
+                kind: v0::REFINERY
             },
         ]
     );
@@ -276,8 +284,8 @@ fn events_come_out_of_an_advance_in_the_order_they_happened() {
 fn transitions_a_ship_completing_on_an_unowned_planet_is_an_error_that_changes_nothing() {
     let mut b = WorldBuilder::new();
     let p = b.planet(None);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
-    let build = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
+    let build = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
     let mut w = b.build();
     delivered(&mut w, build, 300 * T);
     let before = w.clone();
@@ -299,8 +307,8 @@ fn transitions_a_ship_completing_on_an_unowned_planet_with_players_present_is_st
     b.player(ALICE);
     b.player(BOB);
     let p = b.planet(None);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
-    let build = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
+    let build = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
     let mut w = b.build();
     delivered(&mut w, build, 300 * T);
     let before = w.clone();
@@ -334,10 +342,14 @@ fn transitions_a_shipyard_demolished_with_builds_is_an_error_that_changes_nothin
 fn transitions_inside_an_advance_an_error_poisons() {
     let mut b = WorldBuilder::new();
     let p = b.planet(None);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
-    let build = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
+    let build = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
     let mut w = b.build();
-    w.planets.get_mut(&p).unwrap().ingots = Quantity::new(1_000 * T, 0, 0);
+    w.planets
+        .get_mut(&p)
+        .unwrap()
+        .stocks
+        .insert(v0::INGOT, Quantity::new(1_000 * T, 0, 0));
     delivered(&mut w, build, 290 * T);
     w.solve_planet(p, &v0_rules()).unwrap();
     assert_eq!(

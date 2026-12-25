@@ -10,6 +10,7 @@
 //! never writes.
 
 use std::str::FromStr;
+use voidforge_testkit::v0;
 
 use sqlx::postgres::PgConnectOptions;
 use voidforge_core::rules::Rules;
@@ -72,17 +73,17 @@ fn only_a_nightly_scratch_database_is_read() {
 fn stocks_within_caps(w: &World) {
     for p in w.planets.values() {
         let (ore, ingots) = (
-            p.ore.value_at(w.time_ms).unwrap(),
-            p.ingots.value_at(w.time_ms).unwrap(),
+            p.stocks[&v0::ORE].value_at(w.time_ms).unwrap(),
+            p.stocks[&v0::INGOT].value_at(w.time_ms).unwrap(),
         );
         assert!(
-            (0..=p.ore_cap_g).contains(&ore),
+            (0..=p.caps[&v0::ORE]).contains(&ore),
             "planet {} ore {ore} at {}",
             p.id.0,
             w.time_ms
         );
         assert!(
-            (0..=p.ingot_cap_g).contains(&ingots),
+            (0..=p.caps[&v0::INGOT]).contains(&ingots),
             "planet {} ingots {ingots} at {}",
             p.id.0,
             w.time_ms
@@ -100,12 +101,23 @@ fn a_stock_over_its_cap_breaks_the_stock_check() {
         let p = w
             .planets
             .values_mut()
-            .find(|p| if ore { &p.ore } else { &p.ingots }.value_at(t).unwrap() > 0)
+            .find(|p| {
+                if ore {
+                    &p.stocks[&v0::ORE]
+                } else {
+                    &p.stocks[&v0::INGOT]
+                }
+                .value_at(t)
+                .unwrap()
+                    > 0
+            })
             .expect("a planet with some of the stock");
         if ore {
-            p.ore_cap_g = p.ore.value_at(t).unwrap() - 1;
+            p.caps
+                .insert(v0::ORE, p.stocks[&v0::ORE].value_at(t).unwrap() - 1);
         } else {
-            p.ingot_cap_g = p.ingots.value_at(t).unwrap() - 1;
+            p.caps
+                .insert(v0::INGOT, p.stocks[&v0::INGOT].value_at(t).unwrap() - 1);
         }
         let broken =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stocks_within_caps(&w)));

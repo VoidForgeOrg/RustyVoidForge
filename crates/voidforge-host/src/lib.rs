@@ -53,15 +53,15 @@ pub use clock::{Clock, ManualClock, SystemClock};
 /// The command vocabulary this API already exposes (in [`Receipt`] and [`ReadModel`]), so the
 /// server can name it without depending on the core (decision log D-047).
 pub use voidforge_core::command::{Action, Command, Rejection};
+/// The rules' spec types the server's `GET /rules` mapping names, so it can map the loaded rules
+/// without depending on the core (decision log D-058, D-091). Names only: not the module, its
+/// constants, its error or the worldgen spec.
+pub use voidforge_core::key::Key;
 /// The rules type `recover` and `spawn` take, so `serve` can pass a parsed rules file between its
 /// runtimes without depending on the core (decision log D-050). A name only.
 pub use voidforge_core::rules::Rules;
-/// The rules' spec types the server's `GET /rules` mapping names, so it can map the loaded rules
-/// without depending on the core (decision log D-058). Names only: not the module, its constants,
-/// its error or the worldgen spec.
 pub use voidforge_core::rules::{
-    BuildCost, BuildingSpecs, DrillSpec, HomeworldSpec, MassPoints, PlanetSpec, RefinerySpec,
-    ScoringSpecs, ShipSpec, ShipSpecs, ShipyardSpec,
+    BuildingSpec, HomeworldSpec, MassPoints, ResourceSpec, Role, ShipSpec, build_rate_g_per_h,
 };
 /// The read vocabulary the server maps to the wire: the views, and the read-only state enums
 /// and IDs they name. Names only; nothing here changes the live World (D-049).
@@ -1231,7 +1231,7 @@ mod tests {
     use std::time::Duration;
 
     use voidforge_core::command::Action;
-    use voidforge_core::state::BuildingKind;
+
     use voidforge_store::log::MemoryLog;
     use voidforge_testkit::{ALICE, WorldBuilder, v0_rules};
 
@@ -1318,7 +1318,7 @@ mod tests {
             player: ALICE,
             action: Action::BuildBuilding {
                 planet: home,
-                kind: BuildingKind::Drill,
+                kind: voidforge_testkit::v0::DRILL,
             },
         };
         let held = handle.read.borrow();

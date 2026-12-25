@@ -9,12 +9,13 @@
 use voidforge_core::command::{Action, Applied, Command, Rejection};
 use voidforge_core::quantity::MS_PER_HOUR;
 use voidforge_core::rules::GRAMS_PER_TON;
-use voidforge_core::solver::planet_flows;
+use voidforge_core::state::Delivery;
 use voidforge_core::state::{
     BuildingId, BuildingKind, BuildingState, Cargo, DomainEvent, EngineError, FleetState, Mission,
-    PlanetId, PlayerId, ShipBuildId, ShipBuildStatus, ShipKind, World,
+    PlanetId, PlayerId, ShipBuildId, ShipBuildStatus, World,
 };
 use voidforge_testkit::determinism::canonical_bytes;
+use voidforge_testkit::v0;
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, v0_rules};
 
 const T: i64 = GRAMS_PER_TON;
@@ -88,7 +89,7 @@ fn shipyard(active: u32, waiting: u32) -> (World, PlanetId, BuildingId, Vec<Ship
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     b.player(BOB);
-    let yard = b.building(home, BuildingKind::Shipyard, BuildingState::Operational);
+    let yard = b.building(home, v0::SHIPYARD, BuildingState::Operational);
     let mut builds = Vec::new();
     for k in 0..active + waiting {
         let status = if k < active {
@@ -96,7 +97,7 @@ fn shipyard(active: u32, waiting: u32) -> (World, PlanetId, BuildingId, Vec<Ship
         } else {
             ShipBuildStatus::Waiting
         };
-        builds.push(b.ship_build(yard, ShipKind::CargoVessel, status));
+        builds.push(b.ship_build(yard, v0::CARGO_VESSEL, status));
     }
     let mut w = b.build();
     w.solve_planet(home, &v0_rules()).unwrap();
@@ -123,25 +124,25 @@ fn join_takes_the_first_free_candidate_and_sets_up_the_homeworld() {
     let kinds: Vec<_> = p
         .buildings
         .iter()
-        .map(|id| (id.0, w.buildings[id].kind, w.buildings[id].state))
+        .map(|id| (id.0, w.buildings[id].kind, w.buildings[id].state.clone()))
         .collect();
     assert_eq!(
         kinds,
         [
-            (next_id, BuildingKind::Drill, BuildingState::Operational),
-            (
-                next_id + 1,
-                BuildingKind::Refinery,
-                BuildingState::Operational
-            ),
+            (next_id, v0::DRILL, BuildingState::Operational),
+            (next_id + 1, v0::REFINERY, BuildingState::Operational),
         ]
     );
     assert_eq!(
-        (p.ore.value_g(), p.ingots.value_g(), p.ore.remainder()),
-        (rules.homeworld.ore_g, rules.homeworld.ingots_g, 0)
+        (
+            p.stocks[&v0::ORE].value_g(),
+            p.stocks[&v0::INGOT].value_g(),
+            p.stocks[&v0::ORE].remainder()
+        ),
+        (v0::home_ore_g(&rules), v0::home_ingots_g(&rules), 0)
     );
     // Re-solved: the Drill and Refinery run, and the planet has its next event.
-    let flows = planet_flows(&w, first, &rules).unwrap();
+    let flows = v0::flows(&w, first, &rules).unwrap();
     assert_eq!((flows.drill_actual, flows.refinery_intake), (10 * T, 8 * T));
     assert!(p.next_event.is_some_and(|e| e.at_ms > 2 * H));
     assert_eq!(w.planets[&second].owner, None);
@@ -169,8 +170,8 @@ fn join_takes_a_candidate_where_other_players_ships_and_fleets_wait() {
     let mut b = WorldBuilder::new();
     let bob_home = b.player(BOB);
     let candidate = b.planet(None);
-    let parked = b.ship(BOB, ShipKind::CargoVessel, candidate);
-    let mover = b.ship(BOB, ShipKind::ColonyShip, bob_home);
+    let parked = b.ship(BOB, v0::CARGO_VESSEL, candidate);
+    let mover = b.ship(BOB, v0::COLONY_SHIP, bob_home);
     let fleet = b.fleet(&[mover], Cargo::default());
     b.candidates(&[candidate]);
     let mut w = b.build();
@@ -229,21 +230,21 @@ fn build_starts_a_construction_on_the_rules_terms_and_it_draws_ingots() {
     let id = w.next_id;
     let action = Action::BuildBuilding {
         planet: alice,
-        kind: BuildingKind::Shipyard,
+        kind: v0::SHIPYARD,
     };
     assert_eq!(accept(&mut w, ALICE, action, H), []);
     let b = &w.buildings[&BuildingId(id)];
     let rules = v0_rules();
-    let cost = rules.buildings.shipyard.build;
-    let BuildingState::UnderConstruction {
+    let cost = v0::building_build(&rules, v0::SHIPYARD);
+    let Some(Delivery {
         delivered,
         cost_g,
         rated_g_per_h,
-    } = b.state
+    }) = v0::construction(&b.state)
     else {
         panic!("{b:?}")
     };
-    assert_eq!((b.kind, b.planet), (BuildingKind::Shipyard, alice));
+    assert_eq!((b.kind, b.planet), (v0::SHIPYARD, alice));
     assert_eq!((cost_g, rated_g_per_h), (cost.cost_g, 100 * T));
     assert_eq!((delivered.value_g(), delivered.checkpoint_ms()), (0, H));
     // The re-solve feeds it from the 1,500 t of ingots at its rated 100 t/h.
@@ -257,15 +258,15 @@ fn build_fills_the_last_slot_and_then_finds_none_counting_demolitions() {
     // 9th is no_free_slot.
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
-    b.demolition(home, BuildingKind::Drill);
+    b.demolition(home, v0::DRILL);
     for _ in 0..4 {
-        b.construction(home, BuildingKind::Drill, 0);
+        b.construction(home, v0::DRILL, 0);
     }
     let mut w = b.build();
     w.solve_planet(home, &v0_rules()).unwrap();
     let build = Action::BuildBuilding {
         planet: home,
-        kind: BuildingKind::Refinery,
+        kind: v0::REFINERY,
     };
     assert_eq!(w.planets[&home].buildings.len(), 7);
     accept(&mut w, ALICE, build.clone(), 0);
@@ -277,7 +278,7 @@ fn build_rejects_an_unknown_planet() {
     let (mut w, _, _, _) = two_players();
     let action = Action::BuildBuilding {
         planet: PlanetId(w.next_id + 5),
-        kind: BuildingKind::Drill,
+        kind: v0::DRILL,
     };
     reject(&mut w, ALICE, action, 0, Rejection::UnknownPlanet);
 }
@@ -288,7 +289,7 @@ fn build_rejects_a_planet_that_is_not_the_players() {
     for planet in [bob, free] {
         let action = Action::BuildBuilding {
             planet,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         };
         reject(&mut w, ALICE, action, 0, Rejection::NotOwner);
     }
@@ -301,13 +302,13 @@ fn cancel_construction_removes_it_loses_its_ingots_and_frees_the_slot_at_once() 
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     for _ in 0..5 {
-        b.building(home, BuildingKind::Drill, BuildingState::Operational);
+        b.building(home, v0::DRILL, BuildingState::Operational);
     }
-    let site = b.construction(home, BuildingKind::Refinery, 0);
+    let site = b.construction(home, v0::REFINERY, 0);
     let mut w = b.build();
     w.solve_planet(home, &v0_rules()).unwrap();
     assert_eq!(w.planets[&home].buildings.len(), 8);
-    let ingots_before = w.planets[&home].ingots.value_at(2 * H).unwrap();
+    let ingots_before = w.planets[&home].stocks[&v0::INGOT].value_at(2 * H).unwrap();
     accept(
         &mut w,
         ALICE,
@@ -317,10 +318,10 @@ fn cancel_construction_removes_it_loses_its_ingots_and_frees_the_slot_at_once() 
     assert!(!w.buildings.contains_key(&site));
     assert!(!w.planets[&home].buildings.contains(&site));
     // Two hours of delivery (125 t) are gone: nothing comes back to storage.
-    assert_eq!(w.planets[&home].ingots.value_g(), ingots_before);
+    assert_eq!(w.planets[&home].stocks[&v0::INGOT].value_g(), ingots_before);
     let build = Action::BuildBuilding {
         planet: home,
-        kind: BuildingKind::Shipyard,
+        kind: v0::SHIPYARD,
     };
     accept(&mut w, ALICE, build, 2 * H); // the slot is free at the same instant
 }
@@ -329,7 +330,7 @@ fn cancel_construction_removes_it_loses_its_ingots_and_frees_the_slot_at_once() 
 fn cancel_construction_rejects_an_unknown_or_already_cancelled_building() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
-    let site = b.construction(home, BuildingKind::Drill, 0);
+    let site = b.construction(home, v0::DRILL, 0);
     let mut w = b.build();
     let cancel = Action::CancelConstruction { building: site };
     accept(&mut w, ALICE, cancel.clone(), 0);
@@ -341,7 +342,7 @@ fn cancel_construction_rejects_a_building_on_another_players_planet() {
     let mut b = WorldBuilder::new();
     b.player(ALICE);
     let bob = b.player(BOB);
-    let site = b.construction(bob, BuildingKind::Drill, 0);
+    let site = b.construction(bob, v0::DRILL, 0);
     let mut w = b.build();
     let cancel = Action::CancelConstruction { building: site };
     reject(&mut w, ALICE, cancel, 0, Rejection::NotOwner);
@@ -351,9 +352,9 @@ fn cancel_construction_rejects_a_building_on_another_players_planet() {
 fn cancel_construction_rejects_an_operational_or_demolishing_building() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
-    let going = b.demolition(home, BuildingKind::Refinery);
+    let going = b.demolition(home, v0::REFINERY);
     let mut w = b.build();
-    let drill = buildings_of(&w, home, BuildingKind::Drill)[0];
+    let drill = buildings_of(&w, home, v0::DRILL)[0];
     for building in [drill, going] {
         let cancel = Action::CancelConstruction { building };
         reject(&mut w, ALICE, cancel, 0, Rejection::NotUnderConstruction);
@@ -365,7 +366,7 @@ fn cancel_construction_rejects_an_operational_or_demolishing_building() {
 #[test]
 fn demolish_stops_the_building_now_and_frees_the_slot_when_it_ends() {
     let (mut w, alice, _, _) = two_players();
-    let drill = buildings_of(&w, alice, BuildingKind::Drill)[0];
+    let drill = buildings_of(&w, alice, v0::DRILL)[0];
     accept(
         &mut w,
         ALICE,
@@ -376,11 +377,11 @@ fn demolish_stops_the_building_now_and_frees_the_slot_when_it_ends() {
     assert_eq!(
         w.buildings[&drill].state,
         BuildingState::Demolishing {
-            ends_at_ms: H + rules.buildings.drill.demolition_time_ms
+            ends_at_ms: H + v0::building(&rules, v0::DRILL).demolition_time_ms
         }
     );
     // It stops working at once: no Drill output.
-    assert_eq!(planet_flows(&w, alice, &rules).unwrap().drill_output, 0);
+    assert_eq!(v0::flows(&w, alice, &rules).unwrap().drill_output, 0);
     assert_eq!(w.planets[&alice].buildings.len(), 2, "the slot stays taken");
     w.advance_to(2 * H, &rules).unwrap();
     assert!(!w.buildings.contains_key(&drill));
@@ -420,10 +421,10 @@ fn demolish_rejects_an_unknown_building_one_not_the_players_and_one_not_operatio
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     let bob = b.player(BOB);
-    let site = b.construction(home, BuildingKind::Drill, 0);
-    let going = b.demolition(home, BuildingKind::Drill);
+    let site = b.construction(home, v0::DRILL, 0);
+    let going = b.demolition(home, v0::DRILL);
     let mut w = b.build();
-    let bobs = buildings_of(&w, bob, BuildingKind::Drill)[0];
+    let bobs = buildings_of(&w, bob, v0::DRILL)[0];
     let demolish = |building| Action::DemolishBuilding { building };
     let unknown = BuildingId(w.next_id);
     reject(
@@ -448,22 +449,33 @@ fn queue_starts_at_once_below_the_parallel_limit_and_waits_at_it() {
         kind,
     };
     let third = ShipBuildId(w.next_id);
-    accept(&mut w, ALICE, queue(ShipKind::ColonyShip), H);
+    accept(&mut w, ALICE, queue(v0::COLONY_SHIP), H);
     let fourth = ShipBuildId(w.next_id);
-    accept(&mut w, ALICE, queue(ShipKind::CargoVessel), H);
+    accept(&mut w, ALICE, queue(v0::CARGO_VESSEL), H);
     let rules = v0_rules();
     let b = &w.ship_builds[&third];
-    let colony = rules.ships.colony_ship.build;
+    let colony = v0::ship_build(&rules, v0::COLONY_SHIP);
     assert_eq!(
-        (b.status, b.kind, b.cost_g, b.rated_g_per_h),
+        (
+            b.status,
+            b.kind,
+            b.parts[&v0::INGOT].cost_g,
+            b.parts[&v0::INGOT].rated_g_per_h
+        ),
         (
             ShipBuildStatus::Active,
-            ShipKind::ColonyShip,
+            v0::COLONY_SHIP,
             colony.cost_g,
             80 * T
         )
     );
-    assert_eq!((b.delivered.value_g(), b.delivered.checkpoint_ms()), (0, H));
+    assert_eq!(
+        (
+            b.parts[&v0::INGOT].delivered.value_g(),
+            b.parts[&v0::INGOT].delivered.checkpoint_ms()
+        ),
+        (0, H)
+    );
     assert_eq!(w.ship_builds[&fourth].status, ShipBuildStatus::Waiting);
     w.check_links().unwrap();
 }
@@ -474,11 +486,11 @@ fn queue_rejects_an_unknown_building_and_one_not_the_players() {
     let mut b = WorldBuilder::new();
     b.player(ALICE);
     let bob = b.player(BOB);
-    let bob_yard = b.building(bob, BuildingKind::Shipyard, BuildingState::Operational);
+    let bob_yard = b.building(bob, v0::SHIPYARD, BuildingState::Operational);
     let mut other = b.build();
     let queue = |shipyard| Action::QueueShip {
         shipyard,
-        kind: ShipKind::CargoVessel,
+        kind: v0::CARGO_VESSEL,
     };
     let unknown = BuildingId(w.next_id);
     reject(&mut w, ALICE, queue(unknown), 0, Rejection::UnknownBuilding);
@@ -488,10 +500,10 @@ fn queue_rejects_an_unknown_building_and_one_not_the_players() {
 #[test]
 fn queue_rejects_a_building_that_is_not_a_shipyard() {
     let (mut w, alice, _, _) = two_players();
-    let drill = buildings_of(&w, alice, BuildingKind::Drill)[0];
+    let drill = buildings_of(&w, alice, v0::DRILL)[0];
     let queue = Action::QueueShip {
         shipyard: drill,
-        kind: ShipKind::ColonyShip,
+        kind: v0::COLONY_SHIP,
     };
     reject(&mut w, ALICE, queue, 0, Rejection::NotAShipyard);
 }
@@ -500,13 +512,13 @@ fn queue_rejects_a_building_that_is_not_a_shipyard() {
 fn queue_rejects_a_shipyard_under_construction_or_being_demolished() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
-    let site = b.construction(home, BuildingKind::Shipyard, 0);
-    let going = b.demolition(home, BuildingKind::Shipyard);
+    let site = b.construction(home, v0::SHIPYARD, 0);
+    let going = b.demolition(home, v0::SHIPYARD);
     let mut w = b.build();
     for shipyard in [site, going] {
         let queue = Action::QueueShip {
             shipyard,
-            kind: ShipKind::CargoVessel,
+            kind: v0::CARGO_VESSEL,
         };
         reject(&mut w, ALICE, queue, 0, Rejection::ShipyardNotOperational);
     }
@@ -517,7 +529,7 @@ fn queue_rejects_a_shipyard_under_construction_or_being_demolished() {
 #[test]
 fn cancel_ship_build_of_an_active_build_starts_the_next_waiting_one_with_no_refund() {
     let (mut w, home, _, builds) = shipyard(3, 2);
-    let ingots = w.planets[&home].ingots.value_at(H).unwrap();
+    let ingots = w.planets[&home].stocks[&v0::INGOT].value_at(H).unwrap();
     accept(
         &mut w,
         ALICE,
@@ -538,13 +550,20 @@ fn cancel_ship_build_of_an_active_build_starts_the_next_waiting_one_with_no_refu
     let started = &w.ship_builds[&builds[3]];
     assert_eq!(
         (
-            started.delivered.value_g(),
-            started.delivered.checkpoint_ms()
+            started.parts[&v0::INGOT].delivered.value_g(),
+            started.parts[&v0::INGOT].delivered.checkpoint_ms()
         ),
         (0, H)
     );
-    assert_eq!(started.delivered.rate_g_per_h(), started.rated_g_per_h);
-    assert_eq!(w.planets[&home].ingots.value_g(), ingots, "no refund");
+    assert_eq!(
+        started.parts[&v0::INGOT].delivered.rate_g_per_h(),
+        started.parts[&v0::INGOT].rated_g_per_h
+    );
+    assert_eq!(
+        w.planets[&home].stocks[&v0::INGOT].value_g(),
+        ingots,
+        "no refund"
+    );
 }
 
 #[test]
@@ -580,17 +599,17 @@ fn cancel_ship_build_rejects_an_unknown_or_already_cancelled_build_and_one_not_t
 #[test]
 fn apply_rejects_every_command_from_a_player_who_has_not_joined() {
     let (mut w, home, yard, builds) = shipyard(1, 0);
-    let drill = buildings_of(&w, home, BuildingKind::Drill)[0];
+    let drill = buildings_of(&w, home, v0::DRILL)[0];
     let actions = [
         Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
         Action::CancelConstruction { building: drill },
         Action::DemolishBuilding { building: drill },
         Action::QueueShip {
             shipyard: yard,
-            kind: ShipKind::CargoVessel,
+            kind: v0::CARGO_VESSEL,
         },
         Action::CancelShipBuild { build: builds[0] },
     ];
@@ -607,12 +626,12 @@ fn apply_checks_who_then_what_then_whose_then_state() {
     b.player(ALICE);
     let bob = b.player(BOB);
     for _ in 0..6 {
-        b.construction(bob, BuildingKind::Drill, 0);
+        b.construction(bob, v0::DRILL, 0);
     }
     let mut w = b.build();
     let build = |planet| Action::BuildBuilding {
         planet,
-        kind: BuildingKind::Drill,
+        kind: v0::DRILL,
     };
     reject(&mut w, ALICE, build(bob), 0, Rejection::NotOwner);
     reject(&mut w, BOB, build(bob), 0, Rejection::NoFreeSlot);
@@ -628,7 +647,7 @@ fn apply_checks_who_then_what_then_whose_then_state() {
     let site = w.planets[&bob].buildings.iter().copied().last().unwrap();
     let queue = Action::QueueShip {
         shipyard: site,
-        kind: ShipKind::CargoVessel,
+        kind: v0::CARGO_VESSEL,
     };
     reject(&mut w, ALICE, queue.clone(), 0, Rejection::NotOwner);
     reject(&mut w, BOB, queue, 0, Rejection::NotAShipyard);
@@ -641,11 +660,11 @@ fn apply_checks_ownership_before_state_for_another_players_buildings() {
     let mut b = WorldBuilder::new();
     b.player(ALICE);
     let bob = b.player(BOB);
-    let site = b.construction(bob, BuildingKind::Drill, 0);
-    let going = b.demolition(bob, BuildingKind::Refinery);
-    let yard_site = b.construction(bob, BuildingKind::Shipyard, 0);
+    let site = b.construction(bob, v0::DRILL, 0);
+    let going = b.demolition(bob, v0::REFINERY);
+    let yard_site = b.construction(bob, v0::SHIPYARD, 0);
     let mut w = b.build();
-    let operational = buildings_of(&w, bob, BuildingKind::Drill)
+    let operational = buildings_of(&w, bob, v0::DRILL)
         .into_iter()
         .find(|id| w.buildings[id].state == BuildingState::Operational)
         .unwrap();
@@ -663,7 +682,7 @@ fn apply_checks_ownership_before_state_for_another_players_buildings() {
     // Queue ship at a Shipyard under construction: not_owner, not shipyard_not_operational.
     let queue = Action::QueueShip {
         shipyard: yard_site,
-        kind: ShipKind::CargoVessel,
+        kind: v0::CARGO_VESSEL,
     };
     reject(&mut w, ALICE, queue, 0, Rejection::NotOwner);
 }
@@ -674,7 +693,7 @@ fn apply_runs_events_at_t_before_the_command() {
     // completion ran first. Before 3 h it is not operational.
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
-    let site = b.construction(home, BuildingKind::Drill, 0);
+    let site = b.construction(home, v0::DRILL, 0);
     let mut w = b.build();
     w.solve_planet(home, &v0_rules()).unwrap();
     let demolish = Action::DemolishBuilding { building: site };
@@ -693,7 +712,7 @@ fn apply_runs_events_at_t_before_the_command() {
         [DomainEvent::BuildingCompleted {
             planet: home,
             building: site,
-            kind: BuildingKind::Drill
+            kind: v0::DRILL
         }]
     );
     assert_eq!(applied.outcome, Ok(vec![]));
@@ -703,7 +722,7 @@ fn apply_runs_events_at_t_before_the_command() {
 fn apply_returns_a_rejected_commands_advance_events_too() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
-    let site = b.construction(home, BuildingKind::Drill, 0);
+    let site = b.construction(home, v0::DRILL, 0);
     let mut w = b.build();
     w.solve_planet(home, &v0_rules()).unwrap();
     // reject() checks the advance's events are returned with the rejection.
@@ -724,7 +743,7 @@ fn apply_going_back_in_time_changes_nothing_and_does_not_poison() {
     let before = w.clone();
     let build = Action::BuildBuilding {
         planet: alice,
-        kind: BuildingKind::Drill,
+        kind: v0::DRILL,
     };
     assert_eq!(
         w.apply(&command(ALICE, build), H - 1, &v0_rules()),
@@ -740,7 +759,7 @@ fn apply_an_effect_out_of_range_is_an_error_that_poisons() {
     let mut b = WorldBuilder::new().at(i64::MAX - 1);
     let home = b.player(ALICE);
     let mut w = b.build();
-    let drill = buildings_of(&w, home, BuildingKind::Drill)[0];
+    let drill = buildings_of(&w, home, v0::DRILL)[0];
     let demolish = Action::DemolishBuilding { building: drill };
     assert_eq!(
         w.apply(&command(ALICE, demolish), i64::MAX - 1, &v0_rules()),
@@ -807,7 +826,7 @@ fn apply_commands_round_trip_in_their_snake_case_form() {
         ALICE,
         Action::BuildBuilding {
             planet: PlanetId(1042),
-            kind: BuildingKind::Refinery,
+            kind: v0::REFINERY,
         },
     );
     // A string, not a serde_json Value: the player ID is 128 bits (the API's UUID text form is

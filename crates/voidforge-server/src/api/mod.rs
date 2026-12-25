@@ -283,7 +283,9 @@ async fn commands(
                 seq: receipt.seq,
                 game_time: time::timestamp(s.epoch_unix_ms, receipt.t)
                     .map_err(|e| ApiError::internal(&e))?,
-                events: clock.events(&own_events),
+                events: clock
+                    .events(&own_events)
+                    .map_err(|e| ApiError::internal(&e))?,
             }))
         }
         Err(r) => Err(ApiError::new(game_code(r), r.to_string())),

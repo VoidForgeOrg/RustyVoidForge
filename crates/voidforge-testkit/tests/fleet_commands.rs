@@ -6,6 +6,7 @@
 //! and unload are P1.8's, tested in `tests/fleets.rs`.
 
 use std::collections::BTreeSet;
+use voidforge_testkit::v0;
 
 use voidforge_core::command::{Action, Applied, Command, Rejection};
 use voidforge_core::fleet::MAX_TRAVEL_MS;
@@ -13,7 +14,7 @@ use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
 use voidforge_core::rules::GRAMS_PER_TON;
 use voidforge_core::state::{
     Cargo, DomainEvent, FleetId, FleetState, Mission, PlanetId, PlayerId, Position, ShipId,
-    ShipKind, ShipLocation, World,
+    ShipLocation, World,
 };
 use voidforge_testkit::determinism::{CAROL, canonical_bytes};
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, v0_rules};
@@ -53,10 +54,7 @@ fn reject(w: &mut World, player: PlayerId, action: &Action, t: i64, reason: Reje
 }
 
 fn tons(ore: i64, ingots: i64) -> Cargo {
-    Cargo {
-        ore_g: ore * T,
-        ingots_g: ingots * T,
-    }
+    v0::cargo(ore * T, ingots * T)
 }
 
 fn assemble(planet: PlanetId, ships: &[ShipId], cargo: Cargo) -> Action {
@@ -93,12 +91,12 @@ fn setup() -> Setup {
     let home = b.player(ALICE);
     let bob_home = b.player(BOB);
     let free = b.planet(None);
-    let colony_ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let colony_ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let haulers = [
-        b.ship(ALICE, ShipKind::CargoVessel, home),
-        b.ship(ALICE, ShipKind::CargoVessel, home),
+        b.ship(ALICE, v0::CARGO_VESSEL, home),
+        b.ship(ALICE, v0::CARGO_VESSEL, home),
     ];
-    let bob_ship = b.ship(BOB, ShipKind::CargoVessel, bob_home);
+    let bob_ship = b.ship(BOB, v0::CARGO_VESSEL, bob_home);
     let mut w = b.build();
     for p in [home, bob_home] {
         w.solve_planet(p, &v0_rules()).unwrap();
@@ -147,7 +145,7 @@ fn assemble_without_cargo_takes_ships_off_the_roster_into_a_stationed_fleet() {
     );
     let f = &s.w.fleets[&fleet];
     assert_eq!(
-        (f.owner, f.state, f.cargo, f.version),
+        (f.owner, f.state, f.cargo.clone(), f.version),
         (
             ALICE,
             FleetState::Stationed { at: s.home },
@@ -171,7 +169,10 @@ fn assemble_with_cargo_takes_it_out_of_storage_exactly_and_re_solves() {
     let mut s = setup();
     // A remainder on the ingot stock, to show it is kept.
     let p = s.w.planets.get_mut(&s.home).unwrap();
-    p.ingots = Quantity::from_parts(p.ingots.value_g(), 0, 777, 0).unwrap();
+    p.stocks.insert(
+        v0::INGOT,
+        Quantity::from_parts(p.stocks[&v0::INGOT].value_g(), 0, 777, 0).unwrap(),
+    );
     let version = s.w.planets[&s.home].version;
     let fleet = fleet_of(
         &mut s.w,
@@ -181,7 +182,11 @@ fn assemble_with_cargo_takes_it_out_of_storage_exactly_and_re_solves() {
     );
     let p = &s.w.planets[&s.home];
     assert_eq!(
-        (p.ore.value_g(), p.ingots.value_g(), p.ingots.remainder()),
+        (
+            p.stocks[&v0::ORE].value_g(),
+            p.stocks[&v0::INGOT].value_g(),
+            p.stocks[&v0::INGOT].remainder()
+        ),
         (1_700 * T, 800 * T, 777)
     );
     assert_eq!(s.w.fleets[&fleet].cargo, tons(300, 700));
@@ -197,10 +202,7 @@ fn assemble_fills_capacity_exactly_and_refuses_a_gram_more() {
     // Two Cargo Vessels hold 1,000 t; the Colony Ship adds nothing (D-027).
     let mut s = setup();
     let ships = [s.colony_ship, s.haulers[0], s.haulers[1]];
-    let over = Cargo {
-        ore_g: 400 * T,
-        ingots_g: 600 * T + 1,
-    };
+    let over = v0::cargo(400 * T, 600 * T + 1);
     reject(
         &mut s.w,
         ALICE,
@@ -216,10 +218,7 @@ fn assemble_fills_capacity_exactly_and_refuses_a_gram_more() {
     );
     // A lone Colony Ship carries nothing at all.
     let mut s = setup();
-    let one_gram = Cargo {
-        ore_g: 1,
-        ingots_g: 0,
-    };
+    let one_gram = v0::cargo(1, 0);
     let colony = assemble(s.home, &[s.colony_ship], one_gram);
     reject(&mut s.w, ALICE, &colony, 0, Rejection::InsufficientCapacity);
 }
@@ -227,14 +226,8 @@ fn assemble_fills_capacity_exactly_and_refuses_a_gram_more() {
 #[test]
 fn assemble_refuses_cargo_beyond_either_stock() {
     let mut s = setup();
-    let ore = Cargo {
-        ore_g: 2_000 * T + 1,
-        ingots_g: 0,
-    };
-    let ingots = Cargo {
-        ore_g: 0,
-        ingots_g: 1_500 * T + 1,
-    };
+    let ore = v0::cargo(2_000 * T + 1, 0);
+    let ingots = v0::cargo(0, 1_500 * T + 1);
     let ships = [s.haulers[0], s.haulers[1]];
     for cargo in [ore, ingots] {
         let action = assemble(s.home, &ships, cargo);
@@ -253,10 +246,10 @@ fn assemble_loads_exactly_the_whole_stock_but_not_a_gram_more() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     let ships = [
-        b.ship(ALICE, ShipKind::CargoVessel, home),
-        b.ship(ALICE, ShipKind::CargoVessel, home),
-        b.ship(ALICE, ShipKind::CargoVessel, home),
-        b.ship(ALICE, ShipKind::CargoVessel, home),
+        b.ship(ALICE, v0::CARGO_VESSEL, home),
+        b.ship(ALICE, v0::CARGO_VESSEL, home),
+        b.ship(ALICE, v0::CARGO_VESSEL, home),
+        b.ship(ALICE, v0::CARGO_VESSEL, home),
     ];
     // 2,000 t capacity; stocks of 700 t ore and 900 t ingots, at rate 0 (unsolved).
     b.stocks(
@@ -265,14 +258,8 @@ fn assemble_loads_exactly_the_whole_stock_but_not_a_gram_more() {
         Quantity::new(900 * T, 0, 0),
     );
     let mut w = b.build();
-    let over_ore = Cargo {
-        ore_g: 700 * T + 1,
-        ingots_g: 900 * T,
-    };
-    let over_ingots = Cargo {
-        ore_g: 700 * T,
-        ingots_g: 900 * T + 1,
-    };
+    let over_ore = v0::cargo(700 * T + 1, 900 * T);
+    let over_ingots = v0::cargo(700 * T, 900 * T + 1);
     for cargo in [over_ore, over_ingots] {
         let action = assemble(home, &ships, cargo);
         reject(&mut w, ALICE, &action, 0, Rejection::InsufficientStock);
@@ -280,7 +267,10 @@ fn assemble_loads_exactly_the_whole_stock_but_not_a_gram_more() {
     let fleet = fleet_of(&mut w, home, &ships, tons(700, 900));
     assert_eq!(w.fleets[&fleet].cargo, tons(700, 900));
     let p = &w.planets[&home];
-    assert_eq!((p.ore.value_g(), p.ingots.value_g()), (0, 0));
+    assert_eq!(
+        (p.stocks[&v0::ORE].value_g(), p.stocks[&v0::INGOT].value_g()),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -288,14 +278,14 @@ fn assemble_on_an_unowned_planet_needs_no_ownership_without_cargo() {
     let mut b = WorldBuilder::new();
     b.player(ALICE);
     let free = b.planet(None);
-    let ship = b.ship(ALICE, ShipKind::CargoVessel, free);
+    let ship = b.ship(ALICE, v0::CARGO_VESSEL, free);
     let mut w = b.build();
     accept(&mut w, ALICE, &assemble(free, &[ship], Cargo::default()), 0);
     // With cargo, the planet must be the player's.
     let mut b = WorldBuilder::new();
     b.player(ALICE);
     let free = b.planet(None);
-    let ship = b.ship(ALICE, ShipKind::CargoVessel, free);
+    let ship = b.ship(ALICE, v0::CARGO_VESSEL, free);
     b.stocks(free, Quantity::new(100 * T, 0, 0), Quantity::new(0, 0, 0));
     let mut w = b.build();
     let action = assemble(free, &[ship], tons(10, 0));
@@ -318,14 +308,7 @@ fn assemble_rejects_unknown_planets_and_ships_no_ships_and_negative_cargo() {
         ),
         (assemble(s.home, &[], Cargo::default()), Rejection::NoShips),
         (
-            assemble(
-                s.home,
-                &ship,
-                Cargo {
-                    ore_g: -1,
-                    ingots_g: 0,
-                },
-            ),
+            assemble(s.home, &ship, v0::cargo(-1, 0)),
             Rejection::InvalidCargo,
         ),
     ];
@@ -378,7 +361,7 @@ fn send_every_mission_departs_with_its_arrival_fixed() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     let own = b.planet(Some(ALICE));
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let mut w = b.build();
     let fleet = fleet_of(&mut w, home, &[hauler], tons(5, 5));
     accept(&mut w, ALICE, &send(fleet, own, Mission::Transport), 0);
@@ -589,7 +572,7 @@ fn recall_whose_return_is_past_the_end_of_time_is_unreachable_and_never_poisons(
         b.position(home, Position { x: 0, y: 0, z: 0 });
         // One distance unit at a Cargo Vessel's 15,000 per hour: 240 ms, arriving at MAX − 60.
         b.position(near, Position { x: 1, y: 0, z: 0 });
-        let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
+        let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
         let fleet = b.fleet(&[ship], Cargo::default());
         let mut w = b.build();
         accept(&mut w, ALICE, &send(fleet, near, Mission::Move), start);
@@ -694,8 +677,8 @@ fn disband_after_a_partial_unload_is_refused_until_the_rest_is_unloaded() {
         tons(0, 1_000),
     );
     let p = s.w.planets.get_mut(&s.home).unwrap();
-    p.ingots = Quantity::new(4_400 * T, 0, 0);
-    p.ore = Quantity::new(10_000 * T, 0, 0);
+    p.stocks.insert(v0::INGOT, Quantity::new(4_400 * T, 0, 0));
+    p.stocks.insert(v0::ORE, Quantity::new(10_000 * T, 0, 0));
     s.w.solve_planet(s.home, &v0_rules()).unwrap();
     accept(&mut s.w, ALICE, &Action::TriggerUnload { fleet }, 0);
     assert_eq!(s.w.fleets[&fleet].cargo, tons(0, 400));
@@ -716,8 +699,8 @@ fn unload_moves_what_fits_into_storage_and_re_solves() {
     let fleet = fleet_of(&mut s.w, s.home, &[s.haulers[0]], tons(100, 200));
     let version = s.w.planets[&s.home].version;
     let before = (
-        s.w.planets[&s.home].ore.value_at(H).unwrap(),
-        s.w.planets[&s.home].ingots.value_at(H).unwrap(),
+        s.w.planets[&s.home].stocks[&v0::ORE].value_at(H).unwrap(),
+        s.w.planets[&s.home].stocks[&v0::INGOT].value_at(H).unwrap(),
     );
     assert_eq!(
         accept(&mut s.w, ALICE, &Action::TriggerUnload { fleet }, H),
@@ -725,7 +708,7 @@ fn unload_moves_what_fits_into_storage_and_re_solves() {
     );
     let p = &s.w.planets[&s.home];
     assert_eq!(
-        (p.ore.value_g(), p.ingots.value_g()),
+        (p.stocks[&v0::ORE].value_g(), p.stocks[&v0::INGOT].value_g()),
         (before.0 + 100 * T, before.1 + 200 * T)
     );
     assert_eq!(s.w.fleets[&fleet].cargo, Cargo::default());
@@ -740,7 +723,7 @@ fn unload_with_nothing_aboard_or_no_room_is_accepted_and_moves_nothing() {
     accept(&mut s.w, ALICE, &Action::TriggerUnload { fleet: empty }, 0);
     let full = fleet_of(&mut s.w, s.home, &[s.haulers[1]], tons(0, 50));
     let p = s.w.planets.get_mut(&s.home).unwrap();
-    p.ingots = Quantity::new(5_000 * T, 0, 0);
+    p.stocks.insert(v0::INGOT, Quantity::new(5_000 * T, 0, 0));
     s.w.solve_planet(s.home, &v0_rules()).unwrap();
     accept(&mut s.w, ALICE, &Action::TriggerUnload { fleet: full }, 0);
     assert_eq!(s.w.fleets[&full].cargo, tons(0, 50));
@@ -955,15 +938,12 @@ fn another_players_ship_answers_exactly_as_an_unknown_ship_at_every_check() {
     let s = setup();
     let ghost = ShipId(s.w.next_id + 1_000);
     let no_planet = PlanetId(s.w.next_id + 2_000);
-    let invalid = Cargo {
-        ore_g: -1,
-        ingots_g: 0,
-    };
+    let invalid = v0::cargo(-1, 0);
     let cases = |ship: ShipId| {
         vec![
             assemble(s.home, &[ship], Cargo::default()),
             // The walk's second case: invalid cargo was checked before ownership.
-            assemble(s.home, &[ship], invalid),
+            assemble(s.home, &[ship], invalid.clone()),
             assemble(s.home, &[ship, s.haulers[0]], tons(1, 0)),
             assemble(s.bob_home, &[ship], Cargo::default()),
             // A foreign ship loading from a foreign planet: the ship is unknown first.
@@ -1013,7 +993,7 @@ fn far_target(d: i64) -> (World, FleetId, PlanetId) {
     let far = b.planet(None);
     b.position(home, Position { x: 0, y: 0, z: 0 });
     b.position(far, Position { x: d, y: 0, z: 0 });
-    let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     (b.build(), fleet, far)
 }
@@ -1044,14 +1024,14 @@ fn send_accepts_a_trip_of_exactly_the_horizon_and_refuses_a_longer_one() {
 #[test]
 fn send_refuses_a_trip_one_millisecond_past_the_horizon() {
     let mut rules = v0_rules();
-    rules.ships.cargo_vessel.speed_du_per_h = 3_600_000;
+    v0::ship_mut(&mut rules, v0::CARGO_VESSEL).speed_du_per_h = 3_600_000;
     let world = |d: i64| {
         let mut b = WorldBuilder::with_rules(rules.clone());
         let home = b.player(ALICE);
         let far = b.planet(None);
         b.position(home, Position { x: 0, y: 0, z: 0 });
         b.position(far, Position { x: d, y: 0, z: 0 });
-        let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
+        let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
         let fleet = b.fleet(&[ship], Cargo::default());
         (b.build(), fleet, far)
     };
@@ -1083,7 +1063,7 @@ fn recall_after_exactly_the_horizon_is_accepted_and_one_millisecond_more_is_unre
         let mut b = WorldBuilder::new();
         let home = b.player(ALICE);
         let far = b.planet(None);
-        let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
+        let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
         let fleet = b.fleet(&[ship], Cargo::default());
         b.send(fleet, far, Mission::Move, 3 * MAX_TRAVEL_MS);
         (b.build(), fleet, home)

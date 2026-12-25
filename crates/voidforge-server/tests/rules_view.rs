@@ -25,7 +25,10 @@ fn answer(set: &Path) -> Value {
     let rules = voidforge_rules::load(set)
         .expect("the rule set loads")
         .rules;
-    serde_json::from_slice(&voidforge_server::rules_view::body(&rules)).expect("the body is JSON")
+    serde_json::from_slice(
+        &voidforge_server::rules_view::body(&rules).expect("the wire carries it"),
+    )
+    .expect("the body is JSON")
 }
 
 /// The file as plain TOML, without worldgen (the advisor's A1).
@@ -97,7 +100,8 @@ fn the_answer_is_the_contracts_rules_view() {
         &voidforge_rules::load(&rules_dir().join("v0"))
             .unwrap()
             .rules,
-    );
+    )
+    .unwrap();
     let view: voidforge_api_types::rules::RulesView = serde_json::from_slice(&body).unwrap();
     assert_eq!(view.ships.cargo_vessel.cargo_capacity_g, 500_000_000);
     assert_eq!(view.buildings.shipyard.parallel_builds, 3);

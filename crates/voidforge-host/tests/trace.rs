@@ -6,12 +6,13 @@
 mod common;
 
 use std::time::Duration;
+use voidforge_testkit::v0;
 
 use common::{GatedLog, PATIENCE, clock_at, config};
 use tracing::Instrument as _;
 use voidforge_core::command::{Action, Command};
 use voidforge_core::quantity::MS_PER_HOUR;
-use voidforge_core::state::{BuildingKind, PlanetId};
+use voidforge_core::state::PlanetId;
 use voidforge_store::log::{IdempotencyKey, MemoryLog};
 use voidforge_telemetry::testing::{SpanData, SpanId, capture};
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, v0_rules};
@@ -30,7 +31,7 @@ fn drill(player: voidforge_core::state::PlayerId, planet: PlanetId) -> Command {
         player,
         action: Action::BuildBuilding {
             planet,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     }
 }
@@ -227,7 +228,7 @@ async fn two_commands_in_one_turn_each_show_the_shared_append() {
                     player,
                     action: Action::BuildBuilding {
                         planet,
-                        kind: BuildingKind::Refinery,
+                        kind: v0::REFINERY,
                     },
                 })
                 .await

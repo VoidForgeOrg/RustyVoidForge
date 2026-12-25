@@ -22,6 +22,7 @@ pub fn game_code(r: Rejection) -> ErrorCode {
         Rejection::NotOperational => ErrorCode::NotOperational,
         Rejection::ShipyardHasBuilds => ErrorCode::ShipyardHasBuilds,
         Rejection::NotAShipyard => ErrorCode::NotAShipyard,
+        Rejection::UnknownKind => ErrorCode::UnknownKind,
         Rejection::ShipyardNotOperational => ErrorCode::ShipyardNotOperational,
         Rejection::UnknownFleet => ErrorCode::UnknownFleet,
         Rejection::UnknownShip => ErrorCode::UnknownShip,

@@ -7,11 +7,12 @@
 
 use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
 use voidforge_core::rules::{GRAMS_PER_TON, Rules};
-use voidforge_core::solver::{FlowLabel, PlanetFlows, planet_flows};
+use voidforge_core::solver::FlowLabel;
 use voidforge_core::state::{
-    BuildingId, BuildingKind, BuildingState, EngineError, PlanetId, ShipBuildStatus, ShipKind,
-    World,
+    BuildingId, BuildingKind, BuildingState, EngineError, PlanetId, ShipBuildStatus, World,
 };
+use voidforge_testkit::v0;
+use voidforge_testkit::v0::Flows as PlanetFlows;
 use voidforge_testkit::{WorldBuilder, v0_rules};
 
 const T: i64 = GRAMS_PER_TON;
@@ -23,10 +24,10 @@ fn planet(drills: u32, refineries: u32, ore_t: i64, ingots_t: i64) -> (WorldBuil
     let mut b = WorldBuilder::new();
     let p = b.planet(None);
     for _ in 0..drills {
-        b.building(p, BuildingKind::Drill, BuildingState::Operational);
+        b.building(p, v0::DRILL, BuildingState::Operational);
     }
     for _ in 0..refineries {
-        b.building(p, BuildingKind::Refinery, BuildingState::Operational);
+        b.building(p, v0::REFINERY, BuildingState::Operational);
     }
     b.stocks(
         p,
@@ -42,7 +43,7 @@ fn solve(b: WorldBuilder, p: PlanetId) -> (World, PlanetFlows) {
     let mut w = b.build();
     w.solve_planet(p, &rules).expect("the planet solves");
     w.check_links().expect("a solved world is linked");
-    let flows = planet_flows(&w, p, &rules).unwrap();
+    let flows = v0::flows(&w, p, &rules).unwrap();
     (w, flows)
 }
 
@@ -66,10 +67,10 @@ fn flow(f: &PlanetFlows, id: BuildingId) -> (i64, FlowLabel) {
 fn flows_drill_runs_at_full_rate_normally() {
     let (b, p) = planet(1, 0, 100, 0);
     let (w, f) = solve(b, p);
-    let drill = of_kind(&w, p, BuildingKind::Drill)[0];
+    let drill = of_kind(&w, p, v0::DRILL)[0];
     assert_eq!(flow(&f, drill), (10 * T, FlowLabel::Running));
     assert_eq!(f.ore_net, 10 * T);
-    assert_eq!(w.planets[&p].ore.rate_g_per_h(), 10 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].rate_g_per_h(), 10 * T);
 }
 
 #[test]
@@ -80,7 +81,7 @@ fn flows_drill_is_throttled_to_the_refineries_intake_when_ore_storage_is_full() 
         (f.drill_output, f.refinery_intake, f.drill_actual),
         (20 * T, 8 * T, 8 * T)
     );
-    for d in of_kind(&w, p, BuildingKind::Drill) {
+    for d in of_kind(&w, p, v0::DRILL) {
         assert_eq!(flow(&f, d), (4 * T, FlowLabel::Throttled));
     }
     assert_eq!(f.ore_net, 0);
@@ -92,21 +93,21 @@ fn flows_drill_halts_only_when_ore_storage_is_full_and_nothing_draws_from_it() {
     let (b, p) = planet(1, 0, 10_000, 0);
     let (w, f) = solve(b, p);
     assert_eq!(
-        flow(&f, of_kind(&w, p, BuildingKind::Drill)[0]),
+        flow(&f, of_kind(&w, p, v0::DRILL)[0]),
         (0, FlowLabel::Halted)
     );
     // Full, with the only Refinery itself halted by full ingot storage: still nothing draws.
     let (b, p) = planet(1, 1, 10_000, 5_000);
     let (w, f) = solve(b, p);
     assert_eq!(
-        flow(&f, of_kind(&w, p, BuildingKind::Drill)[0]),
+        flow(&f, of_kind(&w, p, v0::DRILL)[0]),
         (0, FlowLabel::Halted)
     );
     // Not full: it runs whatever the Refineries do.
     let (b, p) = planet(1, 1, 9_999, 5_000);
     let (w, f) = solve(b, p);
     assert_eq!(
-        flow(&f, of_kind(&w, p, BuildingKind::Drill)[0]),
+        flow(&f, of_kind(&w, p, v0::DRILL)[0]),
         (10 * T, FlowLabel::Running)
     );
 }
@@ -118,7 +119,7 @@ fn flows_refinery_takes_its_rated_intake_while_ore_is_in_stock() {
     let (b, p) = planet(0, 1, 100, 0);
     let (w, f) = solve(b, p);
     assert_eq!(
-        flow(&f, of_kind(&w, p, BuildingKind::Refinery)[0]),
+        flow(&f, of_kind(&w, p, v0::REFINERY)[0]),
         (8 * T, FlowLabel::Running)
     );
     assert_eq!(
@@ -132,7 +133,7 @@ fn flows_refinery_takes_a_share_of_the_drills_output_when_the_ore_stock_is_empty
     let (b, p) = planet(1, 2, 0, 0);
     let (w, f) = solve(b, p);
     assert_eq!(f.refinery_intake, 10 * T);
-    for r in of_kind(&w, p, BuildingKind::Refinery) {
+    for r in of_kind(&w, p, v0::REFINERY) {
         assert_eq!(flow(&f, r), (5 * T, FlowLabel::Throttled));
     }
     assert_eq!(f.ore_net, 0);
@@ -143,7 +144,7 @@ fn flows_refinery_halts_when_no_ore_is_in_stock_or_arriving() {
     let (b, p) = planet(0, 1, 0, 0);
     let (w, f) = solve(b, p);
     assert_eq!(
-        flow(&f, of_kind(&w, p, BuildingKind::Refinery)[0]),
+        flow(&f, of_kind(&w, p, v0::REFINERY)[0]),
         (0, FlowLabel::Halted)
     );
     assert_eq!((f.ore_net, f.ingot_net), (0, 0));
@@ -154,10 +155,10 @@ fn flows_refinery_is_throttled_to_half_the_ingot_demand_when_ingot_storage_is_fu
     // Four Refineries want 32 t/h of ore; one Drill construction wants 50 t/h of ingots, so a
     // full ingot store lets them take 25 t/h, 6.25 t/h each, exactly matching the demand.
     let (mut b, p) = planet(0, 4, 1_000, 5_000);
-    b.construction(p, BuildingKind::Drill, 0);
+    b.construction(p, v0::DRILL, 0);
     let (w, f) = solve(b, p);
     assert_eq!((f.ingot_demand, f.refinery_intake), (50 * T, 25 * T));
-    for r in of_kind(&w, p, BuildingKind::Refinery) {
+    for r in of_kind(&w, p, v0::REFINERY) {
         assert_eq!(flow(&f, r), (6_250_000, FlowLabel::Throttled));
     }
     assert_eq!(f.ingot_net, 0);
@@ -168,7 +169,7 @@ fn flows_refinery_halts_when_ingot_storage_is_full_and_nothing_draws_from_it() {
     let (b, p) = planet(0, 1, 1_000, 5_000);
     let (w, f) = solve(b, p);
     assert_eq!(
-        flow(&f, of_kind(&w, p, BuildingKind::Refinery)[0]),
+        flow(&f, of_kind(&w, p, v0::REFINERY)[0]),
         (0, FlowLabel::Halted)
     );
     assert_eq!((f.ore_net, f.ingot_net), (0, 0));
@@ -179,8 +180,8 @@ fn flows_refinery_halts_when_ingot_storage_is_full_and_nothing_draws_from_it() {
 #[test]
 fn flows_ingot_consumers_get_their_full_rate_while_ingots_are_in_stock() {
     let (mut b, p) = planet(1, 1, 100, 100);
-    let drill = b.construction(p, BuildingKind::Drill, 0);
-    let refinery = b.construction(p, BuildingKind::Refinery, 0);
+    let drill = b.construction(p, v0::DRILL, 0);
+    let refinery = b.construction(p, v0::REFINERY, 0);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, drill), (50 * T, FlowLabel::Running));
     assert_eq!(flow(&f, refinery), (62_500_000, FlowLabel::Running));
@@ -190,8 +191,8 @@ fn flows_ingot_consumers_get_their_full_rate_while_ingots_are_in_stock() {
 #[test]
 fn flows_ingot_consumers_split_the_refinery_output_evenly_when_the_stock_is_empty() {
     let (mut b, p) = planet(1, 1, 100, 0);
-    let drill = b.construction(p, BuildingKind::Drill, 0);
-    let shipyard = b.construction(p, BuildingKind::Shipyard, 0);
+    let drill = b.construction(p, v0::DRILL, 0);
+    let shipyard = b.construction(p, v0::SHIPYARD, 0);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, drill), (8 * T, FlowLabel::Throttled));
     assert_eq!(flow(&f, shipyard), (8 * T, FlowLabel::Throttled));
@@ -202,22 +203,22 @@ fn flows_ingot_consumers_split_the_refinery_output_evenly_when_the_stock_is_empt
 fn flows_a_shipyard_halts_with_no_builds_or_no_ingots() {
     // No builds.
     let (mut b, p) = planet(0, 0, 0, 100);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, yard), (0, FlowLabel::Halted));
     // A build, but no ingots and none being made.
     let (mut b, p) = planet(0, 0, 0, 0);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
-    let build = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
+    let build = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, yard), (0, FlowLabel::Halted));
     assert_eq!(f.ship_builds[&build].label, FlowLabel::Halted);
     // Ingots in stock: it runs, at its active builds' rated sum; a waiting build draws nothing.
     let (mut b, p) = planet(0, 0, 0, 100);
-    let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
-    b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
-    b.ship_build(yard, ShipKind::ColonyShip, ShipBuildStatus::Active);
-    let waiting = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Waiting);
+    let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
+    b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
+    b.ship_build(yard, v0::COLONY_SHIP, ShipBuildStatus::Active);
+    let waiting = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Waiting);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, yard), (155 * T, FlowLabel::Running));
     assert!(!f.ship_builds.contains_key(&waiting));
@@ -228,14 +229,14 @@ fn flows_halted_is_zero_flow_and_throttled_is_positive_below_rated() {
     // 16 t/h made, empty ingot stock, a Drill and a Refinery construction: 8 t/h each, below
     // their rated 50 and 62.5 t/h, so throttled.
     let (mut b, p) = planet(1, 1, 100, 0);
-    let drill = b.construction(p, BuildingKind::Drill, 0);
-    let refinery = b.construction(p, BuildingKind::Refinery, 0);
+    let drill = b.construction(p, v0::DRILL, 0);
+    let refinery = b.construction(p, v0::REFINERY, 0);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, drill), (8 * T, FlowLabel::Throttled));
     assert_eq!(flow(&f, refinery), (8 * T, FlowLabel::Throttled));
     // Nothing made and nothing in stock: zero flow, so halted.
     let (mut b, p) = planet(0, 0, 0, 0);
-    let starved = b.construction(p, BuildingKind::Drill, 0);
+    let starved = b.construction(p, v0::DRILL, 0);
     let (_, f) = solve(b, p);
     assert_eq!(flow(&f, starved), (0, FlowLabel::Halted));
 }
@@ -246,8 +247,8 @@ fn flows_halted_is_zero_flow_and_throttled_is_positive_below_rated() {
 fn even_split_equal_demands_get_equal_shares_on_a_planet() {
     // Two Drill constructions, empty ingot stock, 16 t/h made: 8 t/h each.
     let (mut b, p) = planet(1, 1, 100, 0);
-    let x = b.construction(p, BuildingKind::Drill, 0);
-    let y = b.construction(p, BuildingKind::Drill, 0);
+    let x = b.construction(p, v0::DRILL, 0);
+    let y = b.construction(p, v0::DRILL, 0);
     let (_, f) = solve(b, p);
     assert_eq!((flow(&f, x).0, flow(&f, y).0), (8 * T, 8 * T));
 }
@@ -256,9 +257,7 @@ fn even_split_equal_demands_get_equal_shares_on_a_planet() {
 fn even_split_integer_leftovers_go_to_the_lowest_ids_on_a_planet() {
     // 16,000,000 g/h among three: 5,333,333 each and one gram per hour left, to the lowest ID.
     let (mut b, p) = planet(1, 1, 100, 0);
-    let ids: Vec<BuildingId> = (0..3)
-        .map(|_| b.construction(p, BuildingKind::Drill, 0))
-        .collect();
+    let ids: Vec<BuildingId> = (0..3).map(|_| b.construction(p, v0::DRILL, 0)).collect();
     let (_, f) = solve(b, p);
     let rates: Vec<i64> = ids.iter().map(|&id| flow(&f, id).0).collect();
     assert_eq!(rates, [5_333_334, 5_333_333, 5_333_333]);
@@ -283,7 +282,7 @@ fn next_event_is_the_earliest_stock_crossing_to_its_cap_or_to_zero() {
 fn next_event_is_a_build_reaching_its_cost_when_that_is_earliest() {
     // A Drill construction with 140 of 150 t delivered, at 50 t/h from stock: 12 minutes.
     let (mut b, p) = planet(0, 0, 0, 1_000);
-    b.construction(p, BuildingKind::Drill, 140 * T);
+    b.construction(p, v0::DRILL, 140 * T);
     let (w, _) = solve(b, p);
     assert_eq!(w.planets[&p].next_event.unwrap().at_ms, H / 5);
 }
@@ -291,7 +290,7 @@ fn next_event_is_a_build_reaching_its_cost_when_that_is_earliest() {
 #[test]
 fn next_event_is_a_demolition_end_when_that_is_earliest() {
     let (mut b, p) = planet(1, 0, 0, 0);
-    b.demolition(p, BuildingKind::Refinery); // ends at 1 h; ore fills after 1,000 h
+    b.demolition(p, v0::REFINERY); // ends at 1 h; ore fills after 1,000 h
     let (w, _) = solve(b, p);
     assert_eq!(w.planets[&p].next_event.unwrap().at_ms, H);
 }
@@ -323,11 +322,15 @@ fn crossing_lands_exactly_on_the_boundary_with_its_remainder_reset() {
         Quantity::new(0, 0, 0),
     );
     let mut w = b.build();
-    w.planets.get_mut(&p).unwrap().ingot_cap_g = 100_000 * T;
+    w.planets
+        .get_mut(&p)
+        .unwrap()
+        .caps
+        .insert(v0::INGOT, 100_000 * T);
     w.solve_planet(p, &rules).unwrap();
     let at = w.planets[&p].next_event.unwrap().at_ms;
     w.advance_to(at, &rules).unwrap();
-    let ore = w.planets[&p].ore;
+    let ore = w.planets[&p].stocks[&v0::ORE];
     assert_eq!(
         (ore.value_g(), ore.remainder(), ore.checkpoint_ms()),
         (10_000 * T, 0, at)
@@ -340,12 +343,12 @@ fn crossing_lands_exactly_on_the_boundary_with_its_remainder_reset() {
 
     // Falling: ingots run out at −50 t/h feeding a construction.
     let (mut b, p) = planet(0, 0, 0, 10);
-    b.construction(p, BuildingKind::Drill, 0);
+    b.construction(p, v0::DRILL, 0);
     let mut w = b.build();
     w.solve_planet(p, &rules).unwrap();
     let at = w.planets[&p].next_event.unwrap().at_ms;
     w.advance_to(at, &rules).unwrap();
-    let ingots = w.planets[&p].ingots;
+    let ingots = w.planets[&p].stocks[&v0::INGOT];
     assert_eq!(
         (ingots.value_g(), ingots.remainder(), ingots.checkpoint_ms()),
         (0, 0, at)
@@ -370,12 +373,15 @@ fn crossing_a_re_solve_off_a_crossing_carries_every_remainder() {
     let at = 3 * H + 17;
     w.advance_to(at, &rules).unwrap();
     let expected = (
-        w.planets[&p].ore.advanced_to(at).unwrap(),
-        w.planets[&p].ingots.advanced_to(at).unwrap(),
+        w.planets[&p].stocks[&v0::ORE].advanced_to(at).unwrap(),
+        w.planets[&p].stocks[&v0::INGOT].advanced_to(at).unwrap(),
     );
     assert!(expected.0.remainder() != 0 && expected.1.remainder() != 0);
     w.solve_planet(p, &rules).unwrap();
-    let (ore, ingots) = (w.planets[&p].ore, w.planets[&p].ingots);
+    let (ore, ingots) = (
+        w.planets[&p].stocks[&v0::ORE],
+        w.planets[&p].stocks[&v0::INGOT],
+    );
     assert_eq!(
         (ore.value_g(), ore.remainder()),
         (expected.0.value_g(), expected.0.remainder())
@@ -401,25 +407,28 @@ fn halt_chain_ingot_storage_fills_and_halts_the_refinery_then_ore_storage_fills_
     assert_eq!(ingots_full, 307 * H + H / 2);
 
     w.advance_to(ingots_full, &rules).unwrap();
-    let f = planet_flows(&w, p, &rules).unwrap();
+    let f = v0::flows(&w, p, &rules).unwrap();
     let (drill, refinery) = (
-        of_kind(&w, p, BuildingKind::Drill)[0],
-        of_kind(&w, p, BuildingKind::Refinery)[0],
+        of_kind(&w, p, v0::DRILL)[0],
+        of_kind(&w, p, v0::REFINERY)[0],
     );
     assert_eq!(flow(&f, refinery), (0, FlowLabel::Halted));
     assert_eq!(flow(&f, drill), (10 * T, FlowLabel::Running));
-    assert_eq!(w.planets[&p].ingots.value_g(), 5_000 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::INGOT].value_g(), 5_000 * T);
     // Ore at 8,000 + 2 × 307.5 = 8,615 t; 1,385 t free at +10 t/h is 138.5 h more.
     let ore_full = w.planets[&p].next_event.unwrap().at_ms;
     assert_eq!(ore_full, ingots_full + 138 * H + H / 2);
 
     w.advance_to(ore_full, &rules).unwrap();
-    let f = planet_flows(&w, p, &rules).unwrap();
+    let f = v0::flows(&w, p, &rules).unwrap();
     assert_eq!(flow(&f, drill), (0, FlowLabel::Halted));
-    assert_eq!(w.planets[&p].ore.value_g(), 10_000 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].value_g(), 10_000 * T);
     assert_eq!(w.planets[&p].next_event, None);
     w.advance_to(ore_full + 10_000 * H, &rules).unwrap();
-    assert_eq!(w.planets[&p].ore.value_at(w.time_ms).unwrap(), 10_000 * T);
+    assert_eq!(
+        w.planets[&p].stocks[&v0::ORE].value_at(w.time_ms).unwrap(),
+        10_000 * T
+    );
 }
 
 // Transitions themselves are P1.7's named tests, in `tests/transitions.rs`; fleets are P1.8's,
@@ -433,19 +442,19 @@ fn halt_chain_ingot_storage_fills_and_halts_the_refinery_then_ore_storage_fills_
 #[test]
 fn an_aggregate_rate_beyond_64_bits_is_a_typed_error_not_a_panic_or_a_wrap() {
     let mut rules = v0_rules();
-    rules.buildings.drill.output_g_per_h = i64::MAX;
+    v0::set_drill_output(&mut rules, i64::MAX);
     rules.validate().expect("valid rules, at an extreme rate");
     let mut b = WorldBuilder::with_rules(rules.clone());
     let p = b.planet(None);
-    b.building(p, BuildingKind::Drill, BuildingState::Operational);
-    b.building(p, BuildingKind::Drill, BuildingState::Operational);
+    b.building(p, v0::DRILL, BuildingState::Operational);
+    b.building(p, v0::DRILL, BuildingState::Operational);
     let mut w = b.build();
     let before = w.clone();
     let overflow = EngineError::RateOutOfRange {
         planet: p,
         what: "Drill output",
     };
-    assert_eq!(planet_flows(&w, p, &rules), Err(overflow.clone()));
+    assert_eq!(v0::flows(&w, p, &rules), Err(overflow.clone()));
     assert_eq!(w.solve_planet(p, &rules), Err(overflow));
     assert_eq!(w, before);
 }
@@ -456,13 +465,12 @@ fn an_aggregate_rate_beyond_64_bits_is_a_typed_error_not_a_panic_or_a_wrap() {
 fn an_ingot_output_beyond_64_bits_is_a_typed_error() {
     let mut rules = v0_rules();
     let half = i64::MAX / 2;
-    rules.buildings.refinery.intake_g_per_h = half;
-    rules.buildings.refinery.output_g_per_h = half * 2;
+    v0::set_refinery(&mut rules, half, 2);
     rules.validate().expect("valid rules, at an extreme rate");
     let mut b = WorldBuilder::with_rules(rules.clone());
     let p = b.planet(None);
-    b.building(p, BuildingKind::Refinery, BuildingState::Operational);
-    b.building(p, BuildingKind::Refinery, BuildingState::Operational);
+    b.building(p, v0::REFINERY, BuildingState::Operational);
+    b.building(p, v0::REFINERY, BuildingState::Operational);
     b.stocks(p, Quantity::new(100 * T, 0, 0), Quantity::new(0, 0, 0));
     let mut w = b.build();
     let before = w.clone();
@@ -470,7 +478,7 @@ fn an_ingot_output_beyond_64_bits_is_a_typed_error() {
         planet: p,
         what: "ingot output",
     };
-    assert_eq!(planet_flows(&w, p, &rules), Err(overflow.clone()));
+    assert_eq!(v0::flows(&w, p, &rules), Err(overflow.clone()));
     assert_eq!(w.solve_planet(p, &rules), Err(overflow));
     assert_eq!(w, before);
 }
@@ -501,12 +509,16 @@ fn design_example_ore_storage_with_1000_t_free_gaining_2_t_per_hour_is_full_at_h
     let rules = v0_rules();
     let (b, p) = planet(1, 1, 9_000, 0);
     let mut w = b.build();
-    w.planets.get_mut(&p).unwrap().ingot_cap_g = 100_000 * T;
+    w.planets
+        .get_mut(&p)
+        .unwrap()
+        .caps
+        .insert(v0::INGOT, 100_000 * T);
     w.solve_planet(p, &rules).unwrap();
-    assert_eq!(w.planets[&p].ore.rate_g_per_h(), 2 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].rate_g_per_h(), 2 * T);
     assert_eq!(w.planets[&p].next_event.unwrap().at_ms, 500 * H);
     w.advance_to(500 * H, &rules).unwrap();
-    assert_eq!(w.planets[&p].ore.value_g(), 10_000 * T);
+    assert_eq!(w.planets[&p].stocks[&v0::ORE].value_g(), 10_000 * T);
 }
 
 /// "A planet producing 10 t of ore per hour with two Refineries that each want 8 t per hour
@@ -515,7 +527,7 @@ fn design_example_ore_storage_with_1000_t_free_gaining_2_t_per_hour_is_full_at_h
 fn design_example_10_t_per_hour_shared_by_two_refineries_wanting_8_gives_5_each() {
     let (b, p) = planet(1, 2, 0, 0);
     let (w, f) = solve(b, p);
-    let shares: Vec<i64> = of_kind(&w, p, BuildingKind::Refinery)
+    let shares: Vec<i64> = of_kind(&w, p, v0::REFINERY)
         .into_iter()
         .map(|r| flow(&f, r).0)
         .collect();

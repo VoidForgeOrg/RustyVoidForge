@@ -6,11 +6,11 @@
 mod common;
 
 use std::time::Duration;
+use voidforge_testkit::v0;
 
 use common::{EPOCH, GatedLog, PATIENCE, clock_at};
 use voidforge_core::command::{Action, Command};
 use voidforge_core::quantity::MS_PER_HOUR;
-use voidforge_core::state::BuildingKind;
 use voidforge_store::log::MemoryLog;
 use voidforge_store::replay::{self, Step};
 use voidforge_telemetry::testing::capture;
@@ -31,7 +31,7 @@ async fn a_restart_s_catch_up_still_running_is_behind_from_the_start() {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     };
     replay::step(&mut world, &Step::Command(&drill), MS_PER_HOUR, &v0_rules()).unwrap();

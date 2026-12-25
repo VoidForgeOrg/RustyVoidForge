@@ -199,11 +199,17 @@ pub fn generate(seed: u64, players: u32, rules: &Rules) -> Result<World, Worldge
                     z: p[2].strict_mul(unit),
                 },
                 owner: None,
-                slots: rules.planet.slots,
-                ore_cap_g: rules.planet.ore_cap_g,
-                ingot_cap_g: rules.planet.ingot_cap_g,
-                ore: Quantity::new(0, 0, 0),
-                ingots: Quantity::new(0, 0, 0),
+                slots: rules.slots,
+                caps: rules
+                    .resources
+                    .iter()
+                    .map(|(r, spec)| (*r, spec.planet_cap_g))
+                    .collect(),
+                stocks: rules
+                    .resources
+                    .keys()
+                    .map(|r| (*r, Quantity::new(0, 0, 0)))
+                    .collect(),
                 buildings: Default::default(),
                 roster: Default::default(),
                 version: 0,

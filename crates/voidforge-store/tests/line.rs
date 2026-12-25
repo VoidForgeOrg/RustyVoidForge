@@ -2,9 +2,10 @@
 //! reads back exactly, extreme values included, and refuses what a Postgres row would refuse.
 
 use voidforge_core::command::{Action, Command, Rejection};
-use voidforge_core::state::{BuildingId, BuildingKind, DomainEvent, FleetId, PlanetId, PlayerId};
+use voidforge_core::state::{BuildingId, DomainEvent, FleetId, PlanetId, PlayerId};
 use voidforge_store::log::{IdempotencyKey, LogError, LogRecord, Outcome, Payload, RecordKind};
 use voidforge_store::snapshot::EngineBuild;
+use voidforge_testkit::v0;
 
 fn command_record(player: PlayerId) -> LogRecord {
     LogRecord {
@@ -24,7 +25,7 @@ fn command_record(player: PlayerId) -> LogRecord {
         events: vec![DomainEvent::BuildingCompleted {
             planet: PlanetId(u64::MAX),
             building: BuildingId(1),
-            kind: BuildingKind::Shipyard,
+            kind: v0::SHIPYARD,
         }],
         rules_version: u32::MAX,
         engine_build: EngineBuild::new("0.1.0+golden").unwrap(),

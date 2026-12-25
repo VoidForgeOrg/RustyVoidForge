@@ -2,9 +2,15 @@
 //! (slice 72 PR 2b, D-091). The engine names no id; this module is where v0's are written once.
 //! Every read panics if the rule set lacks the v0 id it reads: it is for v0 and its variants.
 
+use std::collections::BTreeMap;
+
 use voidforge_core::key::Key;
 use voidforge_core::rules::{BuildingSpec, Role, Rules, ShipSpec, build_rate_g_per_h};
-use voidforge_core::state::{BuildingKind, ShipKind};
+use voidforge_core::solver::{Flow, planet_flows, planet_network};
+use voidforge_core::state::{
+    BuildingId, BuildingKind, BuildingState, Cargo, Deliveries, Delivery, EngineError, PlanetId,
+    ShipBuildId, ShipKind, World,
+};
 
 /// Iron Ore.
 pub const ORE: Key = Key::from_static("iron_ore");
@@ -149,4 +155,133 @@ pub fn home_ingots_g(r: &Rules) -> i64 {
 #[must_use]
 pub fn home_count(r: &Rules, kind: BuildingKind) -> u32 {
     r.homeworld.buildings.get(&kind).copied().unwrap_or(0)
+}
+
+/// v0 cargo: ore and ingots, in grams.
+#[must_use]
+pub fn cargo(ore_g: i64, ingots_g: i64) -> Cargo {
+    Cargo::new([(ORE, ore_g), (INGOT, ingots_g)])
+}
+
+/// A planet's flows in v0's terms, all in grams per hour: the engine's own flows
+/// ([`voidforge_core::solver::planet_flows`] on its network, [`planet_network`]) read as the
+/// pre-catalog solver's fields (D-090's correspondence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flows {
+    /// e: rated extraction summed over operational Drills.
+    pub drill_output: i64,
+    /// q: rated intake summed over operational Refineries.
+    pub refinery_demand: i64,
+    /// A: what the Refineries take in.
+    pub refinery_intake: i64,
+    /// O: ingots made.
+    pub ingot_output: i64,
+    /// Rated demand summed over constructions and active ship builds.
+    pub ingot_demand: i64,
+    /// Ingots delivered to those consumers in total.
+    pub ingots_delivered: i64,
+    /// What the Drills extract.
+    pub drill_actual: i64,
+    /// Ore stock net rate.
+    pub ore_net: i64,
+    /// Ingot stock net rate.
+    pub ingot_net: i64,
+    /// Every building's and construction's flow.
+    pub buildings: BTreeMap<BuildingId, Flow>,
+    /// Every active ship build's flow.
+    pub ship_builds: BTreeMap<ShipBuildId, Flow>,
+}
+
+/// The engine's flows of `planet` at world time, in v0's terms.
+///
+/// # Errors
+/// As [`planet_flows`].
+pub fn flows(world: &World, planet: PlanetId, rules: &Rules) -> Result<Flows, EngineError> {
+    let n = planet_network(world, planet, rules)?;
+    let f = planet_flows(world, planet, rules)?;
+    let (ore, ingots) = (f.stocks[&ORE], f.stocks[&INGOT]);
+    Ok(Flows {
+        drill_output: n.extractors.iter().map(|e| e.rated_g_per_h).sum(),
+        refinery_demand: n.converters.iter().map(|c| c.rated_intake_g_per_h).sum(),
+        refinery_intake: ingots.granted,
+        ingot_output: ingots.production,
+        ingot_demand: ingots.demand,
+        ingots_delivered: ingots.outflow,
+        drill_actual: ore.production,
+        ore_net: ore.net,
+        ingot_net: ingots.net,
+        buildings: f.buildings,
+        ship_builds: f.ship_builds,
+    })
+}
+
+/// A build's single ingot delivery, as v0 builds have.
+///
+/// # Panics
+/// If the build has a delivery other than ingots.
+#[must_use]
+pub fn delivery(parts: &Deliveries) -> Delivery {
+    assert_eq!(parts.len(), 1, "a v0 build delivers ingots only: {parts:?}");
+    parts[&INGOT]
+}
+
+/// A construction's single ingot delivery; `None` for a building not under construction.
+#[must_use]
+pub fn construction(state: &BuildingState) -> Option<Delivery> {
+    match state {
+        BuildingState::UnderConstruction { parts } => Some(delivery(parts)),
+        _ => None,
+    }
+}
+
+/// A ship kind's spec, to edit in a test's rules.
+///
+/// # Panics
+/// If the rules have no such ship.
+pub fn ship_mut(rules: &mut Rules, kind: ShipKind) -> &mut ShipSpec {
+    rules.ships.get_mut(&kind).expect("a v0 ship")
+}
+
+/// Sets the Drill's extraction rate.
+///
+/// # Panics
+/// If the rules have no v0 Drill.
+pub fn set_drill_output(rules: &mut Rules, g_per_h: i64) {
+    match &mut rules.buildings.get_mut(&DRILL).expect("a v0 drill").role {
+        Role::Extractor { rate_g_per_h, .. } => *rate_g_per_h = g_per_h,
+        other => panic!("the drill is not an extractor: {other:?}"),
+    }
+}
+
+/// Sets the Refinery's intake rate and its ingots per ore.
+///
+/// # Panics
+/// If the rules have no v0 Refinery.
+pub fn set_refinery(rules: &mut Rules, intake: i64, ingots_per_ore: i64) {
+    match &mut rules
+        .buildings
+        .get_mut(&REFINERY)
+        .expect("a v0 refinery")
+        .role
+    {
+        Role::Converter {
+            intake_g_per_h, b, ..
+        } => {
+            *intake_g_per_h = intake;
+            *b = ingots_per_ore;
+        }
+        other => panic!("the refinery is not a converter: {other:?}"),
+    }
+}
+
+/// Sets a resource's planet cap.
+///
+/// # Panics
+/// If the rules have no such resource.
+pub fn set_cap(rules: &mut Rules, resource: Key, g: i64) {
+    rules
+        .resources
+        .get_mut(&resource)
+        .expect("a v0 resource")
+        .planet_cap_g = g;
 }

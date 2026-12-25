@@ -6,13 +6,14 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use voidforge_testkit::v0;
 
 use common::{AppendThenFail, EPOCH, PATIENCE, build, clock_at, config, drive, economy, key_for};
 use proptest::prelude::*;
 use voidforge_core::command::{Action, Command};
 use voidforge_core::quantity::MS_PER_HOUR;
 use voidforge_core::rules::Rules;
-use voidforge_core::state::{BuildingKind, World};
+use voidforge_core::state::World;
 use voidforge_host::{Fatal, HostConfig, HostError, ManualClock, Receipt, RecoverError};
 use voidforge_store::log::{LogStore, MemoryLog, SnapshotRow};
 use voidforge_store::replay::ReplayError;
@@ -567,7 +568,7 @@ fn drill_on(home: voidforge_core::state::PlanetId) -> Command {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     }
 }
@@ -706,7 +707,7 @@ async fn a_tail_record_with_other_events_is_a_divergence() {
         .push(voidforge_core::state::DomainEvent::BuildingCompleted {
             planet: voidforge_core::state::PlanetId(1),
             building: voidforge_core::state::BuildingId(1),
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         });
     store.tamper(tampered);
     assert!(matches!(

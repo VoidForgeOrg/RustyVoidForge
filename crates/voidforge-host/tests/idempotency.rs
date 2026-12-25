@@ -5,11 +5,12 @@
 mod common;
 
 use std::time::Duration;
+use voidforge_testkit::v0;
 
 use common::{EPOCH, GatedLog, PATIENCE, clock_at, config};
 use voidforge_core::command::{Action, Command, Rejection};
 use voidforge_core::quantity::MS_PER_HOUR;
-use voidforge_core::state::{BuildingKind, PlanetId, PlayerId, World};
+use voidforge_core::state::{PlanetId, PlayerId, World};
 use voidforge_host::{Fatal, HostError, HostHandle, HostTask, ManualClock};
 use voidforge_store::log::{
     IdempotencyKey, InvalidKey, LogError, LogRecord, LogStore, MemoryLog, RecordKind, SnapshotRow,
@@ -36,7 +37,7 @@ fn drill(home: PlanetId) -> Command {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     }
 }
@@ -46,7 +47,7 @@ fn refinery(home: PlanetId) -> Command {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Refinery,
+            kind: v0::REFINERY,
         },
     }
 }
@@ -598,7 +599,7 @@ async fn a_rebuilt_receipt_returns_exactly_the_commands_own_events() {
     let event = |n: u64| DomainEvent::BuildingCompleted {
         planet: PlanetId(1),
         building: BuildingId(n),
-        kind: BuildingKind::Drill,
+        kind: v0::DRILL,
     };
     let mut b = WorldBuilder::new().at(100 * H);
     let home = b.player(ALICE);
