@@ -167,6 +167,9 @@ jobs:
         with:
           tool: cargo-nextest@0.9.148
       - name: Unit and property tests
+        # The forest solver's random-forest suites run 30,000 cases each here (RULING-11).
+        env:
+          FOREST_CASES: "30000"
         run: cargo nextest run --workspace --locked
 
   determinism:

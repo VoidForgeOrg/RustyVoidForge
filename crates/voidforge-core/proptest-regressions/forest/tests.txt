@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dcd87a147fe05aa8eeb09b954a1c1e5dc3e35b88110bb7dd077e76acfbcd5370 # shrinks to (inst, amounts) = (Inst { caps: [3, 3, 17], parents: [None, Some(0), Some(0)], ext: [6, 1, 5], convs: [[(1, 1, 1)], [(2, 3, 12)], [(2, 3, 4)]], draws: [[], [1], [6]] }, [1, 0, 0])

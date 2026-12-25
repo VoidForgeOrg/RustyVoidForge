@@ -13,6 +13,7 @@
 
 pub mod command;
 pub mod fleet;
+pub mod forest;
 pub mod quantity;
 pub mod rules;
 pub mod solver;

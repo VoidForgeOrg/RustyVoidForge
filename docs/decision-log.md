@@ -2845,3 +2845,42 @@ Each entry records its date, the package that made it, the decision, the reasons
   - every event kind, every action, and both accepted and rejected outcomes occur (29 rejection reasons in all);
   - the rules copy is pinned;
 - Where it's recorded: `tests/oracle/pre-catalog/` (with its README), `crates/voidforge-store/tests/oracle.rs`, `just oracle-record`.
+
+### D-090: the forest solver (slice 72 PR 2a)
+
+- Date and package: 2026-12-25, slice 72 PR 2a (mission voidforge-mvp, slice 72-catalog; PROPOSAL v4 §2.4 and §2.7, RULING-7 to RULING-9 and RULING-11). PR 2 is split: 2a is the solver, reviewed on its own, and 2b moves the engine onto the catalog.
+- Decision:
+  - **`voidforge_core::forest`** is a pure function, `solve(&Network) -> Flows`, generic over the resource id. A `Network` is one planet at an instant: each stock's class (empty, normal, full), the operational extractors and converters, and the active draws. A build costing several resources is one draw per resource. Nothing in the engine calls it yet, so **there is no behaviour change**. PR 2b builds the network from a planet and replaces `flows_with`.
+  - **The model** is the narrowed one (RULING-7, RULING-8). Each resource has one source: its extractors, or converters from one input. Alternative recipes share that input. `solve` refuses anything else with `ForestError::NotAForest`, as validation already does. It also refuses an unknown stock, and a batch or rate out of range. Every total is checked, and overflow is `ForestError::Overflow`, never a panic.
+  - **The allocation** follows §2.4:
+    - Claims are computed bottom-up, then grants top-down.
+    - At an empty stock, `even_split` runs over its claimants: draws by id, then products by resource, which is the tie order.
+    - A product's grant is split evenly over its converters' rated intakes, and each converter makes ⌊x·b÷a⌋.
+    - At a full stock, a product's claim is the least sufficient input, found by binary search (the output is monotone). Its discard is `max(0, O(I) − D)` from the grant actually received (RULING-9). An extracted full stock produces min(rated, D).
+  - **The crossing bound is empirical** (RULING-11). PR 2a's acceptance test found the bound as §2.4 first stated it false (`pr2a/influence-set-finding.md` in the slice). A product's full join lowers its claim, and that raises its input's own net, so the influence set includes descendants. The relation is then mutual, so no closed form follows. The per-stock inequality and the absence of loops are checked in CI with fixed seeds. PR 2b caps same-instant re-solves with a typed, loud error.
+- Tested by effect:
+  - **On v0 it is today's solver.** In testkit's `tests/forest_v0.rs`, 4,000 random v0 and v0-fast planets compare every field of `planet_flows` with the forest's. The planets cover every mix of Drills, Refineries, Shipyards, constructions, demolitions and active and waiting ship builds, at both stocks' bounds (0, 1 g, the middle, a gram short of the cap, the cap), plus every bound pair on one busy planet. A planted mutant (a full extracted stock producing its rated rate) is caught.
+  - **The named cases** (§2.7 and RULING-9):
+    - a zero grant;
+    - rated production below demand;
+    - exact and overshooting grants (RULING-3's k = 2 with demand 1);
+    - a partial grant;
+    - `3 X -> 2 Y` at a supply of 2;
+    - zero grants throughout;
+    - the per-building counterexample, consistent per product, with its ids mirrored;
+    - different ratios sharing an input at a full stock, both covered and short;
+    - R2's tie, to the lowest claimant;
+    - independence from input order;
+    - the refusals and the overflow errors.
+
+    Each checks conservation: production = discard + outflow + net, a discard only at a full stock and never negative, and an empty stock never draining.
+  - **The allocation oracle** is a naive solver that shares no code: gram-by-gram splits, a recursive claim and a linear-scan least sufficient input. It agrees at every solve of the random advances.
+  - **The `sim/forest.py` port.** On its random-forest generator (fixed seeds; 30,000 cases per suite in CI, set by `FOREST_CASES` in ci.yml, and 3,000 locally by default), each forest advances up to 1,000 h over exact rationals, with a solve at every join. At every solve the test checks:
+    - the oracle;
+    - conservation;
+    - consistency, by classing as normal every leaving stock and every subset of up to 3 of them;
+    - the influence-set inequality;
+    - no loop within 400 joins.
+
+    Again at rates up to a million times the sim's, over caps from 1 g, on an advance driven by the engine's own crossing arithmetic: each stock is a `Quantity` that crosses at `rising_crossing` or `falling_crossing` and snaps as the solver does (review-r2's HIGH on 3ec2686; its 1 g case, which reads 0 at 1 ms, is a regression). Every solve in both suites is also checked against the model's definitions at any rate, sharing no code with the solver: each split is the max-min split (by a sort-and-fill split), each output is floor(x·b÷a) in i128, a full stock's claim is the least sufficient input, and the grants, productions and demands are as defined; a mutant claim off by one above 1,000 g/h fails in core (review-r1 R1-1). A 1 g cap is pinned as a named case. The solver refuses a building id given twice and a draw given twice (R1-2). The minimal case behind RULING-11 is a named regression on both advances.
+- Where it's recorded: `crates/voidforge-core/src/forest.rs` and `forest/tests.rs`, `crates/voidforge-testkit/tests/forest_v0.rs`.
