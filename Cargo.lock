@@ -2982,6 +2982,8 @@ dependencies = [
 name = "voidforge-rules"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "postcard",
  "serde",
  "thiserror",
  "toml",

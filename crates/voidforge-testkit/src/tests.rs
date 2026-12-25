@@ -215,7 +215,7 @@ fn builds_take_cost_and_rated_rate_from_the_rules() {
 
 #[test]
 fn fast_rules_give_fast_builds() {
-    let fast = voidforge_rules::parse(include_str!("../../../rules/v0-fast.toml")).unwrap();
+    let fast = v0_fast_rules();
     let mut b = WorldBuilder::with_rules(fast.clone());
     let home = b.player(ALICE);
     let drill = b.construction(home, BuildingKind::Drill, 0);

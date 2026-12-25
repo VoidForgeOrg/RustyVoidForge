@@ -1,10 +1,16 @@
-//! Rules files and a pure parser into the core's typed specs (decision log D-020).
+//! Rule sets: the data-driven catalog and its loader (decision log D-020, slice 72 D-088).
 //!
-//! [`parse`] turns the text of a rules file (`rules/v0.toml`, `rules/v0-fast.toml`) into
-//! [`voidforge_core::rules::Rules`] and validates it. It reads no files, clocks or network: the
-//! caller supplies the text. Every field is required, unknown fields are rejected, and every
-//! number must be an integer, so a typo or a float fails loudly instead of falling back to a
-//! default.
+//! A rule set is a directory of TOML files (`rules/main/`, `rules/v0/`, `rules/v0-fast/`) keyed by
+//! snake_case ids, with quantities written as unit strings (`"150 t"`, `"3 h"`, `"10 t/h"`).
+//! [`catalog::parse_set`] turns the files' text into a validated [`Catalog`]; it is pure, and the
+//! caller supplies the text. [`load`] is the one function that reads files: it reads a set's
+//! directory, resolves a derived set from its base, and accepts the two legacy single files only
+//! when their bytes match `rules/LOCK`. [`engine_rules`] maps a catalog onto today's engine rules,
+//! refusing, with the id named, anything the engine can't run until slice 72 PR 2.
+//! [`hash::rules_hash`] is the set's `vf-rules-hash/1`.
+//!
+//! Every value is checked: unknown fields are rejected, every unit string converts exactly or is
+//! refused, and nothing falls back to a default except the documented optional fields.
 
 // Determinism guardrails (Technical Plan P0.4). Forbidden, so no item can opt out; the banned
 // paths are in this crate's clippy.toml.
@@ -17,232 +23,109 @@
     clippy::float_arithmetic
 )]
 
-use serde::Deserialize;
-use voidforge_core::rules::{
-    BuildCost, BuildingSpecs, DrillSpec, HomeworldSpec, MassPoints, PlanetSpec, RefinerySpec,
-    Rules, RulesError, ScoringSpecs, ShipSpec, ShipSpecs, ShipyardSpec, WorldgenSpec,
-};
+pub mod adapter;
+pub mod catalog;
+pub mod dir;
+pub mod hash;
+pub mod units;
 
-/// Why a rules file was rejected.
+#[cfg(test)]
+mod legacy;
+
+use std::path::{Path, PathBuf};
+
+pub use adapter::Unsupported;
+pub use catalog::{Catalog, CatalogError, Id};
+use voidforge_core::rules::{Rules, RulesError};
+
+/// Why a rule set was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Not valid TOML, or not the rules schema: a missing, unknown or mistyped field. The
-    /// message names the field and the line.
-    #[error("invalid rules file: {0}")]
-    Schema(String),
-    /// Well-formed, but a value breaks a rules invariant.
+    /// A file or directory couldn't be read, or a single file isn't an exact legacy file.
+    #[error("{0}")]
+    Io(String),
+    /// The set's files are not a valid catalog: the file, the field and the problem are named.
+    #[error("invalid rules: {0}")]
+    Catalog(CatalogError),
+    /// A valid catalog that today's engine can't run yet.
+    #[error("{0}")]
+    Unsupported(#[from] Unsupported),
+    /// Mapped onto today's engine rules, a value breaks one of the engine's invariants.
     #[error("invalid rules: {0}")]
     Invalid(#[from] RulesError),
+    /// One of the errors above, about the set at this path.
+    #[error("{0}: {1}")]
+    InSet(String, Box<Error>),
 }
 
-/// Parses and validates the text of a rules file.
-pub fn parse(text: &str) -> Result<Rules, Error> {
-    let file: File = toml::from_str(text).map_err(|error| Error::Schema(error.to_string()))?;
-    let rules = file.into_rules();
+/// A loaded rule set.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    /// The set's directory (for a legacy file, the set it stands for).
+    pub dir: PathBuf,
+    /// Whether the path given was a legacy single file aliased to `dir`.
+    pub aliased: bool,
+    /// The validated catalog.
+    pub catalog: Catalog,
+    /// Its `vf-rules-hash/1`.
+    pub hash: [u8; 32],
+    /// Today's engine rules for it, validated.
+    pub rules: Rules,
+}
+
+/// Today's engine rules for a catalog, validated by [`Rules::validate`].
+pub fn engine_rules(catalog: &Catalog) -> Result<Rules, Error> {
+    let rules = adapter::to_rules(catalog)?;
     rules.validate()?;
     Ok(rules)
 }
 
-// The file schema. It mirrors the core types field for field; keeping it separate lets the core
-// stay free of serde until it needs serde for snapshots.
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    version: u32,
-    name: String,
-    planet: Planet,
-    homeworld: Homeworld,
-    buildings: Buildings,
-    ships: Ships,
-    scoring: Scoring,
-    worldgen: Worldgen,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Planet {
-    slots: u32,
-    ore_cap_g: i64,
-    ingot_cap_g: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Homeworld {
-    drills: u32,
-    refineries: u32,
-    ore_g: i64,
-    ingots_g: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Buildings {
-    drill: Drill,
-    refinery: Refinery,
-    shipyard: Shipyard,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Drill {
-    cost_g: i64,
-    build_time_ms: i64,
-    demolition_time_ms: i64,
-    output_g_per_h: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Refinery {
-    cost_g: i64,
-    build_time_ms: i64,
-    demolition_time_ms: i64,
-    intake_g_per_h: i64,
-    ingots_per_ore: i64,
-    output_g_per_h: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Shipyard {
-    cost_g: i64,
-    build_time_ms: i64,
-    demolition_time_ms: i64,
-    parallel_builds: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ships {
-    colony_ship: Ship,
-    cargo_vessel: Ship,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ship {
-    cost_g: i64,
-    build_time_ms: i64,
-    speed_du_per_h: i64,
-    cargo_capacity_g: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Scoring {
-    planet: i64,
-    drill: i64,
-    refinery: i64,
-    shipyard: i64,
-    colony_ship: i64,
-    cargo_vessel: i64,
-    ore: Mass,
-    ingots: Mass,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Mass {
-    points: i64,
-    per_g: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Worldgen {
-    planets_per_expected_player: u32,
-    cube_size_du: i64,
-    min_planet_spacing_du: i64,
-    homeworld_min_spacing_du: i64,
-    homeworld_neighbor_radius_du: i64,
-    homeworld_min_neighbors: u32,
-}
-
-impl File {
-    fn into_rules(self) -> Rules {
-        let b = self.buildings;
-        let s = self.ships;
-        let ship = |ship: Ship| ShipSpec {
-            build: BuildCost {
-                cost_g: ship.cost_g,
-                build_time_ms: ship.build_time_ms,
-            },
-            speed_du_per_h: ship.speed_du_per_h,
-            cargo_capacity_g: ship.cargo_capacity_g,
-        };
-        let mass = |mass: Mass| MassPoints {
-            points: mass.points,
-            per_g: mass.per_g,
-        };
-        Rules {
-            version: self.version,
-            name: self.name,
-            planet: PlanetSpec {
-                slots: self.planet.slots,
-                ore_cap_g: self.planet.ore_cap_g,
-                ingot_cap_g: self.planet.ingot_cap_g,
-            },
-            homeworld: HomeworldSpec {
-                drills: self.homeworld.drills,
-                refineries: self.homeworld.refineries,
-                ore_g: self.homeworld.ore_g,
-                ingots_g: self.homeworld.ingots_g,
-            },
-            buildings: BuildingSpecs {
-                drill: DrillSpec {
-                    build: BuildCost {
-                        cost_g: b.drill.cost_g,
-                        build_time_ms: b.drill.build_time_ms,
-                    },
-                    demolition_time_ms: b.drill.demolition_time_ms,
-                    output_g_per_h: b.drill.output_g_per_h,
-                },
-                refinery: RefinerySpec {
-                    build: BuildCost {
-                        cost_g: b.refinery.cost_g,
-                        build_time_ms: b.refinery.build_time_ms,
-                    },
-                    demolition_time_ms: b.refinery.demolition_time_ms,
-                    intake_g_per_h: b.refinery.intake_g_per_h,
-                    ingots_per_ore: b.refinery.ingots_per_ore,
-                    output_g_per_h: b.refinery.output_g_per_h,
-                },
-                shipyard: ShipyardSpec {
-                    build: BuildCost {
-                        cost_g: b.shipyard.cost_g,
-                        build_time_ms: b.shipyard.build_time_ms,
-                    },
-                    demolition_time_ms: b.shipyard.demolition_time_ms,
-                    parallel_builds: b.shipyard.parallel_builds,
-                },
-            },
-            ships: ShipSpecs {
-                colony_ship: ship(s.colony_ship),
-                cargo_vessel: ship(s.cargo_vessel),
-            },
-            scoring: ScoringSpecs {
-                planet: self.scoring.planet,
-                drill: self.scoring.drill,
-                refinery: self.scoring.refinery,
-                shipyard: self.scoring.shipyard,
-                colony_ship: self.scoring.colony_ship,
-                cargo_vessel: self.scoring.cargo_vessel,
-                ore: mass(self.scoring.ore),
-                ingots: mass(self.scoring.ingots),
-            },
-            worldgen: WorldgenSpec {
-                planets_per_expected_player: self.worldgen.planets_per_expected_player,
-                cube_size_du: self.worldgen.cube_size_du,
-                min_planet_spacing_du: self.worldgen.min_planet_spacing_du,
-                homeworld_min_spacing_du: self.worldgen.homeworld_min_spacing_du,
-                homeworld_neighbor_radius_du: self.worldgen.homeworld_neighbor_radius_du,
-                homeworld_min_neighbors: self.worldgen.homeworld_min_neighbors,
-            },
+/// A set from its files' text, without reading any file: `base` holds the base set's files
+/// when `files` is a derived set (as `rules/v0-fast/` derives from `rules/v0/`).
+pub fn catalog_from_files(
+    files: &[(&str, &str)],
+    base: Option<&[(&str, &str)]>,
+) -> Result<Catalog, Error> {
+    match catalog::parse_set(files).map_err(Error::Catalog)? {
+        catalog::Set::Full(c) => Ok(c),
+        catalog::Set::Derived(d) => {
+            let base = base.ok_or_else(|| {
+                Error::Io(format!(
+                    "the set derives from {}; its files are needed too",
+                    d.from
+                ))
+            })?;
+            match catalog::parse_set(base).map_err(Error::Catalog)? {
+                catalog::Set::Full(b) => catalog::derive(&b, &d).map_err(Error::Catalog),
+                catalog::Set::Derived(_) => Err(Error::Catalog(CatalogError {
+                    file: None,
+                    problem: format!("derive.from = \"{}\" is itself derived", d.from),
+                })),
+            }
         }
     }
 }
 
+/// Reads, validates and maps the rule set at `path`: a set directory, or one of the exact legacy
+/// files `rules/v0.toml` and `rules/v0-fast.toml`. Every error names the path or file it is about,
+/// so callers print it as it is.
+pub fn load(path: &Path) -> Result<Loaded, Error> {
+    let (dir, aliased) = dir::resolve(path)?;
+    let catalog = dir::load_catalog(&dir)?;
+    let rules =
+        engine_rules(&catalog).map_err(|e| Error::InSet(dir.display().to_string(), Box::new(e)))?;
+    let hash = hash::rules_hash(&catalog);
+    Ok(Loaded {
+        dir,
+        aliased,
+        catalog,
+        hash,
+        rules,
+    })
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod catalog_tests;

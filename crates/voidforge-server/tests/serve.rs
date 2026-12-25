@@ -45,7 +45,7 @@ fn url(pool: &PgPool) -> String {
 
 fn rules_path() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../rules/v0.toml")
+        .join("../../rules/v0")
         .to_str()
         .unwrap()
         .to_owned()
@@ -736,7 +736,9 @@ async fn rules_answers_the_loaded_rules_file(pool: PgPool) {
     let s = serve(&url, &dex.issuer, &[]);
     let r = call("GET", s.url("/rules"), None, None);
     assert_eq!(r.status, 200, "{:?}", r.body);
-    let text = std::fs::read_to_string(rules_path()).unwrap();
+    // The view still has the legacy file's shape, and rules/v0/ equals that file (D-088).
+    let legacy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0.toml");
+    let text = std::fs::read_to_string(legacy).unwrap();
     let mut file: toml::Table = toml::from_str(&text).unwrap();
     file.remove("worldgen");
     assert_eq!(r.body, serde_json::to_value(file).unwrap());
@@ -1041,7 +1043,7 @@ async fn seed_refuses_a_database_holding_only_an_epoch(pool: PgPool) {
 #[ignore = "needs Postgres: just db-test"]
 async fn another_rules_version_is_refused(pool: PgPool) {
     let (url, dex) = seeded(&pool).await;
-    let fast = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0-fast.toml");
+    let fast = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0-fast");
     let out = Command::new(BIN)
         .args([
             "serve",
@@ -1103,7 +1105,9 @@ async fn a_final_snapshot_that_fails_is_an_unclean_stop(pool: PgPool) {
 /// nowhere, and the answer is still the epoch.
 #[tokio::test]
 async fn bootstrap_refuses_an_epoch_outside_the_window_before_connecting() {
-    let rules = voidforge_rules::parse(&std::fs::read_to_string(rules_path()).unwrap()).unwrap();
+    let rules = voidforge_rules::load(Path::new(&rules_path()))
+        .unwrap()
+        .rules;
     let world = voidforge_worldgen::generate(7, 1, &rules).unwrap();
     let build = voidforge_store::snapshot::EngineBuild::new("serve-test").unwrap();
     let snap = voidforge_store::snapshot::encode(&world, &build).unwrap();

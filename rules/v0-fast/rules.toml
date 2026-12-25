@@ -1,0 +1,7 @@
+# Rules v0-fast: v0 with an hour of play in a second, for the end-to-end and nightly runs (D-066).
+# Derived from rules/v0/ (slice 72, D-088): rates and speeds are multiplied by the time scale and
+# durations divided by it, exactly, or the set is refused. Masses, counts and points are v0's.
+
+version = 1
+name = "v0-fast"
+derive = { from = "v0", time_scale = 3_600 }

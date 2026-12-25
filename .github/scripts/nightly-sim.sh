@@ -178,11 +178,11 @@ sql "CREATE DATABASE \"$db\"" > /dev/null || finish infra "couldn't create $db"
 created=1
 say "created $db"
 VOIDFORGE_DATABASE_URL="$url_base/$db" "$bin/voidforge-server" seed --seed 20261023 --players 8 \
-    --rules rules/v0-fast.toml > "$log_dir/seed.log" 2>&1 || finish failed "seed failed (see $log_dir/seed.log)"
+    --rules rules/v0-fast > "$log_dir/seed.log" 2>&1 || finish failed "seed failed (see $log_dir/seed.log)"
 
 # 4. serve, as a host process (never through just or cargo run: D-050 I5).
 OTEL_RESOURCE_ATTRIBUTES="voidforge.nightly.run=$run" VOIDFORGE_DATABASE_URL="$url_base/$db" \
-    "$bin/voidforge-server" serve --rules rules/v0-fast.toml --bind 127.0.0.1:0 --issuer "$issuer" \
+    "$bin/voidforge-server" serve --rules rules/v0-fast --bind 127.0.0.1:0 --issuer "$issuer" \
     > "$log_dir/serve.log" 2>&1 &
 serve_pid=$!
 addr=
@@ -234,10 +234,10 @@ url="$url_base/$db"
 # one, nothing would replay.
 latest=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["sources"][0]["snapshots"]; print(s[-2]["seq"] if len(s) > 1 else "")' "$log_dir/inspect.json")
 [ -n "$latest" ] || finish failed "the log has only one snapshot (see $log_dir/inspect.json): serve's periodic snapshots never ran"
-"$bin/voidforge-replay" postgres --database-url "$url" --rules rules/v0-fast.toml --json \
+"$bin/voidforge-replay" postgres --database-url "$url" --rules rules/v0-fast --json \
     > "$log_dir/replay-earliest.json" 2>> "$log_dir/replay.log" \
     || finish failed "the log doesn't replay from its earliest snapshot (see $log_dir/replay-earliest.json)"
-"$bin/voidforge-replay" postgres --database-url "$url" --rules rules/v0-fast.toml --from "$latest" --json \
+"$bin/voidforge-replay" postgres --database-url "$url" --rules rules/v0-fast --from "$latest" --json \
     > "$log_dir/replay-latest.json" 2>> "$log_dir/replay.log" \
     || finish failed "the log doesn't replay from its latest snapshot, seq $latest (see $log_dir/replay-latest.json)"
 # It started where it was told and replayed something: from the head, nothing would replay.

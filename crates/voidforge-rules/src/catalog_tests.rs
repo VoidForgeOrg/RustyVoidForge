@@ -1,0 +1,699 @@
+//! Tests of the catalog format, its validation, the adapter, the hash and the loader (slice 72
+//! PR 1, D-088). Each invalid set is the real `rules/v0/` set with one edit, so a failure can only
+//! come from that edit.
+
+use std::path::{Path, PathBuf};
+
+use super::tests::V0_SET;
+use super::*;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// `rules/v0/` with one edit in one file.
+fn edited(file: &str, old: &str, new: &str) -> Vec<(String, String)> {
+    V0_SET
+        .iter()
+        .map(|(name, text)| {
+            let text = if *name == file {
+                assert_eq!(
+                    text.matches(old).count(),
+                    1,
+                    "the anchor must occur once: {old}"
+                );
+                text.replacen(old, new, 1)
+            } else {
+                (*text).to_owned()
+            };
+            ((*name).to_owned(), text)
+        })
+        .collect()
+}
+
+/// `rules/v0/` plus one extra file.
+fn with_file(file: &str, text: &str) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = V0_SET
+        .iter()
+        .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
+        .collect();
+    files.push((file.to_owned(), text.to_owned()));
+    files
+}
+
+fn catalog(files: &[(String, String)]) -> Result<Catalog, Error> {
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    catalog_from_files(&borrowed, None)
+}
+
+fn refused(files: &[(String, String)]) -> String {
+    match catalog(files) {
+        Err(e @ Error::Catalog(_)) => e.to_string(),
+        other => panic!("expected an invalid catalog, got {other:?}"),
+    }
+}
+
+fn v0_catalog() -> Catalog {
+    catalog_from_files(&V0_SET, None).unwrap()
+}
+
+// --- Unit strings ---
+
+#[test]
+fn unit_strings_convert_exactly() {
+    assert_eq!(units::mass("150 t"), Ok(150_000_000));
+    assert_eq!(units::mass("1.5 t"), Ok(1_500_000));
+    assert_eq!(units::mass("250 kg"), Ok(250_000));
+    assert_eq!(units::mass("1,200 t"), Ok(1_200_000_000));
+    assert_eq!(units::mass("10_000 t"), Ok(10_000_000_000));
+    assert_eq!(units::mass("0 t"), Ok(0));
+    assert_eq!(units::duration("3 h"), Ok(10_800_000));
+    assert_eq!(units::duration("90 min"), Ok(5_400_000));
+    assert_eq!(units::duration("1.5 s"), Ok(1_500));
+    assert_eq!(units::duration("1 d"), Ok(86_400_000));
+    assert_eq!(units::mass_rate("10 t/h"), Ok(10_000_000));
+    assert_eq!(units::mass_rate("500 kg/min"), Ok(30_000_000));
+    assert_eq!(units::distance("150 u"), Ok(150_000));
+    assert_eq!(units::speed("12.5 u/h"), Ok(12_500));
+    assert_eq!(
+        units::rate_of("8 t/h of iron_ore"),
+        Ok((8_000_000, "iron_ore"))
+    );
+}
+
+#[test]
+fn inexact_wrong_kind_and_malformed_unit_strings_are_refused() {
+    for (got, needle) in [
+        (units::mass("1.0000005 t"), "not a whole number of grams"),
+        (units::mass("3 h"), "not a mass"),
+        (units::duration("3 t"), "not a duration"),
+        (
+            units::duration("0.5 ms"),
+            "not a whole number of milliseconds",
+        ),
+        (units::mass("150"), "not a quantity"),
+        (units::mass("150t"), "not a quantity"),
+        (units::mass("-1 t"), "not a number"),
+        (units::mass("1e3 t"), "not a number"),
+        (units::mass("1,,000 t"), "not a number"),
+        (units::mass(",100 t"), "not a number"),
+        (units::mass("1. t"), "not a number"),
+        (units::mass("99999999999999999999 t"), "too large"),
+        (units::mass_rate("10 t"), "not a mass rate"),
+        (
+            units::mass_rate("1 g/d"),
+            "not a whole number of grams per hour",
+        ),
+        (units::distance("10 km"), "not a distance"),
+        (units::speed("10 u"), "not a speed"),
+    ] {
+        let message = got.expect_err(needle);
+        assert!(
+            message.contains(needle),
+            "{message:?} should say {needle:?}"
+        );
+    }
+}
+
+#[test]
+fn recipes_parse_in_lowest_terms_and_several_inputs_are_refused() {
+    let r = units::recipe("6 scrap -> 4 iron_ingot").unwrap();
+    assert_eq!((r.a, r.input, r.b, r.output), (3, "scrap", 2, "iron_ingot"));
+    let r = units::recipe("1 iron_ore -> 2 iron_ingot").unwrap();
+    assert_eq!((r.a, r.b), (1, 2));
+    let multi = units::recipe("3 iron_ore + 1 coal -> 2 steel").unwrap_err();
+    assert!(
+        multi.contains("multi-input recipes are not supported"),
+        "{multi}"
+    );
+    for bad in [
+        "iron_ore -> iron_ingot",
+        "0 a -> 1 b",
+        "1 a => 1 b",
+        "1.5 a -> 1 b",
+    ] {
+        assert!(units::recipe(bad).is_err(), "{bad} should be refused");
+    }
+}
+
+#[test]
+fn ids_have_one_form() {
+    for good in [
+        "drill",
+        "iron_ore",
+        "a",
+        "x2_y",
+        "abcdefghijklmnopqrstuvwxyz012345",
+    ] {
+        assert!(Id::new(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "",
+        "Drill",
+        "2x",
+        "_a",
+        "iron-ore",
+        "iron ore",
+        "abcdefghijklmnopqrstuvwxyz0123456",
+    ] {
+        assert!(Id::new(bad).is_err(), "{bad}");
+    }
+}
+
+// --- The set: merging, strictness, validation ---
+
+#[test]
+fn file_order_and_file_split_do_not_matter() {
+    let mut reversed: Vec<(&str, &str)> = V0_SET.to_vec();
+    reversed.reverse();
+    assert_eq!(catalog_from_files(&reversed, None).unwrap(), v0_catalog());
+    // The cargo vessel moved into a file of its own is the same catalog.
+    let ships = V0_SET.iter().find(|(n, _)| *n == "ships.toml").unwrap().1;
+    let at = ships.find("[ships.cargo_vessel]").unwrap();
+    let mut split: Vec<(String, String)> = V0_SET
+        .iter()
+        .filter(|(n, _)| *n != "ships.toml")
+        .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
+        .collect();
+    split.push(("ships.toml".to_owned(), ships[..at].to_owned()));
+    split.push(("zz-cargo.toml".to_owned(), ships[at..].to_owned()));
+    assert_eq!(catalog(&split).unwrap(), v0_catalog());
+}
+
+#[test]
+fn a_duplicate_id_names_both_files() {
+    let message = refused(&with_file(
+        "more.toml",
+        "[ships.cargo_vessel]\nname = \"X\"\ncost = { iron_ingot = \"1 t\" }\nbuild_time = \"1 h\"\nspeed = \"1 u/h\"\nscore = 1\n",
+    ));
+    assert!(
+        message.contains("ships.cargo_vessel is also defined in"),
+        "{message}"
+    );
+    assert!(
+        message.contains("more.toml") && message.contains("ships.toml"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_setting_given_twice_is_refused() {
+    let message = refused(&with_file("more.toml", "[planet]\nslots = 9\n"));
+    assert!(message.contains("`planet` is also set in"), "{message}");
+}
+
+#[test]
+fn unknown_and_missing_fields_are_refused() {
+    let message = refused(&edited(
+        "ships.toml",
+        "score = 150",
+        "score = 150\nwarp = true",
+    ));
+    assert!(
+        message.contains("ships.toml") && message.contains("warp"),
+        "{message}"
+    );
+    let message = refused(&edited("buildings.toml", "score = 100\n", ""));
+    assert!(
+        message.contains("buildings.toml") && message.contains("score"),
+        "{message}"
+    );
+    let message = refused(&edited("rules.toml", "version = 0\n", ""));
+    assert!(message.contains("`version` is missing"), "{message}");
+}
+
+#[test]
+fn an_inexact_quantity_names_its_file_and_field() {
+    let message = refused(&edited(
+        "ships.toml",
+        "cost = { iron_ingot = \"300 t\" }",
+        "cost = { iron_ingot = \"300.0000001 t\" }",
+    ));
+    assert_eq!(
+        message,
+        "invalid rules: ships.toml: ships.cargo_vessel.cost.iron_ingot: `300.0000001 t` is not a whole number of grams"
+    );
+}
+
+#[test]
+fn an_unknown_reference_is_named() {
+    let message = refused(&edited(
+        "ships.toml",
+        "cost = { iron_ingot = \"300 t\" }",
+        "cost = { steel = \"300 t\" }",
+    ));
+    assert_eq!(
+        message,
+        "invalid rules: ships.cargo_vessel.cost: unknown resource \"steel\""
+    );
+    let message = refused(&edited("rules.toml", "drill = 1,", "deep_drill = 1,"));
+    assert!(
+        message.contains("homeworld.buildings: unknown building \"deep_drill\""),
+        "{message}"
+    );
+    let message = refused(&edited(
+        "buildings.toml",
+        "\"10 t/h of iron_ore\"",
+        "\"10 t/h of gold\"",
+    ));
+    assert!(message.contains("unknown resource \"gold\""), "{message}");
+}
+
+#[test]
+fn a_building_has_exactly_one_role() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "shipyard = { parallel_builds = 3 }",
+        "shipyard = { parallel_builds = 3 }\nextractor = { extracts = \"1 t/h of iron_ore\" }",
+    ));
+    assert!(
+        message.contains("buildings.shipyard: a building has exactly one role"),
+        "{message}"
+    );
+    let message = refused(&edited(
+        "buildings.toml",
+        "shipyard = { parallel_builds = 3 }",
+        "",
+    ));
+    assert!(message.contains("exactly one role"), "{message}");
+}
+
+#[test]
+fn a_converter_speed_is_measured_on_its_input() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "speed = \"8 t/h of iron_ore\"",
+        "speed = \"8 t/h of iron_ingot\"",
+    ));
+    assert!(
+        message.contains("measured on the recipe's input, `iron_ore`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_converter_intake_is_a_whole_number_of_batches() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "recipe = \"1 iron_ore -> 2 iron_ingot\", speed = \"8 t/h of iron_ore\"",
+        "recipe = \"3 iron_ore -> 2 iron_ingot\", speed = \"8 t/h of iron_ore\"",
+    ));
+    assert!(
+        message.contains("not a whole number of batches of 3 g of iron_ore"),
+        "{message}"
+    );
+}
+
+const SCRAP: &str = "[resources.scrap]\nname = \"Scrap\"\nplanet_cap = \"2,000 t\"\nscore = { points = 1, per = \"20 t\" }\n";
+
+fn converter(id: &str, recipe: &str, speed: &str) -> String {
+    format!(
+        "[buildings.{id}]\nname = \"{id}\"\ncost = {{ iron_ingot = \"240 t\" }}\nbuild_time = \"3 h\"\ndemolition_time = \"1 h\"\nscore = 120\nconverter = {{ recipe = \"{recipe}\", speed = \"{speed}\" }}\n"
+    )
+}
+
+#[test]
+fn alternative_recipes_must_share_their_input() {
+    // A second recipe for ingots from ore, at another ratio, is a valid catalog (RULING-7).
+    let bloomery = converter(
+        "bloomery",
+        "3 iron_ore -> 4 iron_ingot",
+        "12 t/h of iron_ore",
+    );
+    let c = catalog(&with_file("more.toml", &bloomery)).unwrap();
+    assert!(c.buildings.contains_key(&Id::new("bloomery").unwrap()));
+    // One from a different input is refused, naming both inputs and their buildings.
+    let smelter = converter("scrap_smelter", "3 scrap -> 2 iron_ingot", "6 t/h of scrap");
+    let message = refused(&with_file("more.toml", &format!("{SCRAP}\n{smelter}")));
+    assert_eq!(
+        message,
+        "invalid rules: iron_ingot is made from iron_ore (by refinery) and scrap (by scrap_smelter); recipes into one resource must share an input (slice 72, RULING-7)"
+    );
+}
+
+#[test]
+fn a_resource_is_not_both_extracted_and_made() {
+    let smelter = converter(
+        "ore_maker",
+        "1 iron_ingot -> 1 iron_ore",
+        "1 t/h of iron_ingot",
+    );
+    let message = refused(&with_file("more.toml", &smelter));
+    assert!(
+        message.contains("iron_ore is both extracted and made by a recipe"),
+        "{message}"
+    );
+}
+
+#[test]
+fn multi_input_recipes_are_refused() {
+    let steel = converter(
+        "steelworks",
+        "3 iron_ore + 1 iron_ingot -> 2 steel",
+        "3 t/h of iron_ore",
+    );
+    let message = refused(&with_file("more.toml", &steel));
+    assert!(
+        message.contains("multi-input recipes are not supported"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_recipe_cycle_is_refused() {
+    let a = "[resources.aa]\nname = \"A\"\nplanet_cap = \"1 t\"\nscore = { points = 1, per = \"1 t\" }\n";
+    let b = "[resources.bb]\nname = \"B\"\nplanet_cap = \"1 t\"\nscore = { points = 1, per = \"1 t\" }\n";
+    let text = format!(
+        "{a}{b}{}{}",
+        converter("ab", "1 aa -> 1 bb", "1 t/h of aa"),
+        converter("ba", "1 bb -> 1 aa", "1 t/h of bb")
+    );
+    let message = refused(&with_file("more.toml", &text));
+    assert!(message.contains("recipes form a cycle"), "{message}");
+}
+
+#[test]
+fn a_cost_must_be_an_exact_rate_over_its_build_time() {
+    let message = refused(&edited(
+        "ships.toml",
+        "build_time = \"4 h\"\nspeed = \"15 u/h\"",
+        "build_time = \"7 h\"\nspeed = \"15 u/h\"",
+    ));
+    assert!(
+        message.contains("ships.cargo_vessel.cost.iron_ingot")
+            && message.contains("not a whole number of grams per hour"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_colonizer_carries_nothing_and_the_game_loop_needs_its_kinds() {
+    let message = refused(&edited(
+        "ships.toml",
+        "colonizes = true",
+        "colonizes = true\ncargo_capacity = \"1 t\"",
+    ));
+    assert!(
+        message.contains("a colonizer carries nothing (D-027)"),
+        "{message}"
+    );
+    let message = refused(&edited(
+        "ships.toml",
+        "colonizes = true",
+        "colonizes = false",
+    ));
+    assert!(
+        message.contains("at least one ship with `colonizes = true`"),
+        "{message}"
+    );
+    let message = refused(&edited("ships.toml", "cargo_capacity = \"500 t\"\n", ""));
+    assert!(
+        message.contains("at least one ship with a cargo capacity"),
+        "{message}"
+    );
+}
+
+#[test]
+fn optional_fields_take_their_documented_defaults() {
+    let c = v0_catalog();
+    let colony = &c.ships[&Id::new("colony_ship").unwrap()];
+    assert_eq!(colony.cargo_capacity_g, 0);
+    assert_eq!(colony.display.description, "");
+    let drill = &c.buildings[&Id::new("drill").unwrap()];
+    assert_eq!(drill.display.plural, None);
+}
+
+// --- The adapter: what today's engine can't run is refused, naming it ---
+
+fn unsupported(files: &[(String, String)]) -> String {
+    let c = catalog(files).expect("a valid catalog");
+    match engine_rules(&c) {
+        Err(e @ Error::Unsupported(_)) => e.to_string(),
+        other => panic!("expected an unsupported catalog, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_catalog_beyond_todays_engine_is_refused_by_id() {
+    let hauler = "[ships.hauler]\nname = \"Hauler\"\ncost = { iron_ingot = \"300 t\" }\nbuild_time = \"4 h\"\nspeed = \"12 u/h\"\ncargo_capacity = \"900 t\"\nscore = 150\n";
+    assert_eq!(
+        unsupported(&with_file("more.toml", hauler)),
+        "not supported until slice 72 PR 2: ships hauler: today's engine has only colony_ship, cargo_vessel"
+    );
+    let message = unsupported(&with_file("more.toml", SCRAP));
+    assert!(message.contains("resources scrap"), "{message}");
+    let bloomery = converter(
+        "bloomery",
+        "3 iron_ore -> 4 iron_ingot",
+        "12 t/h of iron_ore",
+    );
+    let message = unsupported(&with_file("more.toml", &bloomery));
+    assert!(message.contains("buildings bloomery"), "{message}");
+    let message = unsupported(&edited(
+        "buildings.toml",
+        "\"1 iron_ore -> 2 iron_ingot\"",
+        "\"2 iron_ore -> 3 iron_ingot\"",
+    ));
+    assert!(
+        message.contains("buildings.refinery") && message.contains("1 iron_ore -> k iron_ingot"),
+        "{message}"
+    );
+    let message = unsupported(&edited(
+        "ships.toml",
+        "cost = { iron_ingot = \"300 t\" }",
+        "cost = { iron_ingot = \"300 t\", iron_ore = \"40 t\" }",
+    ));
+    assert!(
+        message.contains("ships.cargo_vessel.cost in iron_ore"),
+        "{message}"
+    );
+    let message = unsupported(&edited(
+        "rules.toml",
+        "refinery = 1 }",
+        "refinery = 1, shipyard = 1 }",
+    ));
+    assert!(
+        message.contains("homeworld.buildings shipyard"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_one_to_k_refinery_ratio_still_runs_today() {
+    let c = catalog(&edited(
+        "buildings.toml",
+        "\"1 iron_ore -> 2 iron_ingot\"",
+        "\"1 iron_ore -> 4 iron_ingot\"",
+    ))
+    .unwrap();
+    let rules = engine_rules(&c).unwrap();
+    assert_eq!(rules.buildings.refinery.ingots_per_ore, 4);
+    assert_eq!(rules.buildings.refinery.output_g_per_h, 32_000_000);
+}
+
+// --- The hash ---
+
+#[test]
+fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
+    let base = hash::rules_hash(&v0_catalog());
+    let renamed = catalog(&edited(
+        "ships.toml",
+        "name = \"Cargo Vessel\"",
+        "name = \"Freighter\"",
+    ))
+    .unwrap();
+    assert_eq!(
+        hash::rules_hash(&renamed),
+        base,
+        "a copy edit never changes the hash"
+    );
+    let reordered = catalog(&edited("buildings.toml", "order = 30", "order = 5")).unwrap();
+    assert_eq!(hash::rules_hash(&reordered), base);
+    let faster = catalog(&edited(
+        "ships.toml",
+        "speed = \"15 u/h\"",
+        "speed = \"16 u/h\"",
+    ))
+    .unwrap();
+    assert_ne!(
+        hash::rules_hash(&faster),
+        base,
+        "a gameplay value changes the hash"
+    );
+    let versioned = catalog(&edited("rules.toml", "version = 0", "version = 7")).unwrap();
+    assert_ne!(hash::rules_hash(&versioned), base);
+    // main is v0 under another name: the same gameplay, the same hash.
+    let main = dir::load_catalog(&repo().join("rules/main")).unwrap();
+    assert_eq!(hash::rules_hash(&main), base);
+}
+
+#[test]
+fn a_derived_set_hashes_as_the_same_values_written_by_hand() {
+    let fast = dir::load_catalog(&repo().join("rules/v0-fast")).unwrap();
+    // Written out by hand, the derived values are an ordinary full catalog.
+    let mut by_hand = v0_catalog();
+    by_hand.version = 1;
+    by_hand.name = "v0-fast".to_owned();
+    for b in by_hand.buildings.values_mut() {
+        b.build_time_ms /= 3_600;
+        b.demolition_time_ms /= 3_600;
+        match &mut b.role {
+            catalog::Role::Extractor { rate_g_per_h, .. } => *rate_g_per_h *= 3_600,
+            catalog::Role::Converter { intake_g_per_h, .. } => *intake_g_per_h *= 3_600,
+            catalog::Role::Shipyard { .. } => {}
+        }
+    }
+    for s in by_hand.ships.values_mut() {
+        s.build_time_ms /= 3_600;
+        s.speed_du_per_h *= 3_600;
+    }
+    assert_eq!(fast, by_hand);
+    assert_eq!(hash::rules_hash(&fast), hash::rules_hash(&by_hand));
+}
+
+#[test]
+fn the_v0_hash_is_pinned() {
+    // A change here means the canonical form or v0's gameplay changed: never silently.
+    assert_eq!(
+        hash::hex(&hash::rules_hash(&v0_catalog())),
+        include_str!("../tests/v0.rules-hash").trim()
+    );
+}
+
+#[test]
+fn a_derivation_must_divide_durations_exactly() {
+    let base = v0_catalog();
+    let d = catalog::Derive {
+        version: 9,
+        name: "odd".to_owned(),
+        from: "v0".to_owned(),
+        time_scale: 7,
+    };
+    let message = catalog::derive(&base, &d).unwrap_err().to_string();
+    assert!(
+        message.contains("does not divide exactly by the time scale 7"),
+        "{message}"
+    );
+}
+
+// --- The loader and the legacy alias ---
+
+/// A fresh scratch directory for one test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vf-rules-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn every_set_under_rules_is_valid_and_runs_today() {
+    let mut seen = Vec::new();
+    for entry in std::fs::read_dir(repo().join("rules")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            let loaded = load(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(!loaded.aliased);
+            seen.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, ["main", "v0", "v0-fast"]);
+}
+
+#[test]
+fn the_exact_legacy_files_alias_to_their_sets() {
+    for (file, set) in [("v0.toml", "v0"), ("v0-fast.toml", "v0-fast")] {
+        let loaded = load(&repo().join("rules").join(file)).unwrap();
+        assert!(loaded.aliased);
+        assert_eq!(loaded.dir, repo().join("rules").join(set));
+        assert_eq!(
+            loaded.rules,
+            load(&repo().join("rules").join(set)).unwrap().rules
+        );
+    }
+}
+
+#[test]
+fn a_modified_or_unknown_single_file_is_refused() {
+    let dir = scratch("legacy");
+    let rules = repo().join("rules");
+    std::fs::copy(rules.join("LOCK"), dir.join("LOCK")).unwrap();
+    let v0 = std::fs::read(rules.join("v0.toml")).unwrap();
+    // One byte changed: no longer the legacy file.
+    let mut changed = v0.clone();
+    let at = changed.iter().position(|b| *b == b'8').unwrap();
+    changed[at] = b'9';
+    std::fs::write(dir.join("v0.toml"), &changed).unwrap();
+    let message = load(&dir.join("v0.toml")).unwrap_err().to_string();
+    assert!(
+        message.contains("a single-file rules file is no longer read"),
+        "{message}"
+    );
+    assert!(
+        message.contains("differs from the v0.toml recorded in LOCK"),
+        "{message}"
+    );
+    // The exact bytes under another name: not a known legacy path.
+    std::fs::write(dir.join("custom.toml"), &v0).unwrap();
+    let message = load(&dir.join("custom.toml")).unwrap_err().to_string();
+    assert!(
+        message.contains("a single-file rules file is no longer read; use a rules directory"),
+        "{message}"
+    );
+    // The exact bytes with no LOCK beside them.
+    let bare = scratch("legacy-bare");
+    std::fs::write(bare.join("v0.toml"), &v0).unwrap();
+    let message = load(&bare.join("v0.toml")).unwrap_err().to_string();
+    assert!(message.contains("no LOCK beside it"), "{message}");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(bare);
+}
+
+#[test]
+fn an_invalid_set_on_disk_names_its_file_and_field() {
+    let dir = scratch("invalid");
+    for (name, text) in edited(
+        "ships.toml",
+        "cost = { iron_ingot = \"300 t\" }",
+        "cost = { steel = \"300 t\" }",
+    ) {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    std::fs::write(dir.join("notes.txt"), "not a rules file").unwrap();
+    let message = load(&dir).unwrap_err().to_string();
+    assert_eq!(
+        message,
+        format!(
+            "invalid rules: {}: ships.cargo_vessel.cost: unknown resource \"steel\"",
+            dir.display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_derived_set_needs_a_full_base() {
+    let root = scratch("derive");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::fs::write(
+        root.join("a/rules.toml"),
+        "version = 2\nname = \"a\"\nderive = { from = \"b\", time_scale = 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("b/rules.toml"),
+        "version = 3\nname = \"b\"\nderive = { from = \"a\", time_scale = 2 }\n",
+    )
+    .unwrap();
+    let message = load(&root.join("a")).unwrap_err().to_string();
+    assert!(message.contains("is itself derived"), "{message}");
+    std::fs::write(root.join("a/more.toml"), "[planet]\nslots = 1\n").unwrap();
+    let message = load(&root.join("a")).unwrap_err().to_string();
+    assert!(message.contains("a derived set has only"), "{message}");
+    let _ = std::fs::remove_dir_all(root);
+}

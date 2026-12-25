@@ -19,20 +19,37 @@ use voidforge_core::state::{
     ShipId, ShipKind, ShipLocation, StateError, World,
 };
 
-/// The text of `rules/v0.toml`.
-pub const V0_RULES: &str = include_str!("../../../rules/v0.toml");
+/// The files of the `rules/v0/` set, as `(file name, text)` (slice 72, D-088).
+pub const V0_SET: [(&str, &str); 4] = [
+    (
+        "buildings.toml",
+        include_str!("../../../rules/v0/buildings.toml"),
+    ),
+    (
+        "resources.toml",
+        include_str!("../../../rules/v0/resources.toml"),
+    ),
+    ("rules.toml", include_str!("../../../rules/v0/rules.toml")),
+    ("ships.toml", include_str!("../../../rules/v0/ships.toml")),
+];
+
+/// The files of the `rules/v0-fast/` set, derived from `rules/v0/`.
+pub const V0_FAST_SET: [(&str, &str); 1] = [(
+    "rules.toml",
+    include_str!("../../../rules/v0-fast/rules.toml"),
+)];
 
 /// Rules v0, parsed and validated.
 pub fn v0_rules() -> Rules {
-    voidforge_rules::parse(V0_RULES).expect("rules/v0.toml is valid")
+    let catalog = voidforge_rules::catalog_from_files(&V0_SET, None).expect("rules/v0/ is valid");
+    voidforge_rules::engine_rules(&catalog).expect("rules/v0/ runs on today's engine")
 }
-
-/// The text of `rules/v0-fast.toml`: the end-to-end and nightly runs' rules.
-pub const V0_FAST_RULES: &str = include_str!("../../../rules/v0-fast.toml");
 
 /// Rules v0-fast, parsed and validated: the nightly simulation's universe runs on them (D-066).
 pub fn v0_fast_rules() -> Rules {
-    voidforge_rules::parse(V0_FAST_RULES).expect("rules/v0-fast.toml is valid")
+    let catalog = voidforge_rules::catalog_from_files(&V0_FAST_SET, Some(&V0_SET))
+        .expect("rules/v0-fast/ is valid");
+    voidforge_rules::engine_rules(&catalog).expect("rules/v0-fast/ runs on today's engine")
 }
 
 /// Builds worlds for tests. See the crate documentation.

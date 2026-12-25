@@ -105,8 +105,8 @@ The first external crates arrived with P0.6. `deny.toml` allowlists every crate 
 | tracing-opentelemetry | =0.34.0 (no default features) | telemetry | P0.6 | D-017 |
 | thiserror | =2.0.21 | telemetry; core from P1.1; rules from P1.2 | P0.6 | D-017, D-018, D-020 |
 | proptest | =1.12.0 (std only, no fork or timeout) | core and testkit, dev-dependency only | P1.1 | D-019, D-024 |
-| postcard | =1.1.3 (alloc, default features off) | testkit (dev-only crate), for canonical bytes; store from P2.2, a runtime dependency (the snapshot codec) | P1.5 | D-024, D-035 |
-| blake3 | =1.8.7 (pure, default features off) | store, the state hash | P2.2 | D-035 |
+| postcard | =1.1.3 (alloc, default features off) | testkit (dev-only crate), for canonical bytes; store from P2.2, a runtime dependency (the snapshot codec); rules from slice 72, the rules hash's canonical bytes | P1.5 | D-024, D-035, D-088 |
+| blake3 | =1.8.7 (pure, default features off) | store, the state hash; rules from slice 72, the rules hash and the legacy-file check | P2.2 | D-035, D-088 |
 | rand_chacha | =0.9.0 (default features off) | worldgen, the only randomness source, seeded from the universe seed; already in the tree through opentelemetry_sdk's rand 0.9, so no new crate or duplicate | P1.12 | D-031 |
 | serde | =1.0.230 (std, derive) | rules; core from P1.3; api-types from P3.1; bots from P3.6, dex's token response | P1.2 | D-020, D-022, D-045, D-052 |
 | serde_json | =1.0.157 (std) | core and testkit, dev-dependency only; store from P2.3, the log's JSON columns; api-types from P3.1; bots from P3.6, a reply decoded after reading its text | P1.3 | D-022, D-036, D-045, D-052 |

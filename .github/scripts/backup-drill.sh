@@ -118,7 +118,7 @@ say "source on :$src_port, restore on :$dst_port"
 start_serve() {
     local name=$1 u=$2 addr=""
     serve_exit=""
-    VOIDFORGE_DATABASE_URL="$u" "$bin/voidforge-server" serve --rules rules/v0-fast.toml \
+    VOIDFORGE_DATABASE_URL="$u" "$bin/voidforge-server" serve --rules rules/v0-fast \
         --bind 127.0.0.1:0 --issuer "$issuer" > "$log_dir/serve-$name.log" 2>&1 &
     serve_pid=$!
     pids+=("$serve_pid")
@@ -148,7 +148,7 @@ head_seq() { psql_in "$1" "$2" -c "SELECT coalesce(max(seq), 0) FROM log_records
 
 # 4. The source: a universe for eight bots, serve, and the bots playing.
 VOIDFORGE_DATABASE_URL="$src_url" "$bin/voidforge-server" seed --seed 20261024 --players 8 \
-    --rules rules/v0-fast.toml > "$log_dir/seed.log" 2>&1 || finish failed "seed failed (see $log_dir/seed.log)"
+    --rules rules/v0-fast > "$log_dir/seed.log" 2>&1 || finish failed "seed failed (see $log_dir/seed.log)"
 start_serve source "$src_url" || finish infra "serve on the source exited $serve_exit before ready (see $log_dir/serve-source.log)"
 # A backup from before any periodic snapshot, for a negative: the check must refuse it.
 src exec -T postgres pg_dump -U voidforge --format=custom --no-owner -d "$db" > "$log_dir/early.dump" 2>> "$log_dir/pg_dump.log" \
@@ -215,10 +215,10 @@ has_periodic "$log_dir/inspect-restored.json" \
     || finish failed "the restored head $B isn't inside the source's log, which went on to $source_head after the backup"
 [ "$before" -le "$B" ] && [ "$B" -le "$after" ] \
     || finish failed "the restored head $B is outside the source's heads around the backup ($before to $after): the restore lost the log's tail"
-"$bin/voidforge-replay" postgres --database-url "$dst_url" --rules rules/v0-fast.toml --json \
+"$bin/voidforge-replay" postgres --database-url "$dst_url" --rules rules/v0-fast --json \
     > "$log_dir/replay-restored.json" 2>> "$log_dir/replay.log" \
     || finish failed "the restored log doesn't verify (see $log_dir/replay-restored.json)"
-"$bin/voidforge-replay" postgres --database-url "$src_url" --rules rules/v0-fast.toml --to "$B" --json \
+"$bin/voidforge-replay" postgres --database-url "$src_url" --rules rules/v0-fast --to "$B" --json \
     > "$log_dir/replay-source.json" 2>> "$log_dir/replay.log" \
     || finish failed "the source's log doesn't verify to seq $B (see $log_dir/replay-source.json)"
 read -r restored_seq restored_hash < <(python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["sources"][0]; print(s["last_seq"], s["end_hash"])' "$log_dir/replay-restored.json")
@@ -261,7 +261,7 @@ start_serve restored "$dst_url" \
     --minutes 1 > "$log_dir/bots-restored.out" 2> "$log_dir/bots-restored.log" \
     || finish failed "the bots failed on the restored server (see $log_dir/bots-restored.log)"
 stop_serve restored
-"$bin/voidforge-replay" postgres --database-url "$dst_url" --rules rules/v0-fast.toml --json \
+"$bin/voidforge-replay" postgres --database-url "$dst_url" --rules rules/v0-fast --json \
     > "$log_dir/replay-restored-after.json" 2>> "$log_dir/replay.log" \
     || finish failed "the restored log doesn't verify after the bots' minute (see $log_dir/replay-restored-after.json)"
 after_seq=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"][0]["last_seq"])' "$log_dir/replay-restored-after.json")
@@ -286,7 +286,7 @@ tampered=$(psql_in dst "${db}_tampered" -c "UPDATE log_records SET events = '[]'
     RETURNING seq")
 [ -n "$tampered" ] || finish failed "no record with events to tamper in the backup"
 tampered_url=$(url "$dst_port" "${db}_tampered") || exit 2
-"$bin/voidforge-replay" postgres --database-url "$tampered_url" --rules rules/v0-fast.toml --json \
+"$bin/voidforge-replay" postgres --database-url "$tampered_url" --rules rules/v0-fast --json \
     > "$log_dir/negative-tampered.json" 2>> "$log_dir/replay.log"
 tampered_code=$?
 [ "$tampered_code" = 1 ] || finish failed "a restored log with seq $tampered tampered replayed with exit $tampered_code, not 1 (diverged): the hash check is broken"
@@ -312,7 +312,7 @@ fi
 # Halfway, not one record back: a record can leave the world as it was (a refused command, as on
 # CI's first run, where seq B and B-1 hashed alike), but hundreds of accepted ones can't.
 half=$(( B / 2 ))
-"$bin/voidforge-replay" postgres --database-url "$src_url" --rules rules/v0-fast.toml --to "$half" --json \
+"$bin/voidforge-replay" postgres --database-url "$src_url" --rules rules/v0-fast --to "$half" --json \
     > "$log_dir/negative-earlier.json" 2>> "$log_dir/replay.log" || finish failed "the source's log doesn't verify to seq $half"
 earlier_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"][0]["end_hash"])' "$log_dir/negative-earlier.json")
 ! same_hash "$restored_hash" "$earlier_hash" || finish failed "the hashes at seq $B and seq $half compare equal: the hash check is broken"

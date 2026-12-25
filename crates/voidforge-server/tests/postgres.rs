@@ -37,7 +37,7 @@ fn seed(pool: &PgPool) -> (i32, Value) {
 
 /// `seed` started, not yet finished.
 fn seed_process(pool: &PgPool) -> std::process::Child {
-    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0.toml");
+    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0");
     Command::new(BIN)
         .args([
             "seed",

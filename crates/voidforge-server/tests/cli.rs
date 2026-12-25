@@ -9,7 +9,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_voidforge-server");
 
 fn rules() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../rules/v0.toml")
+        .join("../../rules/v0")
         .to_str()
         .unwrap()
         .to_owned()
@@ -281,4 +281,50 @@ fn serve_usage_settings_and_a_bad_url() {
     let text = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(4), "{text}");
     stopped(&text, "input", "rules");
+}
+
+/// Runs `seed` on the given rules path for 5,001 players: past the world-size cap, which is
+/// checked right after the rules load, so nothing reaches a database.
+fn seed_on(rules: &Path) -> (i32, String) {
+    let out = Command::new(BIN)
+        .args(["seed", "--seed", "1", "--players", "5001", "--rules"])
+        .arg(rules)
+        .env(
+            "VOIDFORGE_DATABASE_URL",
+            "mysql://u:secret-password@127.0.0.1/none",
+        )
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap()
+    );
+    (out.status.code().unwrap(), text)
+}
+
+/// The old single-file paths keep resolving, to their set directories, while any other single
+/// file is refused as input before anything is generated (slice 72 PR 1, D-088).
+#[test]
+fn legacy_rules_paths_resolve_and_other_files_are_refused() {
+    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules");
+    // The sets, and the exact legacy files, load and get as far as the world-size cap.
+    for path in ["v0", "v0-fast", "main", "v0.toml", "v0-fast.toml"] {
+        let (code, text) = seed_on(&rules.join(path));
+        assert_eq!(code, 3, "{path}: {text}");
+        assert!(
+            text.contains("the limit is 100000 planets"),
+            "{path}: {text}"
+        );
+    }
+    // A single file under another name is refused at the rules.
+    let custom = Path::new(env!("CARGO_TARGET_TMPDIR")).join("custom-rules.toml");
+    std::fs::copy(rules.join("v0.toml"), &custom).unwrap();
+    let (code, text) = seed_on(&custom);
+    assert_eq!(code, 4, "{text}");
+    assert!(
+        text.contains("a single-file rules file is no longer read; use a rules directory"),
+        "{text}"
+    );
 }

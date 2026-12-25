@@ -72,7 +72,7 @@ enum Command {
         /// Expected players: one homeworld candidate each.
         #[arg(long)]
         players: u32,
-        /// The rules file (for example rules/v0.toml).
+        /// The rule set directory (for example rules/main), or an exact legacy file (D-088).
         #[arg(long)]
         rules: PathBuf,
         /// The universe's database. Required; never printed. Deliberately not DATABASE_URL: a
@@ -305,10 +305,9 @@ fn bootstrap(
             BootstrapError::EpochOutOfRange(epoch_unix_ms).to_string(),
         ));
     }
-    let text = std::fs::read_to_string(rules_path)
-        .map_err(|e| input(format!("{}: {e}", rules_path.display())))?;
-    let rules = voidforge_rules::parse(&text)
-        .map_err(|e| input(format!("{}: {e}", rules_path.display())))?;
+    let rules = voidforge_rules::load(rules_path)
+        .map_err(|e| input(e.to_string()))?
+        .rules;
     out.rules_version = Some(rules.version);
     let world = voidforge_worldgen::generate(seed, players, &rules).map_err(|e| match e {
         WorldgenError::TooLarge { .. } | WorldgenError::NoPlayers => (Exit::Refused, e.to_string()),

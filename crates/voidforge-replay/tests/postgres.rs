@@ -21,7 +21,7 @@ fn repo() -> PathBuf {
 }
 
 fn rules_file() -> String {
-    repo().join("rules/v0.toml").to_str().unwrap().to_owned()
+    repo().join("rules/v0").to_str().unwrap().to_owned()
 }
 
 fn golden(name: &str) -> Files {
@@ -52,7 +52,9 @@ async fn load(pool: &PgPool, name: &str) {
 /// golden's records then sit on another build's snapshot.
 async fn load_on(pool: &PgPool, name: &str, start_build: &EngineBuild) {
     let files = golden(name);
-    let rules = voidforge_rules::parse(&std::fs::read_to_string(rules_file()).unwrap()).unwrap();
+    let rules = voidforge_rules::load(Path::new(&rules_file()))
+        .unwrap()
+        .rules;
     let build = fixture();
     let mut pg = PgLog::new(pool.clone());
     let start = snapshot::decode(
@@ -314,7 +316,9 @@ async fn inspect_postgres_reports_unverified_metadata(pool: PgPool) {
 async fn later_snapshots_are_checked_at_their_own_time(pool: PgPool) {
     load(&pool, "whole-loop").await;
     let files = golden("whole-loop");
-    let rules = voidforge_rules::parse(&std::fs::read_to_string(rules_file()).unwrap()).unwrap();
+    let rules = voidforge_rules::load(Path::new(&rules_file()))
+        .unwrap()
+        .rules;
     let build = fixture();
     let mut world = snapshot::decode(
         &files.start,

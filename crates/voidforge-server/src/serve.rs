@@ -5,7 +5,7 @@
 //! runtime (multi-thread) runs the API, its connections and the key refresher.
 //!
 //! Startup:
-//! 1. the token-check settings ([`AuthArgs`]) and the rules file are checked;
+//! 1. the token-check settings ([`AuthArgs`]) and the rule set are checked;
 //! 2. [`voidforge_store::open_universe`] refuses a database without a universe *before* migrating
 //!    it, then migrates and reads the recorded epoch: never one from a flag or the clock;
 //! 3. [`voidforge_store::lock_universe`] takes the universe's advisory lock, so a second `serve` on
@@ -155,7 +155,7 @@ pub struct ServeArgs {
     /// The universe's database. Required; never printed.
     #[arg(long, env = "VOIDFORGE_DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
-    /// The rules file; its version must be the universe's (for example rules/v0.toml).
+    /// The rule set directory (for example rules/main); its version must be the universe's (D-088).
     #[arg(long, env = "VOIDFORGE_RULES")]
     pub rules: PathBuf,
     /// The address to listen on. Port 0 picks a free port; the `ready:` line names it.
@@ -284,7 +284,7 @@ pub enum ServeExit {
     Usage = 2,
     /// No universe, no recorded epoch, an epoch out of range, or another rules version.
     Refused = 3,
-    /// The database, the rules file, recovery or the bind failed.
+    /// The database, the rule set, recovery or the bind failed.
     Input = 4,
     /// A second signal, a drain timeout, the host stopping on its own or not stopping, or no
     /// snapshot at the head.
@@ -311,7 +311,7 @@ impl ServeExit {
 pub enum Cause {
     /// A setting refused before anything starts: the token checks, dex's address, the invite.
     Usage,
-    /// The rules file can't be read or parsed.
+    /// The rule set can't be read, or is invalid or not yet runnable (D-088).
     Rules,
     /// No universe, no recorded epoch, or one outside the window.
     NoUniverse,
@@ -780,18 +780,10 @@ async fn serve(
         per_minute: args.register_per_minute,
         burst: args.register_burst,
     };
-    let rules_path = args.rules.display();
-    let rules = match std::fs::read_to_string(&args.rules)
-        .map_err(|e| e.to_string())
-        .and_then(|text| voidforge_rules::parse(&text).map_err(|e| e.to_string()))
-    {
-        Ok(rules) => rules,
+    let rules = match voidforge_rules::load(&args.rules) {
+        Ok(set) => set.rules,
         Err(e) => {
-            return fail(
-                ServeExit::Input,
-                Cause::Rules,
-                &format_args!("{rules_path}: {e}"),
-            );
+            return fail(ServeExit::Input, Cause::Rules, &format_args!("{e}"));
         }
     };
     let url = args.database_url.as_str();

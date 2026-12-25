@@ -1,0 +1,28 @@
+# Rules v0: the game design's placeholder numbers (MVP Game Design, Rules v0; Technical Plan, P1.12
+# world generation defaults), as a rule set (slice 72, D-088). The set is every *.toml file in
+# this directory; the category tables are resources.toml, buildings.toml and ships.toml.
+#
+# Quantities are unit strings and convert exactly: masses in g, kg or t; durations in ms, s, min,
+# h or d; rates as "10 t/h"; distances in u (world units) and speeds in u/h. Ids are permanent once
+# a universe uses them. docs/adding-content.md is the recipe for adding content.
+
+version = 0
+name = "v0"
+
+[planet]
+slots = 8
+
+[homeworld]
+buildings = { drill = 1, refinery = 1 }                  # operational from the start
+stocks = { iron_ore = "2,000 t", iron_ingot = "1,500 t" }
+
+[scoring]
+planet = 1_000                                           # points per planet held
+
+[worldgen]
+planets_per_expected_player = 20
+cube_size = "1,000 u"                                    # the cube the planets are spread through
+min_planet_spacing = "10 u"
+homeworld_min_spacing = "150 u"                          # homeworld candidates at least this far apart
+homeworld_neighbor_radius = "100 u"                      # with at least 5 planets within it
+homeworld_min_neighbors = 5
