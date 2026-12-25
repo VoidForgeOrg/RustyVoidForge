@@ -202,6 +202,28 @@ fn shape<R: Ord + Copy + Debug>(n: &Network<R>) -> Result<Shape<R>, ForestError>
         }
     };
     let mut source: BTreeMap<R, Source<R>> = n.stocks.keys().map(|r| (*r, Source::None)).collect();
+    // Extractors and converters are buildings, so they share one id space; a draw is keyed by
+    // its id and resource.
+    let mut buildings = BTreeSet::new();
+    for id in n
+        .extractors
+        .iter()
+        .map(|e| e.id)
+        .chain(n.converters.iter().map(|c| c.id))
+    {
+        if !buildings.insert(id) {
+            return Err(ForestError::Invalid(format!("building {id} appears twice")));
+        }
+    }
+    let mut draw_keys = BTreeSet::new();
+    for d in &n.draws {
+        if !draw_keys.insert((d.id, d.resource)) {
+            return Err(ForestError::Invalid(format!(
+                "draw {} of {:?} appears twice",
+                d.id, d.resource
+            )));
+        }
+    }
     for (i, e) in n.extractors.iter().enumerate() {
         known(&e.resource)?;
         if e.rated_g_per_h < 0 {

@@ -76,6 +76,9 @@ fn conserves(n: &Network<R>, f: &Flows<R>) {
         if n.stocks[r] == E {
             assert!(s.net >= 0, "{r}: an empty stock never drains");
         }
+        if n.stocks[r] == F {
+            assert!(s.net <= 0, "{r}: a full stock never fills");
+        }
     }
     // Input taken by converters equals the grants to their products.
     for (r, s) in &f.stocks {
@@ -96,6 +99,173 @@ fn conserves(n: &Network<R>, f: &Flows<R>) {
             assert_eq!(
                 made, s.production,
                 "{r}: production is the converters' output"
+            );
+        }
+    }
+}
+
+/// The max-min split of `supply` among `claims`, ties to the lowest index, by sort and fill: the
+/// highest level L with Σ min(c, L) ≤ supply, then one gram each to the lowest-index claimants
+/// above L. Fast at any rate, and it shares no code with the solver (review-r1 R1-1 on 3ec2686).
+fn fill_split(supply: i64, claims: &[i64]) -> Vec<i64> {
+    let total: i128 = claims.iter().map(|&c| i128::from(c)).sum();
+    if i128::from(supply) >= total {
+        return claims.to_vec();
+    }
+    let supply = i128::from(supply.max(0));
+    let mut sorted: Vec<i128> = claims.iter().map(|&c| i128::from(c)).collect();
+    sorted.sort_unstable();
+    // Fill level by level: below each sorted claim, every claimant still open takes the same.
+    let (mut used, mut level, mut open) = (0i128, 0i128, sorted.len() as i128);
+    for &c in &sorted {
+        let step = (c - level) * open;
+        if used + step > supply {
+            break;
+        }
+        used += step;
+        level = c;
+        open -= 1;
+    }
+    if open > 0 {
+        let rise = (supply - used) / open;
+        level += rise;
+        used += rise * open;
+    }
+    let mut left = supply - used;
+    claims
+        .iter()
+        .map(|&c| {
+            let c = i128::from(c);
+            let mut got = c.min(level);
+            if c > level && left > 0 {
+                got += 1;
+                left -= 1;
+            }
+            got as i64
+        })
+        .collect()
+}
+
+/// Checks a solve against the model's definitions, at any rate (review-r1 R1-1): every split is
+/// the max-min split, every output is floor(x·b÷a) in i128, a full stock's claim is the least
+/// sufficient input, and every grant, production and demand is as defined.
+fn definitions_hold(n: &Network<R>, f: &Flows<R>) -> Result<(), TestCaseError> {
+    let output = |cs: &[&Converter<R>], input: i64| -> i128 {
+        let rated: Vec<i64> = cs.iter().map(|c| c.rated_intake_g_per_h).collect();
+        fill_split(input, &rated)
+            .iter()
+            .zip(cs)
+            .map(|(&x, c)| i128::from(x) * i128::from(c.b) / i128::from(c.a))
+            .sum()
+    };
+    for (r, s) in &f.stocks {
+        let class = n.stocks[r];
+        let mut cs: Vec<&Converter<R>> = n.converters.iter().filter(|c| c.output == *r).collect();
+        cs.sort_by_key(|c| c.id);
+        let mut es: Vec<&Extractor<R>> = n.extractors.iter().filter(|e| e.resource == *r).collect();
+        es.sort_by_key(|e| e.id);
+        let mut ds: Vec<&Draw<R>> = n.draws.iter().filter(|d| d.resource == *r).collect();
+        ds.sort_by_key(|d| d.id);
+        let products: Vec<R> = {
+            let mut p: Vec<R> = n
+                .converters
+                .iter()
+                .filter(|c| c.input == *r)
+                .map(|c| c.output)
+                .collect();
+            p.sort_unstable();
+            p.dedup();
+            p
+        };
+        // Demand: rated draws plus the products' claims.
+        let demand: i128 = ds.iter().map(|d| i128::from(d.rated_g_per_h)).sum::<i128>()
+            + products
+                .iter()
+                .map(|p| i128::from(f.stocks[p].claim))
+                .sum::<i128>();
+        prop_assert_eq!(i128::from(s.demand), demand, "{}: demand", r);
+        if !cs.is_empty() {
+            let rated: i64 = cs.iter().map(|c| c.rated_intake_g_per_h).sum();
+            // The claim: rated unless full, and then the least sufficient input.
+            if class == F {
+                let c = s.claim;
+                let enough = output(&cs, c) >= demand;
+                let least = c == 0 || output(&cs, c - 1) < demand;
+                prop_assert!(
+                    (enough && least) || (c == rated && output(&cs, rated) < demand),
+                    "{}: claim {} is not the least sufficient input for demand {}",
+                    r,
+                    c,
+                    demand
+                );
+            } else {
+                prop_assert_eq!(s.claim, rated, "{}: claim", r);
+            }
+            // The split of the grant and each output.
+            let x = fill_split(
+                s.granted,
+                &cs.iter()
+                    .map(|c| c.rated_intake_g_per_h)
+                    .collect::<Vec<_>>(),
+            );
+            for (c, &xi) in cs.iter().zip(&x) {
+                let flow = f.converters[&c.id];
+                prop_assert_eq!(flow.intake, xi, "converter {}: intake", c.id);
+                prop_assert_eq!(
+                    i128::from(flow.output),
+                    i128::from(xi) * i128::from(c.b) / i128::from(c.a),
+                    "converter {}: output",
+                    c.id
+                );
+            }
+        }
+        if !es.is_empty() {
+            let rated: i64 = es.iter().map(|e| e.rated_g_per_h).sum();
+            let actual = if class == F {
+                i128::from(rated).min(demand) as i64
+            } else {
+                rated
+            };
+            prop_assert_eq!(s.production, actual, "{}: extraction", r);
+            let got = fill_split(
+                actual,
+                &es.iter().map(|e| e.rated_g_per_h).collect::<Vec<_>>(),
+            );
+            for (e, &g) in es.iter().zip(&got) {
+                prop_assert_eq!(f.extractors[&e.id], g, "extractor {}", e.id);
+            }
+        }
+        // Grants: the claims, or at an empty stock their max-min split of production, ties to
+        // draws by id, then products by resource.
+        let mut claims: Vec<i64> = ds.iter().map(|d| d.rated_g_per_h).collect();
+        claims.extend(products.iter().map(|p| f.stocks[p].claim));
+        let grants = if class == E {
+            fill_split(s.production, &claims)
+        } else {
+            claims
+        };
+        let mut got: Vec<i64> = ds.iter().map(|d| f.draws[&(d.id, *r)]).collect();
+        got.extend(products.iter().map(|p| f.stocks[p].granted));
+        prop_assert_eq!(got, grants, "{}: grants", r);
+    }
+    Ok(())
+}
+
+#[test]
+fn fill_split_is_the_gram_by_gram_split() {
+    for supply in 0..40 {
+        for claims in [
+            vec![],
+            vec![5],
+            vec![3, 3],
+            vec![0, 7, 2],
+            vec![4, 1, 9, 4],
+            vec![10, 0, 10],
+        ] {
+            assert_eq!(
+                fill_split(supply, &claims),
+                naive_split(supply, &claims),
+                "{supply} {claims:?}"
             );
         }
     }
@@ -328,6 +498,23 @@ fn networks_outside_the_model_are_refused() {
         .conv(1, "x", 1, "y", 1, 1)
         .conv(2, "y", 1, "x", 1, 1);
     assert!(matches!(solve(&cycle.0), Err(ForestError::NotAForest(m)) if m.contains("cycle")));
+    // review-r1 R1-2: a building id twice, across roles too, or a draw twice.
+    let twice = B::default().stock("x", N).ext(1, "x", 1).ext(1, "x", 2);
+    assert!(matches!(solve(&twice.0), Err(ForestError::Invalid(m)) if m.contains("twice")));
+    let across = B::default()
+        .stock("x", N)
+        .stock("y", N)
+        .ext(1, "x", 1)
+        .conv(1, "x", 1, "y", 1, 1);
+    assert!(matches!(solve(&across.0), Err(ForestError::Invalid(m)) if m.contains("twice")));
+    let draw_twice = B::default().stock("x", N).draw(7, "x", 1).draw(7, "x", 2);
+    assert!(matches!(solve(&draw_twice.0), Err(ForestError::Invalid(m)) if m.contains("twice")));
+    let two_resources = B::default()
+        .stock("x", N)
+        .stock("y", N)
+        .draw(7, "x", 1)
+        .draw(7, "y", 2);
+    assert!(solve(&two_resources.0).is_ok());
     let unknown = B::default().stock("x", N).draw(1, "y", 1);
     assert!(matches!(solve(&unknown.0), Err(ForestError::NoStock(_))));
     let batch = B::default()
@@ -765,6 +952,7 @@ fn checked_solve(inst: &Inst, cls: &[Class]) -> Result<Vec<i64>, TestCaseError> 
         prop_assert_eq!(&f, &naive_solve(&net), "the oracle");
     }
     conserves(&net, &f);
+    definitions_hold(&net, &f)?;
     let nets: Vec<i64> = (0..n).map(|i| f.stocks[NAMES[i]].net).collect();
     let leaving: Vec<usize> = (0..n)
         .filter(|&i| (cls[i] == E && nets[i] > 0) || (cls[i] == F && nets[i] < 0))
@@ -990,4 +1178,24 @@ fn a_falling_gram_joins_at_the_first_millisecond() {
     };
     let joins = advance_ms(&inst, &[1, 0]).unwrap();
     assert_eq!(joins.first(), Some(&(1, 0)), "{joins:?}");
+}
+
+/// R2 on fe5a3c9: random caps from 1 g may never draw the endpoint, so a 1 g cap is pinned. A
+/// 1 g stock fills and drains a gram at a time at large rates, on the engine's crossings, and
+/// stays within the bound.
+#[test]
+fn a_one_gram_cap_stays_within_the_bound() {
+    // r0 extracted at 3,000,000 g/h; r1 (1 -> 1, rated 2,000,000) with a 1 g cap feeds a draw of
+    // 1,500,000 g/h; r0 also has a draw of 500,000 g/h.
+    let inst = Inst {
+        caps: vec![1, 1],
+        parents: vec![None, Some(0)],
+        ext: vec![3_000_000, 0],
+        convs: vec![vec![], vec![(1, 1, 2_000_000)]],
+        draws: vec![vec![500_000], vec![1_500_000]],
+    };
+    for start in [[0, 0], [1, 0], [0, 1], [1, 1]] {
+        let joins = advance_ms(&inst, &start).unwrap();
+        within_bound(&inst, &counts(2, &joins)).unwrap();
+    }
 }
