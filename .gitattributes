@@ -1,0 +1,2 @@
+# The slice 72 preservation oracle: recorded once, never edited by hand (D-089).
+tests/oracle/pre-catalog/*.jsonl -diff linguist-generated
