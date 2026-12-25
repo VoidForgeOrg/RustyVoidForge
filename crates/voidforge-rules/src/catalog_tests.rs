@@ -870,6 +870,11 @@ fn a_directory_in_a_set_is_refused_and_named() {
     // A dot-directory (tool state) is skipped.
     std::fs::create_dir_all(dir.join(".git")).unwrap();
     assert!(load(&dir).is_ok());
+    // README.toml is a set file, not a README: read, so an edit in it is seen.
+    std::fs::write(dir.join("README.toml"), "[ships.scout]\nname = \"Scout\"\n").unwrap();
+    let message = load(&dir).unwrap_err().to_string();
+    assert!(message.contains("README.toml"), "{message}");
+    std::fs::remove_file(dir.join("README.toml")).unwrap();
     std::fs::create_dir_all(dir.join("more")).unwrap();
     std::fs::write(
         dir.join("more/ships.toml"),

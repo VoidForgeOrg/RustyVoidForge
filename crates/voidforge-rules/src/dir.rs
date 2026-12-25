@@ -50,14 +50,17 @@ fn io(path: &Path, e: impl std::fmt::Display) -> Error {
 ///
 /// Any other file in a set is refused and named, so a misnamed file (`hauler.tml`) cannot be
 /// silently left out, and so is a subdirectory (a set is flat: `more/ships.toml` would otherwise
-/// never be read). Dotfiles and dot-directories (editor and tool state) and `README*` are skipped.
+/// never be read). Dotfiles and dot-directories (editor and tool state) and `README*` that isn't `*.toml` are
+/// skipped; a `README.toml` is read like any set file.
 pub fn read_set_files(dir: &Path) -> Result<Vec<(String, String)>, Error> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
         let entry = entry.map_err(|e| io(dir, e))?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || name.starts_with("README") {
+        let is_toml = path.extension().is_some_and(|x| x == "toml");
+        // A README is skipped unless it is a *.toml file: then it is read like any other.
+        if name.starts_with('.') || (name.starts_with("README") && !is_toml) {
             continue;
         }
         if path.is_dir() {
@@ -69,7 +72,7 @@ pub fn read_set_files(dir: &Path) -> Result<Vec<(String, String)>, Error> {
         if !path.is_file() {
             continue;
         }
-        if !path.extension().is_some_and(|x| x == "toml") {
+        if !is_toml {
             return Err(Error::Io(format!(
                 "{}: not a rules file: a set holds only *.toml files (and README*); rename it to .toml or move it out",
                 path.display()
