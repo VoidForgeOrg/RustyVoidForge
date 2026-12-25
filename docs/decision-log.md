@@ -2778,7 +2778,7 @@ Each entry records its date, the package that made it, the decision, the reasons
 
 - Date and package: 2026-12-25, slice 72 PR 0 (mission voidforge-mvp, slice 72-catalog: PROPOSAL.md v4 §2.7; the lead's routing after RULING-9).
 - Decision:
-  - **What is recorded.** Before the engine moves onto the catalog (D-088, PR 2), today's engine records what it does, step by step, into `tests/oracle/pre-catalog/`. That's 70 runs:
+  - **What is recorded.** Before the engine moves onto the catalog (D-088, PR 2), today's engine records what it does, step by step, into `tests/oracle/pre-catalog/`. That's 70 runs, with 17,546 steps plus one header line per run:
     - the six golden scenarios, from each golden's start and records;
     - 64 of the determinism suite's command economies, 165 commands over 100 hours each.
   - **Every live due event is its own advance,** so crossing times and completion order are pinned, not only command instants.
@@ -2791,11 +2791,12 @@ Each entry records its date, the package that made it, the decision, the reasons
 
     The full dump is kept at step 0, every 100th step and the end, for diagnosis. Full dumps at every step would exceed 100 MB, and the hash checks the same equality. The files are plain JSON Lines (8.2 MB), with no compression and so no new dependency; `.gitattributes` keeps them out of diffs.
   - **It's never re-blessed.** `just oracle-record` writes only into an empty directory. The rules are a frozen copy of `rules/v0.toml`, pinned by BLAKE3, so `rules/` can change without moving the proof.
-  - **The proof.** The check replays every run and compares every step. In PR 0 it proves the recording is faithful. PR 2 reruns the same inputs on the catalog engine through a strict, test-only id mapping and frozen copies of today's World types (PROPOSAL §2.7). PR 2 also brings that mapping's negative tests and the oracle's catalog in the new format.
+  - **The proof drives the engine from the recording alone.** The start World comes from the header's dump. Each recorded input runs at its recorded time, under the frozen rules copy, never a regenerated scenario or today's `rules/`. Every field of every step is compared, index and time included, and a mutation test changes each recorded field in turn (review-r2's HIGH on fdc2953; R1-2; dev-qa). A BLAKE3 over every file's name and bytes is pinned in the test source (R1-1), so a re-record or an edit needs a reviewed line change. PR 2 reruns the same inputs on the catalog engine through a strict, test-only id mapping and frozen copies of today's World types (PROPOSAL §2.7). PR 2 also brings that mapping's negative tests and the oracle's catalog in the new format.
 - Tested by effect:
-  - today's engine reproduces all 17,616 steps;
+  - the engine, driven from the recording, reproduces all 17,546 steps, and today's scenarios regenerate it exactly;
+  - changing any recorded field of a step fails at that step;
+  - the content pin;
   - the golden runs' state hashes after each record, and at the end, equal the goldens' own blessed manifests, which is independent of the recorder;
   - every event kind, every action, and both accepted and rejected outcomes occur (29 rejection reasons in all);
   - the rules copy is pinned;
-  - a tampered step fails, naming that step.
 - Where it's recorded: `tests/oracle/pre-catalog/` (with its README), `crates/voidforge-store/tests/oracle.rs`, `just oracle-record`.

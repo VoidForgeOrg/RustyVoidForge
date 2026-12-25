@@ -154,22 +154,22 @@ impl Run<'_> {
                 .find(|e| w.entry_status(e) == Ok(EntryStatus::Live))
                 .map(|e| e.at_ms);
             match next {
-                Some(at) if at < t && at > w.time_ms => self.run(w, at, Input::Advance),
+                Some(at) if at < t && at > w.time_ms => self.record(w, at, Input::Advance),
                 _ => break,
             }
         }
     }
 
-    /// Runs one input at `t` and records it.
-    fn run(&mut self, w: &mut World, t: i64, input: Input) {
+    /// Runs one input at `t` and records it, or says why the engine refused it.
+    fn run(&mut self, w: &mut World, t: i64, input: Input) -> Result<(), String> {
         match &input {
             Input::Advance => {
-                let s = step(w, &Step::Advance, t, self.rules).expect("the advance runs");
+                let s = step(w, &Step::Advance, t, self.rules).map_err(|e| e.to_string())?;
                 let events = serde_json::to_string(&s.events).unwrap();
                 self.push(w, t, input, "advance".to_owned(), events);
             }
             Input::Command(c) => {
-                let s = step(w, &Step::Command(c), t, self.rules).expect("the command runs");
+                let s = step(w, &Step::Command(c), t, self.rules).map_err(|e| e.to_string())?;
                 let outcome = match &s.result {
                     Ok(_) => "accepted".to_owned(),
                     Err(r) => serde_json::to_string(r).unwrap(),
@@ -178,10 +178,23 @@ impl Run<'_> {
                 self.push(w, t, input, outcome, events);
             }
             Input::Recall(f) => {
-                w.recall_fleet(*f).expect("the recall runs");
+                // A recall is made at the World's time; it must be the step's.
+                if w.time_ms != t {
+                    return Err(format!(
+                        "a recall at t={t}, but the World is at {}",
+                        w.time_ms
+                    ));
+                }
+                w.recall_fleet(*f).map_err(|e| e.to_string())?;
                 self.push(w, t, input, "recalled".to_owned(), "[]".to_owned());
             }
         }
+        Ok(())
+    }
+
+    /// Records one input at `t`; the recorder's inputs always run.
+    fn record(&mut self, w: &mut World, t: i64, input: Input) {
+        self.run(w, t, input).expect("the recorded input runs");
     }
 }
 
@@ -229,11 +242,11 @@ fn golden_run(name: &str, rules: &Rules) -> (Header, Vec<Recorded>) {
             (RecordKind::Advance, Payload::Empty) => Input::Advance,
             other => panic!("golden {name} record {}: unexpected {other:?}", r.seq),
         };
-        run.run(&mut w, r.game_time, input);
+        run.record(&mut w, r.game_time, input);
         run.steps.last_mut().unwrap().record = Some(r.seq);
     }
     run.due_events_before(&mut w, manifest.end_ms);
-    run.run(&mut w, manifest.end_ms, Input::Advance);
+    run.record(&mut w, manifest.end_ms, Input::Advance);
     let last = run.steps.len() - 1;
     run.steps[last].dump = Some(dump(&w).0);
     (header, run.steps)
@@ -270,7 +283,7 @@ fn economy_run(n: u64, rules: &Rules) -> (Header, Vec<Recorded>) {
         voidforge_testkit::determinism::stops(SPAN_MS, EVEN_ADVANCES, &e.instants(&recalls));
     for t in stops {
         run.due_events_before(&mut w, t);
-        run.run(&mut w, t, Input::Advance);
+        run.record(&mut w, t, Input::Advance);
         // The recalls planned for this instant, as `recall_due` makes them, one step each.
         for r in recalls.iter().filter(|r| r.at_ms == t) {
             let moving = w
@@ -278,12 +291,12 @@ fn economy_run(n: u64, rules: &Rules) -> (Header, Vec<Recorded>) {
                 .get(&r.fleet)
                 .is_some_and(|f| matches!(f.state, FleetState::InTransit { .. }));
             if moving {
-                run.run(&mut w, t, Input::Recall(r.fleet));
+                run.record(&mut w, t, Input::Recall(r.fleet));
             }
         }
         for &(_, k) in script.iter().filter(|(at, _)| *at == t) {
             let command = e.command(k, &w);
-            run.run(&mut w, t, Input::Command(command));
+            run.record(&mut w, t, Input::Command(command));
         }
     }
     let last = run.steps.len() - 1;
@@ -350,32 +363,138 @@ fn read(run: &str) -> (Header, Vec<Recorded>) {
     (header, steps)
 }
 
-/// Compares a run with its recording, naming the first step that differs and how.
-fn compare(run: &str, got: &(Header, Vec<Recorded>), want: &(Header, Vec<Recorded>)) {
-    assert_eq!(got.0, want.0, "{run}: the header (start world) differs");
-    for (g, w) in got.1.iter().zip(&want.1) {
-        let at = format!("{run} step {} at t={}", w.i, w.t);
-        assert_eq!(g.input, w.input, "{at}: the input");
-        assert_eq!(g.record, w.record, "{at}: the record it runs");
-        assert_eq!(g.outcome, w.outcome, "{at}: the outcome");
-        assert_eq!(g.events, w.events, "{at}: the events");
-        assert_eq!(g.state_hash, w.state_hash, "{at}: the state hash");
-        assert_eq!(g.dump_blake3, w.dump_blake3, "{at}: the World dump");
-        if let Some(d) = &w.dump {
-            assert_eq!(g.dump.as_ref(), Some(d), "{at}: the checkpoint dump");
+/// Compares a run with its recording: every field of every step, the step count, and that full
+/// dumps sit exactly at the checkpoints. Names the first difference.
+fn compare(
+    run: &str,
+    got: &(Header, Vec<Recorded>),
+    want: &(Header, Vec<Recorded>),
+    last: usize,
+) -> Result<(), String> {
+    fn same<T: PartialEq + std::fmt::Debug>(
+        at: &str,
+        what: &str,
+        g: &T,
+        w: &T,
+    ) -> Result<(), String> {
+        if g == w {
+            Ok(())
+        } else {
+            Err(format!("{at}: {what} differs: got {g:?}, recorded {w:?}"))
         }
     }
-    assert_eq!(got.1.len(), want.1.len(), "{run}: the number of steps");
+    same(run, "the header", &got.0, &want.0)?;
+    for (k, (g, w)) in got.1.iter().zip(&want.1).enumerate() {
+        let at = format!("{run} step {k}");
+        same(&at, "the index", &w.i, &k)?;
+        same(&at, "the index", &g.i, &w.i)?;
+        same(&at, "the time", &g.t, &w.t)?;
+        same(&at, "the input", &g.input, &w.input)?;
+        same(&at, "the record it runs", &g.record, &w.record)?;
+        same(&at, "the outcome", &g.outcome, &w.outcome)?;
+        same(&at, "the events", &g.events, &w.events)?;
+        same(&at, "the state hash", &g.state_hash, &w.state_hash)?;
+        same(&at, "the World dump hash", &g.dump_blake3, &w.dump_blake3)?;
+        let checkpoint = k % CHECKPOINT == 0 || k == last;
+        same(
+            &at,
+            "whether a dump is kept",
+            &w.dump.is_some(),
+            &checkpoint,
+        )?;
+        if let (Some(d), Some(g)) = (&w.dump, &g.dump) {
+            same(&at, "the checkpoint dump", g, d)?;
+        }
+    }
+    same(run, "the number of steps", &got.1.len(), &want.1.len())
 }
 
-/// Today's engine reproduces its own recording: the recording is faithful (PR 0's proof).
+/// Drives the engine from a recording alone: the start World from its header's dump, then each
+/// recorded input at its recorded time. This is the replay later engines run (PR 2 maps the same
+/// stream onto the catalog engine). Every step's dump is kept, for the comparison.
+fn replay(
+    header: &Header,
+    steps: &[Recorded],
+    rules: &Rules,
+) -> Result<Vec<Recorded>, (Vec<Recorded>, String)> {
+    let mut w: World = serde_json::from_str(&header.start).map_err(|e| {
+        (
+            vec![],
+            format!("{}: the start World does not load: {e}", header.run),
+        )
+    })?;
+    if state_hash(&w) != header.start_hash || dump(&w).0 != header.start {
+        return Err((
+            vec![],
+            format!("{}: the start World is not its recorded hash", header.run),
+        ));
+    }
+    let mut run = Run {
+        rules,
+        steps: Vec::new(),
+    };
+    for s in steps {
+        if let Err(e) = run.run(&mut w, s.t, s.input.clone()) {
+            let message = format!(
+                "{} step {}: the engine refused it: {e}",
+                header.run,
+                run.steps.len()
+            );
+            return Err((run.steps, message));
+        }
+        let got = run.steps.last_mut().unwrap();
+        got.record = s.record;
+        got.dump = Some(dump(&w).0);
+    }
+    Ok(run.steps)
+}
+
+/// The oracle's own rules: its frozen `rules-v0.toml`, never today's `rules/`.
+fn frozen_rules() -> Rules {
+    let text = std::fs::read_to_string(oracle_dir().join("rules-v0.toml")).unwrap();
+    voidforge_rules::parse(&text).expect("the frozen rules parse")
+}
+
+/// Checks a recording on the engine this is built with. A step the engine refuses is reported
+/// after the steps before it are compared, so the first step that differs is the one named.
+fn check(want: &(Header, Vec<Recorded>), rules: &Rules) -> Result<(), String> {
+    let last = want.1.len().saturating_sub(1);
+    match replay(&want.0, &want.1, rules) {
+        Ok(got) => compare(&want.0.run, &(want.0.clone(), got), want, last),
+        Err((got, refused)) => {
+            let n = got.len();
+            compare(
+                &want.0.run,
+                &(want.0.clone(), got),
+                &(want.0.clone(), want.1[..n].to_vec()),
+                last,
+            )
+            .and(Err(refused))
+        }
+    }
+}
+
+/// The engine, driven from each recorded stream, reproduces every recorded step: the
+/// preservation check later engines must pass.
 #[test]
-fn todays_engine_reproduces_the_oracle() {
+fn the_engine_driven_from_the_recording_reproduces_it() {
+    let rules = frozen_rules();
+    for (header, _) in runs(&rules) {
+        let want = read(&header.run);
+        check(&want, &rules).unwrap();
+    }
+}
+
+/// Today's scenarios, run again, are the recording: the recording is faithful to what they do
+/// (PR 0's proof that it recorded the right runs).
+#[test]
+fn todays_scenarios_are_the_recording() {
     let rules = v0_rules();
     for (header, steps) in runs(&rules) {
         let name = header.run.clone();
         let want = read(&name);
-        compare(&name, &(header, steps), &want);
+        let last = want.1.len().saturating_sub(1);
+        compare(&name, &(header, steps), &want, last).unwrap();
     }
 }
 
@@ -387,9 +506,40 @@ const RULES_COPY_BLAKE3: &str = "a20ced879a60a906e665c1211ee499fc89e992e8c9cdd3e
 fn the_oracles_rules_are_frozen() {
     let copy = std::fs::read(oracle_dir().join("rules-v0.toml")).unwrap();
     assert_eq!(hex(blake3::hash(&copy).as_bytes()), RULES_COPY_BLAKE3);
-    // Today, the copy is rules/v0.toml byte for byte, so the recording's rules (testkit's v0)
-    // are the copy's.
-    assert_eq!(copy, std::fs::read(repo().join("rules/v0.toml")).unwrap());
+    // The recorder ran on testkit's v0; the replay runs on the copy. They are the same rules.
+    assert_eq!(frozen_rules(), v0_rules());
+}
+
+/// The recording's bytes: BLAKE3 over every file's name and bytes, sorted by name, each as a
+/// length-prefixed name then a length-prefixed body. A re-record or a hand edit changes it, and
+/// so needs this line changed in review (review-r1's R1-1 on fdc2953).
+const ORACLE_BLAKE3: &str = "55ba6a53a4d8e26e13747526264e9fa29fdf05f95ae54f9b27137b92c568564d";
+
+fn oracle_content_hash() -> String {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(oracle_dir())
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    let mut h = blake3::Hasher::new();
+    for (name, bytes) in &files {
+        h.update(&(name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    }
+    hex(h.finalize().as_bytes())
+}
+
+#[test]
+fn the_oracle_is_unchanged() {
+    assert_eq!(oracle_content_hash(), ORACLE_BLAKE3);
 }
 
 /// The oracle holds exactly the runs it should, and every run is substantial.
@@ -453,55 +603,120 @@ fn the_oracle_is_complete() {
     );
 }
 
-/// A recording that has been tampered with fails, at the step that was changed.
+/// Every recorded field is checked: changing any one of them, in any step, fails the check at
+/// that step (review-r2's HIGH on fdc2953: a step's time had been ignored).
 #[test]
-fn a_changed_recording_fails_at_its_step() {
-    let rules = v0_rules();
-    let (header, steps) = golden_run("start-and-build", &rules);
-    let mut want = read("start-and-build");
-    let k = want.1.len() / 2;
-    want.1[k].dump_blake3 = "0".repeat(64);
-    let message = std::panic::catch_unwind(|| compare("start-and-build", &(header, steps), &want))
-        .expect_err("a changed dump hash must fail");
-    let message = message
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        message.contains(&format!("step {k} ")) && message.contains("the World dump"),
-        "{message}"
-    );
+fn a_change_to_any_recorded_field_fails_at_its_step() {
+    let rules = frozen_rules();
+    for run in ["start-and-build", "economy-01"] {
+        let want = read(run);
+        check(&want, &rules).unwrap();
+        let n = want.1.len();
+        let recall = want
+            .1
+            .iter()
+            .position(|s| matches!(s.input, Input::Recall(_)));
+        let command = want
+            .1
+            .iter()
+            .position(|s| matches!(s.input, Input::Command(_)))
+            .unwrap();
+        type Mutation = (&'static str, usize, fn(&mut Recorded));
+        let mut mutations: Vec<Mutation> = vec![
+            ("t", 0, |s| s.t += 1),
+            ("t", n / 2, |s| s.t += 1),
+            ("t", n - 1, |s| s.t -= 1),
+            ("i", n / 2, |s| s.i += 1),
+            ("input", n / 2, |s| s.input = Input::Advance),
+            ("input", command, |s| s.input = Input::Advance),
+            ("outcome", command, |s| s.outcome.push('x')),
+            ("events", n / 2, |s| s.events = "[\"x\"]".to_owned()),
+            ("state_hash", n / 2, |s| s.state_hash = "0".repeat(64)),
+            ("dump_blake3", n / 2, |s| s.dump_blake3 = "0".repeat(64)),
+            ("record", command, |s| {
+                s.record = Some(s.record.unwrap_or(0) + 1)
+            }),
+            ("dump", 0, |s| s.dump.as_mut().unwrap().push(' ')),
+            ("dump", n / 2, |s| s.dump = Some("{}".to_owned())),
+            ("dump", n - 1, |s| s.dump = None),
+        ];
+        if let Some(k) = recall {
+            mutations.push(("t", k, |s| s.t += 1));
+        }
+        for (field, k, mutate) in mutations {
+            let mut changed = want.clone();
+            mutate(&mut changed.1[k]);
+            if changed == want {
+                continue;
+            }
+            if field == "record" {
+                // A record's seq is metadata, not an engine input: the golden's blessed manifest
+                // checks it (and an economy has none).
+                if !run.starts_with("economy-") {
+                    assert!(
+                        manifest_check(run, &changed).is_err(),
+                        "{run}: record at step {k}"
+                    );
+                }
+                continue;
+            }
+            let message =
+                check(&changed, &rules).expect_err(&format!("{run}: {field} at step {k}"));
+            assert!(
+                message.contains(&format!("{run} step {k}")),
+                "{run}: {field} at step {k}: {message}"
+            );
+        }
+        // The header: its start World, and its hash.
+        let mut changed = want.clone();
+        changed.0.start_hash = "0".repeat(64);
+        assert!(check(&changed, &rules).is_err(), "{run}: the start hash");
+        let mut changed = want.clone();
+        changed.0.start = changed
+            .0
+            .start
+            .replacen("\"time_ms\":0", "\"time_ms\":1", 1);
+        assert!(check(&changed, &rules).is_err(), "{run}: the start World");
+        // A step removed, or one added, at the end.
+        let mut changed = want.clone();
+        changed.1.pop();
+        assert!(check(&changed, &rules).is_err(), "{run}: a step removed");
+    }
 }
 
 /// The goldens' own manifests, blessed by the host, agree with the oracle: after each record the
 /// state hash is the manifest's checkpoint, and the end is its end hash. So the recording is
 /// tied to the goldens, not only to itself.
+/// A golden run's recording against its golden's blessed manifest.
+fn manifest_check(name: &str, recording: &(Header, Vec<Recorded>)) -> Result<(), String> {
+    let manifest = read_golden(name).manifest().unwrap();
+    let (header, steps) = recording;
+    let fail = |what: &str| Err(format!("{name}: {what} differs from the golden's manifest"));
+    if header.start_hash != manifest.start_hash {
+        return fail("the start hash");
+    }
+    let at_records: Vec<(i64, &str)> = steps
+        .iter()
+        .filter_map(|st| st.record.map(|seq| (seq, st.state_hash.as_str())))
+        .collect();
+    let blessed: Vec<(i64, &str)> = manifest
+        .records
+        .iter()
+        .map(|c| (c.seq, c.state_hash.as_str()))
+        .collect();
+    if at_records != blessed {
+        return fail("the record checkpoints");
+    }
+    let last = steps.last().unwrap();
+    if (last.t, last.state_hash.as_str()) != (manifest.end_ms, manifest.end_hash.as_str()) {
+        return fail("the end");
+    }
+    Ok(())
+}
+
 #[test]
 fn the_golden_runs_match_their_blessed_manifests() {
     for s in golden::scenarios() {
-        let manifest = read_golden(s.name).manifest().unwrap();
-        let (header, steps) = read(s.name);
-        assert_eq!(
-            header.start_hash, manifest.start_hash,
-            "{}: the start",
-            s.name
-        );
-        let at_records: Vec<(i64, &str)> = steps
-            .iter()
-            .filter_map(|st| st.record.map(|seq| (seq, st.state_hash.as_str())))
-            .collect();
-        let blessed: Vec<(i64, &str)> = manifest
-            .records
-            .iter()
-            .map(|c| (c.seq, c.state_hash.as_str()))
-            .collect();
-        assert_eq!(at_records, blessed, "{}: the record checkpoints", s.name);
-        let last = steps.last().unwrap();
-        assert_eq!(
-            (last.t, last.state_hash.as_str()),
-            (manifest.end_ms, manifest.end_hash.as_str()),
-            "{}: the end",
-            s.name
-        );
+        manifest_check(s.name, &read(s.name)).unwrap();
     }
 }

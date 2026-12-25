@@ -24,6 +24,7 @@ tracing.workspace = true
 voidforge-telemetry.workspace = true
 
 [dev-dependencies]
+voidforge-rules.workspace = true
 # Harness worlds for the codec and determinism tests (D-035): testkit is dev-only, and worldgen gives
 # generated worlds. Neither reaches the library.
 voidforge-testkit.workspace = true

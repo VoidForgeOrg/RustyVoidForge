@@ -8,7 +8,7 @@ Recorded by today's engine before slice 72 moves the engine onto the data-driven
 
 ## What's here
 
-70 runs, one JSON Lines file each:
+70 runs, one JSON Lines file each: 17,546 steps, plus one header line per run.
 
 - **Six golden runs** (`start-and-build.jsonl` and the rest). Each is the golden's start World and its records in order, with every live due event between them as its own advance, then the advance to the golden's end.
 - **64 economy runs** (`economy-00.jsonl` to `economy-63.jsonl`). Each is the determinism suite's command economy: 165 commands over 100 hours.
@@ -31,8 +31,23 @@ Every step's dump is checked through its hash. Storing every dump in full would 
 
 ## What checks it
 
-- `todays_engine_reproduces_the_oracle` replays every run on the engine it's built with and compares every step: input, outcome, events, state hash, dump hash, and the checkpoint dumps. In PR 0 this proves the recording is faithful. From slice 72 PR 2 on, it is the preservation proof, through a strict mapping into frozen copies of today's types.
+- `the_engine_driven_from_the_recording_reproduces_it` is the preservation check. It drives the engine from the recording alone:
+  - It loads the start World from the header's dump (serde_json, through `World`'s validating `Deserialize`), and checks it against the header's hashes.
+  - It runs each recorded input at its recorded time under the frozen `rules-v0.toml`, never today's `rules/`, and never a regenerated scenario.
+  - It compares every field of every step: index, time, input, outcome, events, state hash, dump hash, and which steps keep a dump. A step the engine refuses is reported after the steps before it are compared.
+- `todays_scenarios_are_the_recording` regenerates today's golden and economy runs and compares them to the recording. This shows the recording is of the right runs. It belongs to PR 0, and PR 2 may drop it.
+- `a_change_to_any_recorded_field_fails_at_its_step` is the mutation test. On a golden run and an economy, changing a step's time (first, middle, last, a recall), index, input, outcome, events, either hash or a dump fails at that step. Changing the start World, the start hash or the step count fails too. A record seq is checked by the golden's manifest.
+- `the_oracle_is_unchanged` pins the BLAKE3 over every file's name and bytes. A re-record or a hand edit needs that one source line changed, in review.
 - `the_golden_runs_match_their_blessed_manifests` checks that the state hash after each golden record, and at the end, equals the golden's own blessed manifest.
 - `the_oracle_is_complete` checks that all 70 runs are present, each economy has all its commands with both accepted and rejected outcomes, and every event kind and every action occurs.
-- `the_oracles_rules_are_frozen` checks the rules copy's pin.
-- `a_changed_recording_fails_at_its_step` is a negative test: a tampered step fails, naming that step.
+- `the_oracles_rules_are_frozen` checks the rules copy's pin, and that the copy parses to the same rules as testkit's v0, which the recorder ran on.
+
+## What PR 2 must do
+
+Here the replay runs on today's engine, with today's `World` and `Command` types, and the frozen rules read by today's single-file parser. PR 2 changes the engine's types and its rules. It must therefore:
+- **Keep frozen copies of today's types,** for reading these files: the World, commands, events and rejections.
+- **Map them by a strict, test-only id mapping** onto the catalog engine, with that mapping's negative tests.
+- **Load the frozen rules** through the oracle's own catalog in the new format, pinned in rules/LOCK.
+- **Run the same stream:** the same inputs at the same times, comparing every field.
+
+The comparison and the mutation test carry over unchanged.
