@@ -581,11 +581,12 @@ struct Inst {
 }
 
 fn inst() -> impl Strategy<Value = (Inst, Vec<i64>)> {
-    inst_scaled(1, 30)
+    inst_scaled(1, 3, 30)
 }
 
-/// `scale` multiplies the rate ranges and `cap` bounds the caps: (1, 30) is the sim's own.
-fn inst_scaled(scale: i64, cap: i64) -> impl Strategy<Value = (Inst, Vec<i64>)> {
+/// `scale` multiplies the rate ranges, and caps run from `min_cap` to `cap`: (1, 3, 30) is the
+/// sim's own.
+fn inst_scaled(scale: i64, min_cap: i64, cap: i64) -> impl Strategy<Value = (Inst, Vec<i64>)> {
     (2usize..=5)
         .prop_flat_map(move |n| {
             (0..n)
@@ -596,7 +597,7 @@ fn inst_scaled(scale: i64, cap: i64) -> impl Strategy<Value = (Inst, Vec<i64>)> 
                         prop_oneof![1 => Just(None), 4 => (0..i).prop_map(Some)].boxed()
                     };
                     (
-                        1i64.max(cap / 10)..=cap,
+                        min_cap..=cap,
                         parent,
                         1i64..=20 * scale,
                         proptest::collection::vec(
@@ -789,59 +790,63 @@ fn checked_solve(inst: &Inst, cls: &[Class]) -> Result<Vec<i64>, TestCaseError> 
     Ok(nets)
 }
 
-/// The same advance as the engine runs it: integer milliseconds, amounts in g·ms/h so rates in
-/// g/h are exact per millisecond, a crossing due at the first millisecond the bound is reached,
-/// and the stock clamped to its bound there. For large rates, where exact rationals overflow.
-fn advance_ms(inst: &Inst, start: &[i64]) -> Result<Vec<usize>, TestCaseError> {
-    const H: i128 = 3_600_000;
+/// The same advance as the engine's: each stock is a [`Quantity`], moved by the engine's own
+/// crossing arithmetic (`rising_crossing` and `falling_crossing`, the first millisecond the read
+/// reaches the bound) and snapped there as the solver's `bring` does. For large rates, where
+/// exact rationals overflow. Returns each join as (time, stock).
+fn advance_ms(inst: &Inst, start: &[i64]) -> Result<Vec<(i64, usize)>, TestCaseError> {
+    use crate::quantity::{MS_PER_HOUR, Quantity};
     let n = inst.caps.len();
-    let caps: Vec<i128> = inst.caps.iter().map(|&c| i128::from(c) * H).collect();
-    let mut amounts: Vec<i128> = start.iter().map(|&a| i128::from(a) * H).collect();
-    let mut t: i128 = 0;
-    let end: i128 = 1000 * H;
-    let mut joins = vec![0usize; n];
-    let class = |a: i128, cap: i128| {
-        if a <= 0 {
-            E
-        } else if a >= cap {
-            F
-        } else {
-            N
-        }
-    };
+    let mut stocks: Vec<Quantity> = start.iter().map(|&a| Quantity::new(a, 0, 0)).collect();
+    let mut t = 0i64;
+    let end = 1000 * MS_PER_HOUR;
+    let mut joins = Vec::new();
+    let fail = |e: crate::quantity::QuantityError| TestCaseError::fail(e.to_string());
     for _ in 0..400 {
-        let cls: Vec<Class> = (0..n).map(|i| class(amounts[i], caps[i])).collect();
+        let cls: Vec<Class> = (0..n)
+            .map(|i| Class::of(stocks[i].value_at(t).unwrap(), inst.caps[i]))
+            .collect();
         let nets = checked_solve(inst, &cls)?;
-        let mut next: Option<i128> = None;
+        let mut next: Option<(i64, Vec<usize>)> = None;
         for i in 0..n {
-            let net = i128::from(nets[i]);
-            let dist = if net < 0 && amounts[i] > 0 {
-                Some((amounts[i], -net))
-            } else if net > 0 && amounts[i] < caps[i] {
-                Some((caps[i] - amounts[i], net))
-            } else {
-                None
+            stocks[i] = stocks[i].with_rate(t, nets[i]).map_err(fail)?;
+            let at = match nets[i].signum() {
+                1 if cls[i] != F => stocks[i].rising_crossing(inst.caps[i]).map_err(fail)?,
+                -1 if cls[i] != E => stocks[i].falling_crossing(0).map_err(fail)?,
+                _ => None,
             };
-            if let Some((d, r)) = dist {
-                let dt = (d + r - 1) / r;
-                next = Some(next.map_or(dt, |b| b.min(dt)));
+            if let Some(at) = at {
+                match &mut next {
+                    Some((best, v)) if at == *best => v.push(i),
+                    Some((best, _)) if at > *best => {}
+                    _ => next = Some((at, vec![i])),
+                }
             }
         }
-        let Some(dt) = next else { return Ok(joins) };
-        if t + dt > end {
+        let Some((at, crossing)) = next else {
+            return Ok(joins);
+        };
+        if at > end {
             return Ok(joins);
         }
-        t += dt;
-        for i in 0..n {
-            let was = cls[i];
-            amounts[i] = (amounts[i] + i128::from(nets[i]) * dt).clamp(0, caps[i]);
-            let now = class(amounts[i], caps[i]);
-            if now != was && now != N && nets[i] != 0 {
-                joins[i] += 1;
-            }
+        prop_assert!(at > t, "a crossing at {} is not after {}", at, t);
+        t = at;
+        for i in crossing {
+            let bound = if nets[i] > 0 { inst.caps[i] } else { 0 };
+            stocks[i] = stocks[i].snapped(bound, t).map_err(fail)?;
+            joins.push((t, i));
         }
     }
     Err(TestCaseError::fail("more than 400 joins: a loop"))
+}
+
+/// Joins per stock.
+fn counts(n: usize, joins: &[(i64, usize)]) -> Vec<usize> {
+    let mut c = vec![0; n];
+    for &(_, i) in joins {
+        c[i] += 1;
+    }
+    c
 }
 
 fn advance(inst: &Inst, start: &[i64]) -> Result<Vec<usize>, TestCaseError> {
@@ -895,8 +900,8 @@ fn advance(inst: &Inst, start: &[i64]) -> Result<Vec<usize>, TestCaseError> {
     Err(TestCaseError::fail("more than 400 joins: a loop"))
 }
 
-/// Fixed seeds, so CI runs the same forests every time (RULING-11). `FOREST_CASES` raises the
-/// count for a longer local search; `FOREST_SEED` picks another seed.
+/// Fixed seeds, so CI runs the same forests every time (RULING-11). CI sets `FOREST_CASES` to
+/// 30,000 (ci.yml); the local default is 3,000. `FOREST_SEED` picks another seed.
 fn config() -> proptest::test_runner::Config {
     fn env<T: std::str::FromStr>(k: &str) -> Option<T> {
         std::env::var(k).ok().and_then(|v| v.parse().ok())
@@ -925,8 +930,8 @@ proptest! {
     /// The same at large rates over small and large caps: rates up to a million times the sim's
     /// (tens of tonnes an hour), caps from 1 g, so crossings are milliseconds apart.
     #[test]
-    fn large_rates_and_small_caps_stay_within_the_bound((inst, amounts) in inst_scaled(1_000_000, 1_000_000)) {
-        within_bound(&inst, &advance_ms(&inst, &amounts)?)?;
+    fn large_rates_and_small_caps_stay_within_the_bound((inst, amounts) in inst_scaled(1_000_000, 1, 1_000_000)) {
+        within_bound(&inst, &counts(inst.caps.len(), &advance_ms(&inst, &amounts)?))?;
     }
 }
 
@@ -964,6 +969,25 @@ fn a_products_full_join_refills_its_input() {
     let joins = advance(&inst, &[1, 0, 0]).unwrap();
     assert_eq!(joins, vec![2, 1, 0]);
     // The engine's integer-millisecond advance sees the same joins.
-    assert_eq!(advance_ms(&inst, &[1, 0, 0]).unwrap(), vec![2, 1, 0]);
+    assert_eq!(
+        counts(3, &advance_ms(&inst, &[1, 0, 0]).unwrap()),
+        vec![2, 1, 0]
+    );
     assert_eq!(inst.influence(0), vec![1, 2]);
+}
+
+/// R2's case on 3ec2686: 1 g falling at 1 g/h reads 0 at the first millisecond (the read floors),
+/// not after an hour. The advance takes the engine's crossing, so it joins at t = 1 ms.
+#[test]
+fn a_falling_gram_joins_at_the_first_millisecond() {
+    // r0 is extracted at 1 g/h and holds 1 g; its product r1 (1 -> 1, rated 2) draws 2 g/h of it.
+    let inst = Inst {
+        caps: vec![10, 10],
+        parents: vec![None, Some(0)],
+        ext: vec![1, 0],
+        convs: vec![vec![], vec![(1, 1, 2)]],
+        draws: vec![vec![], vec![]],
+    };
+    let joins = advance_ms(&inst, &[1, 0]).unwrap();
+    assert_eq!(joins.first(), Some(&(1, 0)), "{joins:?}");
 }

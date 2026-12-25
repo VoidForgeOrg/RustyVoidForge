@@ -2875,12 +2875,12 @@ Each entry records its date, the package that made it, the decision, the reasons
 
     Each checks conservation: production = discard + outflow + net, a discard only at a full stock and never negative, and an empty stock never draining.
   - **The allocation oracle** is a naive solver that shares no code: gram-by-gram splits, a recursive claim and a linear-scan least sufficient input. It agrees at every solve of the random advances.
-  - **The `sim/forest.py` port.** On its random-forest generator (3,000 cases a run, with fixed seeds; 30,000 in a local search), each forest advances up to 1,000 h over exact rationals, with a solve at every join. At every solve the test checks:
+  - **The `sim/forest.py` port.** On its random-forest generator (fixed seeds; 30,000 cases per suite in CI, set by `FOREST_CASES` in ci.yml, and 3,000 locally by default), each forest advances up to 1,000 h over exact rationals, with a solve at every join. At every solve the test checks:
     - the oracle;
     - conservation;
     - consistency, by classing as normal every leaving stock and every subset of up to 3 of them;
     - the influence-set inequality;
     - no loop within 400 joins.
 
-    Again at rates up to a million times the sim's, over caps from 1 g, on the engine's own integer-millisecond advance. The minimal case behind RULING-11 is a named regression on both advances.
+    Again at rates up to a million times the sim's, over caps from 1 g, on an advance driven by the engine's own crossing arithmetic: each stock is a `Quantity` that crosses at `rising_crossing` or `falling_crossing` and snaps as the solver does (review-r2's HIGH on 3ec2686; its 1 g case, which reads 0 at 1 ms, is a regression). The minimal case behind RULING-11 is a named regression on both advances.
 - Where it's recorded: `crates/voidforge-core/src/forest.rs` and `forest/tests.rs`, `crates/voidforge-testkit/tests/forest_v0.rs`.
