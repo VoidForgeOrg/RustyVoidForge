@@ -68,7 +68,7 @@ HOMEWORLD
 Starts with 1 Drill, 1 Refinery · 2,000 t ore, 1,500 t ingots · 2 of 8 slots used
 Net per hour: ore +2 t/h, ingots +16 t/h, steel 0 t/h
 
-Kind          Cost                        Homeworld hours
+Kind          Cost                        Homeworld time
 Drill         150 t ingots                9.4 h
 Refinery      250 t ingots                15.6 h
 Foundry       200 t ingots                12.5 h
@@ -76,7 +76,7 @@ Shipyard      1,200 t ingots              75 h
 Colony Ship   800 t ingots                50 h
 Cargo Vessel  300 t ingots                18.8 h
 Hauler        900 t ingots + 100 t steel  never: the homeworld makes no steel
-Homeworld hours: the cost ÷ the homeworld's net output of it, at the start; the slowest resource decides.
+Homeworld time: the cost ÷ the homeworld's net output of it, at the start; the slowest resource decides.
 ";
     let got = sheet(&test_extra(), "rules/test_extra", HASH, false);
     assert_eq!(got, expected, "\n{got}");
@@ -187,4 +187,32 @@ fn a_chain_past_99_buildings_shows_ratios_instead() {
     );
     // 101 t/h mined, 103 t/h taken: 103 : 101 would pass 99.
     assert_eq!(sheet::balanced(&[(0, 101), (103, 1)]), Err(vec![100, 98]));
+}
+
+#[test]
+fn a_fast_sets_homeworld_time_is_never_zero() {
+    let c = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0-fast"))
+        .unwrap()
+        .catalog;
+    let s = sheet(&c, "rules/v0-fast", HASH, false);
+    // 3,600 times v0's rates: v0's 9.4 h for a Drill is 9.375 s, rounded up.
+    let drill = s
+        .lines()
+        .filter(|l| l.starts_with("Drill "))
+        .last()
+        .unwrap();
+    assert!(drill.ends_with("150 t ingots    10 s"), "{drill}");
+    let yard = s
+        .lines()
+        .filter(|l| l.starts_with("Shipyard "))
+        .last()
+        .unwrap();
+    assert!(
+        yard.ends_with(" 75 s") || yard.ends_with(" 2 min"),
+        "{yard}"
+    );
+    assert!(
+        !s.contains(" 0 h") && !s.contains(" 0 s") && !s.contains(" 0 min"),
+        "{s}"
+    );
 }

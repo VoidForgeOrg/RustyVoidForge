@@ -486,14 +486,17 @@ fn homeworld_makes(c: &Catalog) -> BTreeMap<&Id, bool> {
     makes
 }
 
-/// How long the homeworld's net output takes to pay `cost`: the slowest resource decides.
+/// How long the homeworld's net output takes to pay `cost`: the slowest resource decides. An hour
+/// or more in tenths of an hour, rounded to nearest; under an hour in whole minutes, or seconds
+/// under a minute, rounded up, so never `0` (dev-design on #107: v0-fast's times are seconds).
 fn homeworld_hours(
     names: &Names<'_>,
     cost: &BTreeMap<Id, i64>,
     net: &BTreeMap<Id, i64>,
     makes: &BTreeMap<&Id, bool>,
 ) -> String {
-    let mut worst: u128 = 0;
+    // The slowest resource as a fraction of an hour: g / n.
+    let mut worst: Option<(u128, u128)> = None;
     for (r, g) in names.in_order(cost) {
         let n = net.get(r).copied().unwrap_or(0);
         if n <= 0 {
@@ -504,17 +507,33 @@ fn homeworld_hours(
             };
             return format!("never: the homeworld {what} {}", names.short(r));
         }
-        // Tenths of an hour, rounded to nearest.
-        let g = u128::from(g.unsigned_abs());
-        let n = u128::from(n.unsigned_abs());
-        let tenths = div(g.saturating_mul(20).saturating_add(n), n.saturating_mul(2));
-        worst = worst.max(tenths);
+        let (g, n) = (u128::from(g.unsigned_abs()), u128::from(n.unsigned_abs()));
+        // g/n > wg/wn  ⇔  g·wn > wg·n
+        if worst.is_none_or(|(wg, wn)| g.saturating_mul(wn) > wg.saturating_mul(n)) {
+            worst = Some((g, n));
+        }
     }
-    let (whole, tenth) = (div(worst, 10), worst.checked_rem(10).unwrap_or(0));
-    if tenth == 0 {
-        format!("{} h", grouped(whole))
+    let Some((g, n)) = worst else {
+        return "-".into();
+    };
+    let ceil = |unit: u128| {
+        div(
+            g.saturating_mul(unit).saturating_add(n.saturating_sub(1)),
+            n,
+        )
+    };
+    if g >= n {
+        let tenths = div(g.saturating_mul(20).saturating_add(n), n.saturating_mul(2));
+        let (whole, tenth) = (div(tenths, 10), tenths.checked_rem(10).unwrap_or(0));
+        if tenth == 0 {
+            format!("{} h", grouped(whole))
+        } else {
+            format!("{}.{tenth} h", grouped(whole))
+        }
+    } else if g.saturating_mul(60) >= n {
+        format!("{} min", ceil(60))
     } else {
-        format!("{}.{tenth} h", grouped(whole))
+        format!("{} s", ceil(3_600).max(1))
     }
 }
 
@@ -835,7 +854,7 @@ pub fn sheet(c: &Catalog, dir: &str, hash: &str, markdown: bool) -> String {
     let mut t = Table::new(&[
         ("Kind", Align::Left),
         ("Cost", Align::Left),
-        ("Homeworld hours", Align::Left),
+        ("Homeworld time", Align::Left),
     ]);
     for (_, b) in ordered(&c.buildings, |b| &b.display) {
         t.row(vec![
@@ -852,7 +871,7 @@ pub fn sheet(c: &Catalog, dir: &str, hash: &str, markdown: bool) -> String {
         ]);
     }
     table(&mut out, &t);
-    let note = "Homeworld hours: the cost ÷ the homeworld's net output of it, at the start; the slowest resource decides.";
+    let note = "Homeworld time: the cost ÷ the homeworld's net output of it, at the start; the slowest resource decides.";
     if markdown {
         out.push_str(&format!("\n{note}\n"));
     } else {

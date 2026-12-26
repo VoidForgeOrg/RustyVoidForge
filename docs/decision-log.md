@@ -2963,7 +2963,7 @@ Each entry records its date, the package that made it, the decision, the reasons
     - a header;
     - RESOURCES, BUILDINGS and SHIPS tables: cost, build time, draw per hour, demolition, score, role, speed and hold;
     - CHAINS: each path from an extractor to a resource nothing converts, with the fewest whole buildings that leave nothing over between steps, or ratios once a count passes 99;
-    - HOMEWORLD: the start, its net output per hour, and each kind's cost in hours of that output.
+    - HOMEWORLD: the start, its net output per hour, and each kind's cost in time of that output (Homeworld time: tenths of an hour, or whole minutes or seconds rounded up under an hour, never 0; dev-design on #107).
   - **The units are the authoring units, exact:** `62.5 t/h`, `1 h 30 min`. Integer arithmetic throughout; only Homeworld hours and chain ratios are rounded, to one and two decimals.
   - **The homeworld's net output comes from the engine's own flow solver** (`voidforge_core::forest::solve`), run on a network built from the starting buildings and stocks, without a world or a database. That is the first allocation a fresh homeworld gets. A per-building fallback, labelled as such, covers a network the solver refuses, which validation makes unreachable today.
   - **A set that doesn't load** prints rules-check's error and no sheet, and exits 1.
