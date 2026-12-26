@@ -16,8 +16,9 @@ the web, and CI runs that on every change.
    sections below list every field). An id is permanent once a universe uses it; names can change
    at any time.
 2. **Check it:** `just rules-check rules/main`. It prints the set's hash, its ids by category and
-   every value as it was read, or it names the first problem: its file and field, or, for a rule
-   across entries (such as a recipe limit below), the set and the ids involved.
+   every value as it was read, or the first problem as `rules/main/ships.toml:18: ships.hauler.cost…`,
+   a `file:line` your editor or terminal opens. A rule across entries (such as a recipe limit below)
+   lists every entry involved, each at its own `file:line`.
 3. **Test:** `just test`. No test names your new kind or pins `rules/main/` to v0's values; they
    run on v0 and on sets of their own, and check only that `rules/main/` is valid and runs.
 4. **Play it in a fresh universe.** Start the local stack first (`just up`). A universe is pinned

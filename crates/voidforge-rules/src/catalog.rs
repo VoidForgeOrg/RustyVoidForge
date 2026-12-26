@@ -6,7 +6,7 @@
 //! permanent; display strings (`name`, `short`, `plural`, `order`, `description`) are carried
 //! but never reach the engine or the rules hash.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use voidforge_core::rules::WorldgenSpec;
@@ -162,18 +162,74 @@ pub enum Set {
     Derived(Derive),
 }
 
-/// Why a set was refused: the file (when one applies) and the problem, with the field named.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{}{problem}", file.as_ref().map(|f| format!("{f}: ")).unwrap_or_default())]
+/// Why a set was refused: the file and line (when one applies) and the problem, with the field
+/// named. A problem across entries lists each entry involved with its own file and line (slice 73
+/// PR 1), so an editor or terminal can open every one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, thiserror::Error)]
 pub struct CatalogError {
     pub file: Option<String>,
+    /// The 1-based line in `file` of the field the problem names, or of its entry's table.
+    pub line: Option<usize>,
     pub problem: String,
+    /// The entries a cross-entry problem is about, such as every recipe into one resource.
+    pub entries: Vec<Entry>,
+}
+
+/// One entry a problem involves: its path (`buildings.refinery`) and where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Entry {
+    pub path: String,
+    pub file: Option<String>,
+    pub line: Option<usize>,
+}
+
+/// `file:line: ` or `file: ` or nothing: the form editors and terminals link.
+fn place(file: Option<&String>, line: Option<usize>) -> String {
+    match (file, line) {
+        (Some(f), Some(l)) => format!("{f}:{l}: "),
+        (Some(f), None) => format!("{f}: "),
+        (None, _) => String::new(),
+    }
+}
+
+impl std::fmt::Display for CatalogError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}",
+            place(self.file.as_ref(), self.line),
+            self.problem
+        )?;
+        for e in &self.entries {
+            write!(f, "\n  {}{}", place(e.file.as_ref(), e.line), e.path)?;
+        }
+        Ok(())
+    }
 }
 
 fn err(file: Option<&str>, problem: impl Into<String>) -> CatalogError {
     CatalogError {
         file: file.map(str::to_owned),
         problem: problem.into(),
+        ..CatalogError::default()
+    }
+}
+
+/// [`err`] about several entries, each a path such as `buildings.refinery`.
+fn err_across(
+    problem: impl Into<String>,
+    entries: impl IntoIterator<Item = String>,
+) -> CatalogError {
+    CatalogError {
+        problem: problem.into(),
+        entries: entries
+            .into_iter()
+            .map(|path| Entry {
+                path,
+                ..Entry::default()
+            })
+            .collect(),
+        ..CatalogError::default()
     }
 }
 
@@ -364,6 +420,44 @@ pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
 /// [`parse_set`], with where each table came from, so a problem found later (by the engine's
 /// `Rules::validate`) can name its file too. A derived set has no tables: its sources are empty.
 pub fn parse_set_sourced(files: &[(&str, &str)]) -> Result<(Set, Sources), CatalogError> {
+    parse_unplaced(files).map_err(|e| placed(e, files))
+}
+
+/// Gives a problem, and each entry it lists, its file and line, from the field path it names
+/// (`ships.hauler.cost.steel: …`). A path no file holds keeps what it had.
+pub(crate) fn placed(mut e: CatalogError, files: &[(&str, &str)]) -> CatalogError {
+    // The leading path, bare or in backticks: `buildings.drill.cost: …`, `` `name` must … ``.
+    let path = e
+        .problem
+        .trim_start_matches('`')
+        .split([':', ' ', '`'])
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    match e.file.as_deref() {
+        Some(file) if e.line.is_none() => {
+            if let Some((_, text)) = files.iter().find(|(n, _)| *n == file) {
+                e.line = crate::locate::line_of(text, &path);
+            }
+        }
+        Some(_) => {}
+        None => {
+            if let Some((file, line)) = crate::locate::find(files, &path) {
+                e.file = Some(file.to_owned());
+                e.line = Some(line);
+            }
+        }
+    }
+    for entry in &mut e.entries {
+        if let Some((file, line)) = crate::locate::find(files, &entry.path) {
+            entry.file = Some(file.to_owned());
+            entry.line = Some(line);
+        }
+    }
+    e
+}
+
+fn parse_unplaced(files: &[(&str, &str)]) -> Result<(Set, Sources), CatalogError> {
     if files.is_empty() {
         return Err(err(None, "the set has no .toml files"));
     }
@@ -380,8 +474,12 @@ pub fn parse_set_sourced(files: &[(&str, &str)]) -> Result<(Set, Sources), Catal
     let mut sorted: Vec<&(&str, &str)> = files.iter().collect();
     sorted.sort_by_key(|(file, _)| *file);
     for (file, text) in sorted {
-        let parsed: FileT =
-            toml::from_str(text).map_err(|e| err(Some(file), e.to_string().trim().to_owned()))?;
+        let parsed: FileT = toml::from_str(text).map_err(|e: toml::de::Error| CatalogError {
+            file: Some((*file).to_owned()),
+            line: e.span().map(|s| crate::locate::line_at(text, s.start)),
+            problem: e.message().trim().to_owned(),
+            ..CatalogError::default()
+        })?;
         single(&mut version, parsed.version, file, "version")?;
         single(&mut name, parsed.name, file, "name")?;
         single(&mut derive, parsed.derive, file, "derive")?;
@@ -409,10 +507,26 @@ pub fn parse_set_sourced(files: &[(&str, &str)]) -> Result<(Set, Sources), Catal
             && buildings.is_empty()
             && ships.is_empty();
         if !only {
-            return Err(err(
-                Some(&derive.file),
-                "a derived set has only `version`, `name` and `derive`; its values come from `derive.from`",
-            ));
+            // Each table it shouldn't have, where it is (QA LOW-1 on #106).
+            let extra = [
+                ("planet", planet.is_some()),
+                ("homeworld", homeworld.is_some()),
+                ("scoring", scoring.is_some()),
+                ("worldgen", worldgen.is_some()),
+                ("resources", !resources.is_empty()),
+                ("buildings", !buildings.is_empty()),
+                ("ships", !ships.is_empty()),
+            ]
+            .into_iter()
+            .filter(|(_, present)| *present)
+            .map(|(table, _)| table.to_owned());
+            return Err(CatalogError {
+                file: Some(derive.file.clone()),
+                ..err_across(
+                    "a derived set has only `version`, `name` and `derive`; its values come from `derive.from`",
+                    extra,
+                )
+            });
         }
         if derive.value.time_scale <= 0 {
             return Err(err(
@@ -778,7 +892,7 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
     }
 
     // Each resource has one source (RULING-7): all extractors, or all converters from one input.
-    let mut extracted: BTreeSet<&Id> = BTreeSet::new();
+    let mut extracted: BTreeMap<&Id, Vec<&Id>> = BTreeMap::new();
     let mut made_from: BTreeMap<&Id, BTreeMap<&Id, Vec<&Id>>> = BTreeMap::new();
     let mut shipyards = 0_usize;
     for (id, b) in &c.buildings {
@@ -801,7 +915,7 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
                     ));
                 }
                 positive(&format!("{p}.extractor.extracts"), *rate_g_per_h)?;
-                extracted.insert(resource);
+                extracted.entry(resource).or_default().push(id);
             }
             Role::Converter {
                 input,
@@ -852,12 +966,16 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
         }
     }
     for (output, inputs) in &made_from {
-        if extracted.contains(output) {
-            return Err(err(
-                None,
+        if let Some(extractors) = extracted.get(output) {
+            let makers = inputs.values().flatten();
+            return Err(err_across(
                 format!(
                     "{output} is both extracted and made by a recipe; a resource has one source (slice 72, RULING-7)"
                 ),
+                extractors
+                    .iter()
+                    .chain(makers)
+                    .map(|b| format!("buildings.{b}")),
             ));
         }
         if inputs.len() > 1 {
@@ -868,12 +986,12 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
                     format!("{input} (by {})", by.join(", "))
                 })
                 .collect();
-            return Err(err(
-                None,
+            return Err(err_across(
                 format!(
                     "{output} is made from {}; recipes into one resource must share an input (slice 72, RULING-7)",
                     named.join(" and ")
                 ),
+                inputs.values().flatten().map(|b| format!("buildings.{b}")),
             ));
         }
     }
@@ -887,12 +1005,17 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
             };
             if seen.contains(input) {
                 let path: Vec<&str> = seen.iter().map(|r| r.as_str()).collect();
-                return Err(err(
-                    None,
+                // The converters of each step, from the first resource back to `input`.
+                let steps = seen
+                    .iter()
+                    .filter_map(|r| made_from.get(r))
+                    .flat_map(|i| i.values().flatten());
+                return Err(err_across(
                     format!(
                         "recipes form a cycle through {} and back to {input}",
                         path.join(" <- ")
                     ),
+                    steps.map(|b| format!("buildings.{b}")),
                 ));
             }
             seen.push(input);
@@ -960,21 +1083,21 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
         }
     }
     if shipyards == 0 {
-        return Err(err(
-            None,
+        return Err(err_across(
             "the game needs at least one building with the shipyard role",
+            [String::from("buildings")],
         ));
     }
     if colonizers == 0 {
-        return Err(err(
-            None,
+        return Err(err_across(
             "the game needs at least one ship with `colonizes = true`",
+            [String::from("ships")],
         ));
     }
     if carriers == 0 {
-        return Err(err(
-            None,
+        return Err(err_across(
             "the game needs at least one ship with a cargo capacity",
+            [String::from("ships")],
         ));
     }
 
@@ -1009,12 +1132,12 @@ fn distinct<'a>(
     let mut seen: BTreeMap<&str, &Id> = BTreeMap::new();
     for (id, text) in entries {
         if let Some(first) = seen.insert(text.trim(), id) {
-            return Err(err(
-                None,
+            return Err(err_across(
                 format!(
                     "{category}.{first} and {category}.{id} have the same {field} \"{}\"; a player tells them apart by it (D-092)",
                     text.trim()
                 ),
+                [format!("{category}.{first}"), format!("{category}.{id}")],
             ));
         }
     }
