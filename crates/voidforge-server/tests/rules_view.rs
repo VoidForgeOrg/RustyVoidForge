@@ -17,7 +17,7 @@ fn rules_dir() -> std::path::PathBuf {
 /// The answer `serve` would give for the rule set at this path, and the set's hash.
 fn answer(set: &Path) -> (Value, String) {
     let loaded = voidforge_rules::load(set).expect("the rule set loads");
-    let body = voidforge_server::rules_view::body(&loaded.catalog, &loaded.hash);
+    let body = voidforge_server::rules_view::body(&loaded.catalog, &loaded.hash).unwrap();
     (
         serde_json::from_slice(&body).expect("the body is JSON"),
         voidforge_rules::hash::hex(&loaded.hash),
@@ -135,7 +135,7 @@ fn v0_fast_differs_from_v0_only_where_its_files_do() {
 fn the_answer_is_the_contracts_rules_view() {
     // The body deserializes as the api-types view, whose fields deny anything unknown.
     let loaded = voidforge_rules::load(&rules_dir().join("v0")).unwrap();
-    let body = voidforge_server::rules_view::body(&loaded.catalog, &loaded.hash);
+    let body = voidforge_server::rules_view::body(&loaded.catalog, &loaded.hash).unwrap();
     let view: voidforge_api_types::rules::RulesView = serde_json::from_slice(&body).unwrap();
     assert_eq!(view.ships[1].cargo_capacity_g, 500_000_000);
     assert!(matches!(
@@ -333,3 +333,28 @@ speed = "15.031 u/h"
 cargo_capacity = "500,000,032 g"
 score = 138
 "#;
+
+/// R1-1 on #104: a catalog whose converter output leaves 64 bits (validation refuses one, so this
+/// one skips it) is a typed refusal naming the building, never a panic.
+#[test]
+fn an_unshowable_converter_is_refused_not_a_panic() {
+    let mut loaded = voidforge_rules::load(&rules_dir().join("v0")).unwrap();
+    let refinery = loaded
+        .catalog
+        .buildings
+        .values_mut()
+        .find(|b| matches!(b.role, voidforge_rules::catalog::Role::Converter { .. }))
+        .unwrap();
+    if let voidforge_rules::catalog::Role::Converter {
+        b, intake_g_per_h, ..
+    } = &mut refinery.role
+    {
+        *b = 1_000_000_000;
+        *intake_g_per_h = 1_000_000_000_000;
+    }
+    let e = voidforge_server::rules_view::body(&loaded.catalog, &loaded.hash).unwrap_err();
+    assert!(
+        e.to_string().contains("building refinery's output rate"),
+        "{e}"
+    );
+}

@@ -237,10 +237,46 @@ pub enum Mission {
 /// (D-092). A resource not listed is none, and a response lists only positive amounts. In a
 /// request a zero means none, and a negative amount is the core's 422 `invalid_cargo`, as
 /// before; a key `/rules` doesn't have is refused by the server as the body is decoded.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+///
+/// A key given twice is refused, naming it, as the struct before it refused a repeated field
+/// (R1-2 on #104): never last-wins.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(transparent)]
 #[schema(example = json!({"iron_ingot": 150000000}))]
 pub struct Cargo(pub std::collections::BTreeMap<ResourceId, i64>);
+
+impl<'de> Deserialize<'de> for Cargo {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Amounts;
+
+        impl<'de> serde::de::Visitor<'de> for Amounts {
+            type Value = Cargo;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("grams of each resource, by resource id")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Cargo, M::Error> {
+                let mut amounts = std::collections::BTreeMap::new();
+                while let Some((resource, grams)) = map.next_entry::<ResourceId, i64>()? {
+                    if amounts.contains_key(&resource) {
+                        return Err(serde::de::Error::custom(format!(
+                            "resource `{}` is given twice in the cargo",
+                            resource.as_str()
+                        )));
+                    }
+                    amounts.insert(resource, grams);
+                }
+                Ok(Cargo(amounts))
+            }
+        }
+
+        deserializer.deserialize_map(Amounts)
+    }
+}
 
 impl Cargo {
     /// The grams of `resource`, 0 if none.

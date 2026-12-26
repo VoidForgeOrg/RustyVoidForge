@@ -783,10 +783,10 @@ async fn serve(
     let (rules, rules_body) = match voidforge_rules::load(&args.rules) {
         // `GET /rules` answers this catalog, built once (D-058, D-092); recovery then checks the
         // universe is pinned to its hash.
-        Ok(set) => {
-            let body = crate::rules_view::body(&set.catalog, &set.hash);
-            (set.rules, body)
-        }
+        Ok(set) => match crate::rules_view::body(&set.catalog, &set.hash) {
+            Ok(body) => (set.rules, body),
+            Err(e) => return fail(ServeExit::Input, Cause::Rules, &e),
+        },
         Err(e) => {
             return fail(ServeExit::Input, Cause::Rules, &format_args!("{e}"));
         }

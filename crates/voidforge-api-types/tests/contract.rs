@@ -414,6 +414,15 @@ fn invalid_payloads_are_refused() {
         refused("CommandRequest", bad.clone());
         serde_refuses(&bad);
     }
+    // A cargo key given twice is refused by serde, naming it, never last-wins (R1-2 on #104), as
+    // the struct before it refused a repeated field. A schema validator reads JSON objects
+    // last-wins, so this one, like every repeated field, is serde's alone.
+    let twice = r#"{"type":"assemble_fleet","payload":{"planet_id":1042,"ship_ids":[7001],
+        "cargo":{"iron_ingot":1,"iron_ingot":2}}}"#;
+    let e = serde_json::from_str::<CommandRequest>(twice)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("resource `iron_ingot` is given twice"), "{e}");
     // Duplicate ship IDs: the schema's uniqueItems and the edge check (D-029 Q1).
     let dup = json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [7001, 7001],
         "cargo": {}}});

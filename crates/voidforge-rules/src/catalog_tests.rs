@@ -352,6 +352,28 @@ fn a_converter_intake_is_a_whole_number_of_batches() {
     );
 }
 
+/// R1-1 on #104: a converter whose output rate leaves 64 bits is refused by rules-check, naming
+/// it, never left to panic serve's `/rules` (R1's probe recipe, as written).
+#[test]
+fn a_converter_output_beyond_64_bits_is_refused() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "recipe = \"1 iron_ore -> 2 iron_ingot\", speed = \"8 t/h of iron_ore\"",
+        "recipe = \"1 iron_ore -> 1000000000 iron_ingot\", speed = \"1000000 t/h of iron_ore\"",
+    ));
+    assert!(
+        message.contains("buildings.refinery.converter.speed: its output rate")
+            && message.contains("beyond 64 bits"),
+        "{message}"
+    );
+    assert_eq!(
+        catalog::converter_output_g_per_h(8_000_000, 1, 2),
+        Some(16_000_000)
+    );
+    assert_eq!(catalog::converter_output_g_per_h(8_000_000, 3, 2), None);
+    assert_eq!(catalog::converter_output_g_per_h(i64::MAX, 1, 2), None);
+}
+
 const SCRAP: &str = "[resources.scrap]\nname = \"Scrap\"\nplanet_cap = \"2,000 t\"\nscore = { points = 1, per = \"20 t\" }\n";
 
 fn converter(id: &str, recipe: &str, speed: &str) -> String {

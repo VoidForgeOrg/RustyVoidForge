@@ -345,7 +345,7 @@
           "minimum": -9223372036854775808,
           "type": "integer"
         },
-        "description": "Grams of each resource, loaded or carried, by resource id: `{\"iron_ingot\": 150000000}`\n(D-092). A resource not listed is none, and a response lists only positive amounts. In a\nrequest a zero means none, and a negative amount is the core's 422 `invalid_cargo`, as\nbefore; a key `/rules` doesn't have is refused by the server as the body is decoded.",
+        "description": "Grams of each resource, loaded or carried, by resource id: `{\"iron_ingot\": 150000000}`\n(D-092). A resource not listed is none, and a response lists only positive amounts. In a\nrequest a zero means none, and a negative amount is the core's 422 `invalid_cargo`, as\nbefore; a key `/rules` doesn't have is refused by the server as the body is decoded.\n\nA key given twice is refused, naming it, as the struct before it refused a repeated field\n(R1-2 on #104): never last-wins.",
         "example": {
           "iron_ingot": 150000000
         },

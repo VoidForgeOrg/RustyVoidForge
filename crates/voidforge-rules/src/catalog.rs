@@ -86,6 +86,17 @@ pub enum Role {
     Shipyard { parallel_builds: u32 },
 }
 
+/// A converter's output rate: `intake_g_per_h / a * b`, exact when the intake is a whole number
+/// of batches. None when it doesn't divide or leaves 64 bits; validation refuses either, so on a
+/// loaded catalog it is always Some (R1-1 on #104).
+#[must_use]
+pub fn converter_output_g_per_h(intake_g_per_h: i64, a: i64, b: i64) -> Option<i64> {
+    if intake_g_per_h.checked_rem(a) != Some(0) {
+        return None;
+    }
+    intake_g_per_h.checked_div(a)?.checked_mul(b)
+}
+
 /// A building kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Building {
@@ -795,8 +806,8 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
                 input,
                 a,
                 output,
+                b: per_batch,
                 intake_g_per_h,
-                ..
             } => {
                 for r in [input, output] {
                     if !c.resources.contains_key(r) {
@@ -812,6 +823,14 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
                         None,
                         format!(
                             "{p}.converter.speed: {intake_g_per_h} g/h is not a whole number of batches of {a} g of {input}; the intake must be a multiple of the recipe's input amount"
+                        ),
+                    ));
+                }
+                if converter_output_g_per_h(*intake_g_per_h, *a, *per_batch).is_none() {
+                    return Err(err(
+                        None,
+                        format!(
+                            "{p}.converter.speed: its output rate, {intake_g_per_h} g/h / {a} * {per_batch} g of {output}, is too large (beyond 64 bits)"
                         ),
                     ));
                 }

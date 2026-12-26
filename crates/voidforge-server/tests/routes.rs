@@ -779,6 +779,8 @@ async fn every_malformed_body_is_400_and_applies_nothing(pool: PgPool) {
         ("unknown resource", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"unobtainium":1}}}}}}"#)),
         // The cargo before RULING-14 names no resource: refused, never read as nothing.
         ("the old cargo shape", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"iron_ore_g":0,"iron_ingot_g":0}}}}}}"#)),
+        // A cargo key given twice is refused, never last-wins (R1-2 on #104).
+        ("a cargo key twice", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"iron_ingot":1,"iron_ingot":2}}}}}}"#)),
         ("over the body limit", big),
     ];
     for (name, body) in &cases {
@@ -1375,7 +1377,7 @@ fn v0_rules_body() -> axum::body::Bytes {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0"),
     )
     .expect("rules/v0 loads");
-    voidforge_server::rules_view::body(&set.catalog, &set.hash)
+    voidforge_server::rules_view::body(&set.catalog, &set.hash).unwrap()
 }
 
 /// `/rules` is public, the loaded rules exactly, and reading it joins nobody (P4.1r, D-058).

@@ -18,10 +18,11 @@ use voidforge_host::{
 use super::error::ApiError;
 use super::time::{OutOfRange, timestamp};
 
-/// A request's action under the loaded `rules`. The duplicate-ship check comes first (400
-/// `duplicate_ship_ids`); then every id the request names must be one `/rules` lists, or it is
-/// 400 `malformed_body` naming it, as an unknown kind always was (D-092, RULING-12): the core's
-/// 422 `unknown_kind` is its own defence, for callers that bypass the API.
+/// A request's action under the loaded `rules`. Every id the request names must be one `/rules`
+/// lists, or it is 400 `malformed_body` naming it, as an unknown kind always was (D-092,
+/// RULING-12): checked first, since serde refused one before anything else (R1's N1 on #104).
+/// Then the duplicate-ship check (400 `duplicate_ship_ids`). The core's 422 `unknown_kind` is its
+/// own defence, for callers that bypass the API.
 ///
 /// # Errors
 /// [`ErrorCode::DuplicateShipIds`] or [`ErrorCode::MalformedBody`], with its message.
@@ -45,6 +46,7 @@ pub fn action(request: CommandRequest, rules: &Rules) -> Result<Action, ApiError
             build: voidforge_host::ShipBuildId(c.ship_build_id.0),
         },
         CommandRequest::AssembleFleet(a) => {
+            let cargo = request_cargo(&a.cargo, rules)?;
             a.check_unique_ships()
                 .map_err(|code| ApiError::new(code, "the command names a ship more than once"))?;
             Action::AssembleFleet {
@@ -54,7 +56,7 @@ pub fn action(request: CommandRequest, rules: &Rules) -> Result<Action, ApiError
                     .iter()
                     .map(|s| voidforge_host::ShipId(s.0))
                     .collect::<BTreeSet<_>>(),
-                cargo: request_cargo(&a.cargo, rules)?,
+                cargo,
             }
         }
         CommandRequest::SendFleet(s) => Action::SendFleet {
@@ -508,4 +510,74 @@ fn event(e: DomainEvent) -> Result<Event, MapError> {
             planet_id: w::PlanetId(planet.0),
         },
     })
+}
+
+/// RULING-12's table against Rules v0, without a database, so a broken id check fails locally
+/// and not only in CI's Postgres stage (R1's N3 on #104).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v0() -> Rules {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0");
+        voidforge_rules::load(&dir).expect("rules/v0 loads").rules
+    }
+
+    fn request(json: &str) -> CommandRequest {
+        serde_json::from_str(json).expect("a well-formed request")
+    }
+
+    #[test]
+    fn an_id_not_in_rules_is_malformed_body_naming_it() {
+        let rules = v0();
+        for (json, named) in [
+            (
+                r#"{"type":"build_building","payload":{"planet_id":1,"building_type":"warp_gate"}}"#,
+                "building type `warp_gate`",
+            ),
+            (
+                r#"{"type":"queue_ship","payload":{"shipyard_id":1,"ship_type":"hauler"}}"#,
+                "ship type `hauler`",
+            ),
+            (
+                r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"unobtainium":1}}}"#,
+                "resource `unobtainium`",
+            ),
+            (
+                r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"iron_ore_g":0,"iron_ingot_g":0}}}"#,
+                "resource `iron_ingot_g`",
+            ),
+            // An unknown id comes before a repeated ship, as serde's refusal did (N1).
+            (
+                r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1,1],"cargo":{"unobtainium":1}}}"#,
+                "resource `unobtainium`",
+            ),
+        ] {
+            let e = action(request(json), &rules).expect_err(json);
+            assert_eq!(e.code, ErrorCode::MalformedBody, "{json}");
+            assert!(e.message.contains(named), "{json}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn v0_ids_pass_and_the_core_keeps_its_own_rules() {
+        let rules = v0();
+        for json in [
+            r#"{"type":"build_building","payload":{"planet_id":1,"building_type":"drill"}}"#,
+            r#"{"type":"build_building","payload":{"planet_id":1,"building_type":"shipyard"}}"#,
+            r#"{"type":"queue_ship","payload":{"shipyard_id":1,"ship_type":"cargo_vessel"}}"#,
+            r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"iron_ingot":1}}}"#,
+            // The core's to refuse: no cargo, and a negative amount (422 invalid_cargo).
+            r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{}}}"#,
+            r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"iron_ore":-1}}}"#,
+        ] {
+            assert!(action(request(json), &rules).is_ok(), "{json}");
+        }
+        let e = action(
+            request(r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1,1],"cargo":{}}}"#),
+            &rules,
+        )
+        .expect_err("a repeated ship");
+        assert_eq!(e.code, ErrorCode::DuplicateShipIds);
+    }
 }

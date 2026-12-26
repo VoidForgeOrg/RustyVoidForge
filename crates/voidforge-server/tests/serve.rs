@@ -738,9 +738,10 @@ async fn rules_answers_the_loaded_rules_file(pool: PgPool) {
     assert_eq!(r.status, 200, "{:?}", r.body);
     let set = voidforge_rules::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0"))
         .unwrap();
-    let want: Value =
-        serde_json::from_slice(&voidforge_server::rules_view::body(&set.catalog, &set.hash))
-            .unwrap();
+    let want: Value = serde_json::from_slice(
+        &voidforge_server::rules_view::body(&set.catalog, &set.hash).unwrap(),
+    )
+    .unwrap();
     assert_eq!(r.body, want);
     assert_eq!(
         r.body["rules_hash"].as_str(),

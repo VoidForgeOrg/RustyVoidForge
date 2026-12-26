@@ -15,7 +15,13 @@ use voidforge_api_types::rules::{
     ShipRules,
 };
 use voidforge_api_types::wire::{BuildingType, ResourceId, ShipType};
-use voidforge_rules::catalog::{Catalog, Display, Id, MassScore, Role};
+use voidforge_rules::catalog::{Catalog, Display, Id, MassScore, Role, converter_output_g_per_h};
+
+/// A catalog `/rules` can't show. Validation refuses every such catalog, so a loaded one never
+/// is; serve still refuses it by name at start rather than panic (R1-1 on #104).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("/rules can't show these rules: {0}")]
+pub struct ViewError(pub String);
 
 /// A catalog id as the wire's: the catalog's id form is the wire's (D-088), so this holds.
 fn id<T: TryFrom<String, Error = String>>(i: &Id) -> T {
@@ -54,8 +60,8 @@ fn mass(s: MassScore) -> MassPointsRules {
     }
 }
 
-fn role(r: &Role) -> RoleRules {
-    match r {
+fn role(building: &Id, r: &Role) -> Result<RoleRules, ViewError> {
+    Ok(match r {
         Role::Extractor {
             resource,
             rate_g_per_h,
@@ -75,20 +81,37 @@ fn role(r: &Role) -> RoleRules {
             output: id(output),
             b: *b,
             intake_g_per_h: *intake_g_per_h,
-            // The intake is a whole number of batches (validation), so this is exact, and it
-            // fits: validation bounds the output rate too.
-            output_g_per_h: intake_g_per_h / a * b,
+            output_g_per_h: converter_output_g_per_h(*intake_g_per_h, *a, *b).ok_or_else(|| {
+                ViewError(format!(
+                    "building {building}'s output rate is not a whole number of grams per hour within 64 bits"
+                ))
+            })?,
         },
         Role::Shipyard { parallel_builds } => RoleRules::Shipyard {
             parallel_builds: *parallel_builds,
         },
-    }
+    })
 }
 
 /// The view of `catalog`, pinned to `hash`.
-#[must_use]
-pub fn view(catalog: &Catalog, hash: &[u8; 32]) -> RulesView {
-    RulesView {
+///
+/// # Errors
+/// [`ViewError`] for a converter whose output rate isn't exact within 64 bits, which a validated
+/// catalog never has.
+pub fn view(catalog: &Catalog, hash: &[u8; 32]) -> Result<RulesView, ViewError> {
+    let mut buildings = Vec::new();
+    for (i, b) in ordered(&catalog.buildings, |b| &b.display) {
+        buildings.push(BuildingRules {
+            id: id::<BuildingType>(i),
+            names: names(&b.display),
+            cost: amounts(&b.cost),
+            build_time_ms: b.build_time_ms,
+            demolition_time_ms: b.demolition_time_ms,
+            score: b.score,
+            role: role(i, &b.role)?,
+        });
+    }
+    Ok(RulesView {
         version: catalog.version,
         name: catalog.name.clone(),
         rules_hash: voidforge_rules::hash::hex(hash),
@@ -103,18 +126,7 @@ pub fn view(catalog: &Catalog, hash: &[u8; 32]) -> RulesView {
                 score: mass(r.score),
             })
             .collect(),
-        buildings: ordered(&catalog.buildings, |b| &b.display)
-            .into_iter()
-            .map(|(i, b)| BuildingRules {
-                id: id::<BuildingType>(i),
-                names: names(&b.display),
-                cost: amounts(&b.cost),
-                build_time_ms: b.build_time_ms,
-                demolition_time_ms: b.demolition_time_ms,
-                score: b.score,
-                role: role(&b.role),
-            })
-            .collect(),
+        buildings,
         ships: ordered(&catalog.ships, |s| &s.display)
             .into_iter()
             .map(|(i, s)| ShipRules {
@@ -137,14 +149,18 @@ pub fn view(catalog: &Catalog, hash: &[u8; 32]) -> RulesView {
                 .collect(),
             stocks: amounts(&catalog.homeworld.stocks),
         },
-    }
+    })
 }
 
 /// The view as the JSON `GET /rules` answers, built once.
 ///
+/// # Errors
+/// As [`view`].
+///
 /// # Panics
 /// Never in practice: the view is plain integers and strings, which always serialize.
-#[must_use]
-pub fn body(catalog: &Catalog, hash: &[u8; 32]) -> Bytes {
-    Bytes::from(serde_json::to_vec(&view(catalog, hash)).expect("the rules view serializes"))
+pub fn body(catalog: &Catalog, hash: &[u8; 32]) -> Result<Bytes, ViewError> {
+    Ok(Bytes::from(
+        serde_json::to_vec(&view(catalog, hash)?).expect("the rules view serializes"),
+    ))
 }
