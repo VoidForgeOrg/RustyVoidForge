@@ -176,17 +176,19 @@ pub fn verify_golden(files: &Files, rules: &Rules) -> Result<Report, VerifyError
         return Err(VerifyError::refused(
             None,
             "rules_version",
-            manifest.rules_version.to_string(),
             rules.version.to_string(),
+            manifest.rules_version.to_string(),
         ));
     }
-    let pinned = snapshot::hex(&rules.hash);
-    if manifest.rules_hash != pinned {
+    // Expected is what this reader requires (the loaded rules), found what the golden holds,
+    // as for every refusal (QA's LOW on #103).
+    let loaded = snapshot::hex(&rules.hash);
+    if manifest.rules_hash != loaded {
         return Err(VerifyError::refused(
             None,
             "rules_hash",
+            loaded,
             manifest.rules_hash,
-            pinned,
         ));
     }
     let build = fixture();
