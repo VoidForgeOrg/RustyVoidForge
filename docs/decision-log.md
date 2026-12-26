@@ -2954,3 +2954,27 @@ Each entry records its date, the package that made it, the decision, the reasons
     - The engine's refusals print `file:line: invalid rules: …`, while the catalog's print `invalid rules: file:line: …`. That order predates this PR, and both forms link.
 - Tested by effect: every refusal class of R1's probe table on #105 asserts its exact line against the v0 files, including a parse error, a missing field, an entry in another file, both kinds with one name, a cycle, and the engine's homeworld refusal. The locator has its own test for a dotted header and an inline table spread over two lines. `rules-check` on three probe sets prints the forms above.
 - Where it's recorded: `crates/voidforge-rules/src/{locate.rs,catalog.rs,dir.rs,lib.rs}`, `docs/adding-content.md` step 2; the slice's `PLAN.md`.
+
+### D-095: the balance sheet, rules-show (slice 73 PR 2)
+
+- Date and package: 2026-12-26, slice 73 PR 2 (mission voidforge-mvp, slice 73-content-tooling; SPEC "Tom can see every entry's cost, build time, production chain and throughput at a glance"). The layout is dev-design's, in the slice's DESIGN.md §1.
+- Decision:
+  - **`just rules-show [--markdown] [set]`** (`rules/main` by default) prints:
+    - a header;
+    - RESOURCES, BUILDINGS and SHIPS tables: cost, build time, draw per hour, demolition, score, role, speed and hold;
+    - CHAINS: each path from an extractor to a resource nothing converts, with the fewest whole buildings that leave nothing over between steps, or ratios once a count passes 99;
+    - HOMEWORLD: the start, its net output per hour, and each kind's cost in hours of that output.
+  - **The units are the authoring units, exact:** `62.5 t/h`, `1 h 30 min`. Integer arithmetic throughout; only Homeworld hours and chain ratios are rounded, to one and two decimals.
+  - **The homeworld's net output comes from the engine's own flow solver** (`voidforge_core::forest::solve`), run on a network built from the starting buildings and stocks, without a world or a database. That is the first allocation a fresh homeworld gets. A per-building fallback, labelled as such, covers a network the solver refuses, which validation makes unreachable today.
+  - **A set that doesn't load** prints rules-check's error and no sheet, and exits 1.
+  - Two small differences from the design:
+    - A cell with several resources lists them in §10.1 order, because the catalog keeps a cost as a map and not in the order it was typed.
+    - A kind with no `plural` keeps its name in a count (`4 Drill`), as the game does (docs/adding-content.md). The sheet shows what a player would read.
+- Tested by effect:
+  - test_extra's whole sheet equals DESIGN §1.1 (with the plural point above);
+  - the markdown form;
+  - a set where nothing is mined;
+  - a homeworld that consumes ore faster than it mines it (the solver's net, and `makes no net`);
+  - a `90 min` build time;
+  - the ratio fallback.
+- Where it's recorded: `crates/voidforge-rules/src/{sheet.rs,sheet_tests.rs,bin/rules-show.rs}`, the justfile, docs/adding-content.md step 2.
