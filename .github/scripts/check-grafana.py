@@ -372,9 +372,10 @@ def check(root, queries=None):
                 kind = (r.get("labels") or {}).get("voidforge")
                 absence = kind == "absence"
                 # replay: serve's verifier's verdict (P7.6e, D-085), a symptom rule like these.
-                # dex, restarts, corruption: slice 75's (D-097); dex and corruption read NoData
-                # when there's nothing to read, like these.
-                symptom = kind in ("errors", "progress", "replay", "dex", "corruption")
+                # Every kind but absence reads NoData when there's nothing to read: slice 75's
+                # three (D-097), and the disk rule (D-086), which R1 found unchecked on #109.
+                symptom = kind in ("errors", "progress", "replay", "disk", "dex", "restarts",
+                                   "corruption")
                 if kind not in KINDS:
                     errors.append("%s: label voidforge isn't one of %s" % (here, ", ".join(KINDS)))
                 if absence and r.get("noDataState") != "Alerting":
@@ -627,6 +628,11 @@ def self_test():
         ("vector(0) in the replay rule", "vf-replay-diverged A: a replay query has vector(0)",
          lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-replay-diverged")["data"][0]["model"].update(
              expr=by_uid(r, "vf-replay-diverged")["data"][0]["model"]["expr"] + " or vector(0)"))),
+        # The corruption rule's own exception is its A alone: a second query with vector(0) fails.
+        ("vector(0) in the corruption rule's other query", "vf-serve-start-corrupt B: a corruption query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-start-corrupt")["data"].insert(1, dict(
+             by_uid(r, "vf-serve-start-corrupt")["data"][0], refId="B",
+             model=dict(by_uid(r, "vf-serve-start-corrupt")["data"][0]["model"], refId="B"))))),
         ("the exception moved to another rule's uid", "a restarts query has vector(0)",
          lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-restarts").update(uid="vf-serve-restart"))),
         ("a dex rule whose missing probe fires", "a dex rule's noDataState isn't NoData",
@@ -634,6 +640,12 @@ def self_test():
         ("a Loki rule query with no exact service", "without an exact service_name",
          lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-start-corrupt")["data"][0]["model"].update(
              expr='sum(count_over_time({service_name=~".+"} |= "serve stopped" [15m]))'))),
+        ("a restarts rule whose missing data is healthy", "a restarts rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-restarts").update(noDataState="OK"))),
+        ("a disk rule whose missing data is healthy", "a disk rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-pg-disk-low").update(noDataState="OK"))),
+        ("a corruption rule whose missing data is healthy", "a corruption rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-start-corrupt").update(noDataState="OK"))),
         ("an unknown rule kind", "label voidforge isn't one of",
          lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-dex-down")["labels"].update(voidforge="auth"))),
         ("an errors rule whose no traffic fires", "noDataState isn't NoData",
