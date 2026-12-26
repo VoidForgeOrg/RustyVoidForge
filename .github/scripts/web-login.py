@@ -793,8 +793,11 @@ def extra_walk(web, home, api, issuer, yard, colony):
 
     # Build a Foundry: the planet page offers it with its cost and its recipe's rates, as /rules gives them.
     # One option's own label, from its value to its </label>: never text elsewhere on the page.
-    check(re.search(r'value="foundry"> Foundry: 200\.0 t[^<]* · turns %s t of ingots into %s t of steel per hour</label>'
-                    % (re.escape(t1(recipe["intake_g_per_h"])), re.escape(t1(recipe["output_g_per_h"]))), body)
+    # The label ends with the building's description from /rules, when it has one.
+    described = have[("buildings", "foundry")]["names"]["description"]
+    check(re.search(r'value="foundry"> Foundry: 200\.0 t[^<]* · turns %s t of ingots into %s t of steel per hour%s</label>'
+                    % (re.escape(t1(recipe["intake_g_per_h"])), re.escape(t1(recipe["output_g_per_h"])),
+                       re.escape(". " + described) if described else ""), body)
           and recipe["output_g_per_h"] > 0,
           "the planet page offers the Foundry, with its cost and its recipe's rates from /rules",
           body[body.find('value="foundry"'):][:300])
