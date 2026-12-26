@@ -5,11 +5,12 @@
 mod common;
 
 use std::time::Duration;
+use voidforge_testkit::v0;
 
 use common::{EPOCH, GatedLog, PATIENCE, build, clock_at, config, settle};
 use voidforge_core::command::{Action, Command, Rejection};
 use voidforge_core::quantity::MS_PER_HOUR;
-use voidforge_core::state::{BuildingKind, World};
+use voidforge_core::state::World;
 use voidforge_host::{Fatal, HostError, ManualClock};
 use voidforge_store::log::{LogRecord, MemoryLog, Outcome, Payload, RecordKind};
 use voidforge_testkit::determinism::{Economy, slow_build_rules};
@@ -44,7 +45,7 @@ fn build_drill(planet: voidforge_core::state::PlanetId) -> Command {
         player: ALICE,
         action: Action::BuildBuilding {
             planet,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     }
 }
@@ -662,7 +663,7 @@ async fn an_engine_failure_stops_the_host_after_the_turns_earlier_steps() {
     let drill = *world
         .buildings
         .iter()
-        .find(|(_, b)| b.planet == home && b.kind == BuildingKind::Drill)
+        .find(|(_, b)| b.planet == home && b.kind == v0::DRILL)
         .unwrap()
         .0;
     let poison = Command {

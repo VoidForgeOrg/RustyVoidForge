@@ -453,7 +453,9 @@ where
     let mut b = voidforge_testkit::WorldBuilder::new();
     b.player(voidforge_testkit::ALICE);
     let world = b.build();
-    let snap = voidforge_store::snapshot::encode(&world, &build()).unwrap();
+    let snap =
+        voidforge_store::snapshot::encode(&world, &build(), &voidforge_testkit::v0_rules().hash)
+            .unwrap();
     inspect
         .write_snapshot(&SnapshotRow::new(0, &snap))
         .await
@@ -531,7 +533,7 @@ where
     let mut newer = inspect.latest_snapshot(None).await.unwrap().unwrap();
     let decoded = voidforge_store::snapshot::decode_any(&newer.payload).unwrap();
     let mut header = decoded.header;
-    header.format = 2;
+    header.format = voidforge_store::snapshot::FORMAT + 1;
     let payload_start = newer.payload.len()
         - voidforge_store::canonical::to_bytes(&decoded.world)
             .unwrap()
@@ -546,7 +548,7 @@ where
     assert!(matches!(
         recover(&mut inspect, &rules, &upgraded()).await,
         Err(RecoverError::Snapshot {
-            error: voidforge_store::snapshot::SnapshotError::UnknownFormat(2),
+            error: voidforge_store::snapshot::SnapshotError::UnknownFormat(3),
             ..
         })
     ));
@@ -565,7 +567,9 @@ where
     let mut b = voidforge_testkit::WorldBuilder::new();
     b.player(voidforge_testkit::ALICE);
     let world = b.build();
-    let snap = voidforge_store::snapshot::encode(&world, &build()).unwrap();
+    let snap =
+        voidforge_store::snapshot::encode(&world, &build(), &voidforge_testkit::v0_rules().hash)
+            .unwrap();
     inspect
         .write_snapshot(&SnapshotRow::new(0, &snap))
         .await
@@ -600,7 +604,9 @@ where
     let mut b = voidforge_testkit::WorldBuilder::new();
     b.player(voidforge_testkit::ALICE);
     let world = b.build();
-    let snap = voidforge_store::snapshot::encode(&world, &build()).unwrap();
+    let snap =
+        voidforge_store::snapshot::encode(&world, &build(), &voidforge_testkit::v0_rules().hash)
+            .unwrap();
     inspect
         .write_snapshot(&SnapshotRow::new(0, &snap))
         .await

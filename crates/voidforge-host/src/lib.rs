@@ -41,7 +41,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::Instrument;
 
 use crate::instruments::{Gauges, Instruments, NONE, TurnRunning};
-use voidforge_core::state::EngineError;
+use voidforge_core::state::{EngineError, StateError};
 use voidforge_store::log::SnapshotRow;
 use voidforge_store::log::{
     CorruptField, IdempotencyKey, LogError, LogRecord, LogStore, Outcome, Payload, RecordKind,
@@ -53,15 +53,15 @@ pub use clock::{Clock, ManualClock, SystemClock};
 /// The command vocabulary this API already exposes (in [`Receipt`] and [`ReadModel`]), so the
 /// server can name it without depending on the core (decision log D-047).
 pub use voidforge_core::command::{Action, Command, Rejection};
+/// The rules' spec types the server's `GET /rules` mapping names, so it can map the loaded rules
+/// without depending on the core (decision log D-058, D-091). Names only: not the module, its
+/// constants, its error or the worldgen spec.
+pub use voidforge_core::key::Key;
 /// The rules type `recover` and `spawn` take, so `serve` can pass a parsed rules file between its
 /// runtimes without depending on the core (decision log D-050). A name only.
 pub use voidforge_core::rules::Rules;
-/// The rules' spec types the server's `GET /rules` mapping names, so it can map the loaded rules
-/// without depending on the core (decision log D-058). Names only: not the module, its constants,
-/// its error or the worldgen spec.
 pub use voidforge_core::rules::{
-    BuildCost, BuildingSpecs, DrillSpec, HomeworldSpec, MassPoints, PlanetSpec, RefinerySpec,
-    ScoringSpecs, ShipSpec, ShipSpecs, ShipyardSpec,
+    BuildingSpec, HomeworldSpec, MassPoints, ResourceSpec, Role, ShipSpec, build_rate_g_per_h,
 };
 /// The read vocabulary the server maps to the wire: the views, and the read-only state enums
 /// and IDs they name. Names only; nothing here changes the live World (D-049).
@@ -910,17 +910,18 @@ impl<S: LogStore, C: Clock> Host<S, C> {
             return;
         }
         let span = tracing::info_span!("host.snapshot", seq, state_hash = tracing::field::Empty);
-        let written = match snapshot::encode(&self.world, &self.config.engine_build) {
-            Ok(snap) => {
-                span.record("state_hash", hex(&snap.header.state_hash));
-                self.store
-                    .write_snapshot(&SnapshotRow::new(seq, &snap))
-                    .instrument(span.clone())
-                    .await
-                    .map_err(Unwritten::Store)
-            }
-            Err(e) => Err(Unwritten::Encode(e.to_string())),
-        };
+        let written =
+            match snapshot::encode(&self.world, &self.config.engine_build, &self.rules.hash) {
+                Ok(snap) => {
+                    span.record("state_hash", hex(&snap.header.state_hash));
+                    self.store
+                        .write_snapshot(&SnapshotRow::new(seq, &snap))
+                        .instrument(span.clone())
+                        .await
+                        .map_err(Unwritten::Store)
+                }
+                Err(e) => Err(Unwritten::Encode(e.to_string())),
+            };
         match written {
             Ok(()) => {
                 self.gauges
@@ -1052,6 +1053,16 @@ pub enum RecoverError {
         /// Which column.
         column: &'static str,
     },
+    /// The snapshot's World does not fit the rules it is pinned to (`World::check_against`,
+    /// D-091): a kind, a resource or a shipyard the rules don't have. The pin makes this a corrupt
+    /// snapshot or an engine bug, never an edited set, so it is never run.
+    #[error("the snapshot at seq {seq} does not fit its rules: {error}")]
+    DoesNotFitRules {
+        /// The snapshot's seq.
+        seq: i64,
+        /// What does not fit (it names stored ids).
+        error: StateError,
+    },
     /// Replaying the tail failed: a divergence, a gap, another build's record, or an engine
     /// error. The World is discarded.
     #[error("replay failed: {0}")]
@@ -1080,6 +1091,11 @@ impl RecoverError {
                     snapshot_telemetry(error)
                 )
             }
+            // The detail names ids read from the snapshot: stored text (D-086).
+            Self::DoesNotFitRules { seq, .. } => format!(
+                "the snapshot at seq {seq} does not fit its rules (detail withheld; read it with \
+                 voidforge-replay postgres)"
+            ),
             Self::Replay(e) => format!("replay failed: {}", replay_telemetry(e)),
         }
     }
@@ -1104,6 +1120,9 @@ fn snapshot_telemetry(e: &SnapshotError) -> String {
         | SnapshotError::Truncated(_)
         | SnapshotError::BadMagic
         | SnapshotError::UnknownFormat(_)
+        // A format number, a version and hashes as hex from fixed-size bytes (D-086).
+        | SnapshotError::PredatesCatalog { .. }
+        | SnapshotError::RulesChanged { .. }
         | SnapshotError::RulesMismatch { .. }
         | SnapshotError::HashMismatch
         | SnapshotError::BadPayload(_)
@@ -1187,6 +1206,7 @@ pub async fn recover<S: LogStore>(
         .map_err(|error| RecoverError::Snapshot { seq, error })?;
     let expect = Expected {
         rules_version: rules.version,
+        rules_hash: &rules.hash,
         engine_build: &row_build,
     };
     let decoded = snapshot::decode(&row.payload, &expect)
@@ -1206,6 +1226,9 @@ pub async fn recover<S: LogStore>(
         return Err(mismatch("state_hash"));
     }
     let mut world = decoded.world;
+    world
+        .check_against(rules)
+        .map_err(|error| RecoverError::DoesNotFitRules { seq, error })?;
     let tail = store.records_after(seq).await?;
     let last_seq = replay::replay(&mut world, seq, &tail, rules, build)?;
     Ok(Recovered {
@@ -1231,7 +1254,7 @@ mod tests {
     use std::time::Duration;
 
     use voidforge_core::command::Action;
-    use voidforge_core::state::BuildingKind;
+
     use voidforge_store::log::MemoryLog;
     use voidforge_testkit::{ALICE, WorldBuilder, v0_rules};
 
@@ -1293,6 +1316,32 @@ mod tests {
         }
     }
 
+    /// D-086 for the catalog's refusals: a rules pin mismatch and a pre-catalog snapshot render
+    /// only a version, a format number and two hashes as hex from fixed-size bytes, never stored
+    /// text, so telemetry carries them whole.
+    #[test]
+    fn a_rules_pin_mismatch_renders_only_numbers_and_hashes() {
+        let (expected, found) = ([0xab; 32], [0x01; 32]);
+        let e = RecoverError::Snapshot {
+            seq: 7,
+            error: SnapshotError::RulesChanged {
+                version: 3,
+                expected,
+                found,
+            },
+        };
+        let text = e.telemetry();
+        assert!(text.contains("seq 7"), "{text}");
+        assert!(text.contains("rules version 3"), "{text}");
+        assert!(text.contains(&"ab".repeat(32)), "{text}");
+        assert!(text.contains(&"01".repeat(32)), "{text}");
+        let e = RecoverError::Snapshot {
+            seq: 7,
+            error: SnapshotError::PredatesCatalog { format: 1 },
+        };
+        assert!(e.telemetry().contains("format 1"), "{}", e.telemetry());
+    }
+
     /// Publish, then reply (D-036 as corrected by D-055; review-r1's R1-G5): when a command's
     /// reply arrives, `read()` already shows its effect. Phase 3 relies on it: read-your-writes,
     /// and a new player's first view after its join.
@@ -1318,7 +1367,7 @@ mod tests {
             player: ALICE,
             action: Action::BuildBuilding {
                 planet: home,
-                kind: BuildingKind::Drill,
+                kind: voidforge_testkit::v0::DRILL,
             },
         };
         let held = handle.read.borrow();

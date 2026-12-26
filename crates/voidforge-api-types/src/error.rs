@@ -86,6 +86,8 @@ pub enum ErrorCode {
     ShipyardHasBuilds,
     /// The building isn't a Shipyard.
     NotAShipyard,
+    /// The rules in force have no such building or ship.
+    UnknownKind,
     /// The Shipyard isn't operational.
     ShipyardNotOperational,
     /// No fleet has that ID.
@@ -154,7 +156,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code, in declaration order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::MalformedBody,
         Self::MissingIdempotencyKey,
         Self::InvalidIdempotencyKey,
@@ -179,6 +181,7 @@ impl ErrorCode {
         Self::NotOperational,
         Self::ShipyardHasBuilds,
         Self::NotAShipyard,
+        Self::UnknownKind,
         Self::ShipyardNotOperational,
         Self::UnknownFleet,
         Self::UnknownShip,
@@ -240,6 +243,7 @@ impl ErrorCode {
             Self::NotOperational => "not_operational",
             Self::ShipyardHasBuilds => "shipyard_has_builds",
             Self::NotAShipyard => "not_a_shipyard",
+            Self::UnknownKind => "unknown_kind",
             Self::ShipyardNotOperational => "shipyard_not_operational",
             Self::UnknownFleet => "unknown_fleet",
             Self::UnknownShip => "unknown_ship",
@@ -305,6 +309,7 @@ impl ErrorCode {
             | Self::NotOperational
             | Self::ShipyardHasBuilds
             | Self::NotAShipyard
+            | Self::UnknownKind
             | Self::ShipyardNotOperational
             | Self::UnknownFleet
             | Self::UnknownShip

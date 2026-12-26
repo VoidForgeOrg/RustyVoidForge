@@ -13,11 +13,12 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::quantity::Quantity;
-use crate::rules::{BuildCost, Rules};
+use crate::rules::{Amounts, Role, Rules, build_rate_g_per_h};
+use crate::solver::parallel_builds;
 use crate::state::{
-    Building, BuildingId, BuildingKind, BuildingState, Cargo, DomainEvent, EngineError, FleetId,
-    Mission, Planet, PlanetId, Player, PlayerId, ShipBuild, ShipBuildId, ShipBuildStatus, ShipId,
-    ShipKind, World,
+    Building, BuildingId, BuildingKind, BuildingState, Cargo, Deliveries, Delivery, DomainEvent,
+    EngineError, FleetId, Mission, Planet, PlanetId, Player, PlayerId, ShipBuild, ShipBuildId,
+    ShipBuildStatus, ShipId, ShipKind, World,
 };
 
 /// A player's command, as the core takes it. The shell adds the time (`t`) and the order of
@@ -142,6 +143,9 @@ pub enum Rejection {
     /// Ships are queued only at a Shipyard.
     #[error("the building is not a Shipyard")]
     NotAShipyard,
+    /// The building or ship kind is not in the rules in force.
+    #[error("the rules have no such building or ship")]
+    UnknownKind,
     /// The Shipyard is under construction or being demolished.
     #[error("the Shipyard is not operational")]
     ShipyardNotOperational,
@@ -219,6 +223,7 @@ impl Rejection {
             Self::NotOperational => "not_operational",
             Self::ShipyardHasBuilds => "shipyard_has_builds",
             Self::NotAShipyard => "not_a_shipyard",
+            Self::UnknownKind => "unknown_kind",
             Self::ShipyardNotOperational => "shipyard_not_operational",
             Self::UnknownFleet => "unknown_fleet",
             Self::UnknownShip => "unknown_ship",
@@ -316,7 +321,10 @@ impl World {
             | Action::RecallFleet { .. }
             | Action::DisbandFleet { .. }
             | Action::TriggerUnload { .. } => self.check_fleet(command, rules),
-            Action::BuildBuilding { planet, .. } => {
+            Action::BuildBuilding { planet, kind } => {
+                if !rules.buildings.contains_key(&kind) {
+                    return Err(Rejection::UnknownKind);
+                }
                 let p = self.planets.get(&planet).ok_or(Rejection::UnknownPlanet)?;
                 owned(planet)?;
                 if p.buildings.len() >= p.slots as usize {
@@ -333,16 +341,18 @@ impl World {
                 if b.state != BuildingState::Operational {
                     return Err(Rejection::NotOperational);
                 }
-                if b.kind == BuildingKind::Shipyard
-                    && self.ship_builds.values().any(|s| s.shipyard == id)
+                if is_shipyard(rules, b.kind) && self.ship_builds.values().any(|s| s.shipyard == id)
                 {
                     return Err(Rejection::ShipyardHasBuilds);
                 }
                 Ok(())
             }
-            Action::QueueShip { shipyard, .. } => {
+            Action::QueueShip { shipyard, kind } => {
+                if !rules.ships.contains_key(&kind) {
+                    return Err(Rejection::UnknownKind);
+                }
                 let b = building(shipyard)?;
-                if b.kind != BuildingKind::Shipyard {
+                if !is_shipyard(rules, b.kind) {
                     return Err(Rejection::NotAShipyard);
                 }
                 if b.state != BuildingState::Operational {
@@ -385,17 +395,19 @@ impl World {
             | Action::TriggerUnload { .. } => self.execute_fleet(command, rules),
             Action::JoinGame => {
                 let home = self.free_homeworld().expect("checked");
-                let spec = rules.homeworld;
-                let kinds = std::iter::repeat_n(BuildingKind::Drill, spec.drills as usize).chain(
-                    std::iter::repeat_n(BuildingKind::Refinery, spec.refineries as usize),
-                );
-                for kind in kinds {
-                    self.add_building(home, kind, BuildingState::Operational)?;
+                let spec = &rules.homeworld;
+                // Kinds in id order, each as many times as the rules say.
+                for (&kind, &count) in &spec.buildings {
+                    for _ in 0..count {
+                        self.add_building(home, kind, BuildingState::Operational)?;
+                    }
                 }
                 let p = self.planets.get_mut(&home).expect("checked");
                 p.owner = Some(command.player);
-                p.ore = Quantity::new(spec.ore_g, 0, now);
-                p.ingots = Quantity::new(spec.ingots_g, 0, now);
+                for (r, stock) in &mut p.stocks {
+                    let grams = spec.stocks.get(r).copied().unwrap_or(0);
+                    *stock = Quantity::new(grams, 0, now);
+                }
                 self.players.insert(
                     command.player,
                     Player {
@@ -406,11 +418,9 @@ impl World {
                 Ok(Some(home))
             }
             Action::BuildBuilding { planet, kind } => {
-                let build = building_cost(rules, kind);
+                let spec = &rules.buildings[&kind];
                 let state = BuildingState::UnderConstruction {
-                    delivered: Quantity::new(0, 0, now),
-                    cost_g: build.cost_g,
-                    rated_g_per_h: rate(build, "building's build rate")?,
+                    parts: parts(&spec.cost, spec.build_time_ms, now, "building's build rate")?,
                 };
                 self.add_building(planet, kind, state)?;
                 Ok(Some(planet))
@@ -426,12 +436,14 @@ impl World {
             }
             Action::DemolishBuilding { building } => {
                 let b = self.buildings.get_mut(&building).expect("checked");
-                let specs = &rules.buildings;
-                let duration = match b.kind {
-                    BuildingKind::Drill => specs.drill.demolition_time_ms,
-                    BuildingKind::Refinery => specs.refinery.demolition_time_ms,
-                    BuildingKind::Shipyard => specs.shipyard.demolition_time_ms,
-                };
+                let duration = rules
+                    .buildings
+                    .get(&b.kind)
+                    .ok_or(EngineError::UnknownKind {
+                        entity: building.0,
+                        kind: b.kind.0,
+                    })?
+                    .demolition_time_ms;
                 let ends_at_ms =
                     now.checked_add(duration)
                         .ok_or(EngineError::CommandOutOfRange {
@@ -441,17 +453,15 @@ impl World {
                 Ok(Some(b.planet))
             }
             Action::QueueShip { shipyard, kind } => {
-                let build = match kind {
-                    ShipKind::ColonyShip => rules.ships.colony_ship.build,
-                    ShipKind::CargoVessel => rules.ships.cargo_vessel.build,
-                };
-                let rated_g_per_h = rate(build, "ship's build rate")?;
+                let spec = &rules.ships[&kind];
+                let parts = parts(&spec.cost, spec.build_time_ms, now, "ship's build rate")?;
+                let limit = parallel_builds(rules, self.buildings[&shipyard].kind);
                 let active = self
                     .ship_builds
                     .values()
                     .filter(|s| s.shipyard == shipyard && s.status == ShipBuildStatus::Active)
                     .count();
-                let status = if active < rules.buildings.shipyard.parallel_builds as usize {
+                let status = if active < limit as usize {
                     ShipBuildStatus::Active
                 } else {
                     ShipBuildStatus::Waiting
@@ -463,9 +473,7 @@ impl World {
                         id,
                         shipyard,
                         kind,
-                        delivered: Quantity::new(0, 0, now),
-                        cost_g: build.cost_g,
-                        rated_g_per_h,
+                        parts,
                         status,
                     },
                 );
@@ -474,7 +482,7 @@ impl World {
             Action::CancelShipBuild { build } => {
                 let s = self.ship_builds.remove(&build).expect("checked");
                 if s.status == ShipBuildStatus::Active {
-                    let limit = rules.buildings.shipyard.parallel_builds;
+                    let limit = parallel_builds(rules, self.buildings[&s.shipyard].kind);
                     self.start_waiting_builds(s.shipyard, limit, now)?;
                 }
                 Ok(Some(self.buildings[&s.shipyard].planet))
@@ -504,20 +512,35 @@ impl World {
     }
 }
 
-fn building_cost(rules: &Rules, kind: BuildingKind) -> BuildCost {
-    let b = &rules.buildings;
-    match kind {
-        BuildingKind::Drill => b.drill.build,
-        BuildingKind::Refinery => b.refinery.build,
-        BuildingKind::Shipyard => b.shipyard.build,
-    }
+/// Whether the rules give `kind` the shipyard role.
+fn is_shipyard(rules: &Rules, kind: BuildingKind) -> bool {
+    rules
+        .buildings
+        .get(&kind)
+        .is_some_and(|b| matches!(b.role, Role::Shipyard { .. }))
 }
 
-/// A build's rated rate; validated rules always have one.
-fn rate(build: BuildCost, what: &'static str) -> Result<i64, EngineError> {
-    build
-        .rate_g_per_h()
-        .ok_or(EngineError::CommandOutOfRange { what })
+/// A new build's deliveries: one per resource of `cost`, each at its rated rate (D-091).
+fn parts(
+    cost: &Amounts,
+    build_time_ms: i64,
+    now: i64,
+    what: &'static str,
+) -> Result<Deliveries, EngineError> {
+    cost.iter()
+        .map(|(r, &cost_g)| {
+            let rated_g_per_h = build_rate_g_per_h(cost_g, build_time_ms)
+                .ok_or(EngineError::CommandOutOfRange { what })?;
+            Ok((
+                *r,
+                Delivery {
+                    delivered: Quantity::new(0, 0, now),
+                    cost_g,
+                    rated_g_per_h,
+                },
+            ))
+        })
+        .collect()
 }
 
 mod fleet;

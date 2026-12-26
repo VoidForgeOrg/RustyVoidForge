@@ -11,8 +11,8 @@
 use crate::quantity::{MS_PER_HOUR, Quantity};
 use crate::rules::{Rules, ShipSpec};
 use crate::state::{
-    Cargo, DomainEvent, EngineError, FleetId, FleetState, Mission, PlanetId, Position, ShipKind,
-    StateError, World,
+    Cargo, DomainEvent, EngineError, FleetId, FleetState, Mission, PlanetId, Position, ShipId,
+    ShipKind, StateError, World,
 };
 
 /// The longest trip a fleet may be sent on, and so the longest return: 1,000 Julian years of
@@ -46,12 +46,15 @@ pub fn travel_time_ms(distance: i64, speed_du_per_h: i64) -> Option<i64> {
     i64::try_from(scaled.div_ceil(speed)).ok()
 }
 
-/// The rules' spec for a kind of ship.
-pub fn ship_spec(rules: &Rules, kind: ShipKind) -> &ShipSpec {
-    match kind {
-        ShipKind::ColonyShip => &rules.ships.colony_ship,
-        ShipKind::CargoVessel => &rules.ships.cargo_vessel,
-    }
+/// The rules' spec for a ship of `kind`, [`EngineError::UnknownKind`] if they have none.
+///
+/// # Errors
+/// When the rules have no ship `kind`; `ship` names it in the error.
+pub fn ship_spec(rules: &Rules, ship: ShipId, kind: ShipKind) -> Result<&ShipSpec, EngineError> {
+    rules.ships.get(&kind).ok_or(EngineError::UnknownKind {
+        entity: ship.0,
+        kind: kind.0,
+    })
 }
 
 impl World {
@@ -59,8 +62,8 @@ impl World {
     pub fn fleet_speed(&self, fleet: FleetId, rules: &Rules) -> Result<i64, EngineError> {
         let f = self.fleet(fleet)?;
         let slowest = f.ships.iter().try_fold(i64::MAX, |slowest, id| {
-            let speed = ship_spec(rules, self.ship_kind(*id)?).speed_du_per_h;
-            Ok::<_, StateError>(slowest.min(speed))
+            let speed = ship_spec(rules, *id, self.ship_kind(*id)?)?.speed_du_per_h;
+            Ok::<_, EngineError>(slowest.min(speed))
         })?;
         Ok(slowest)
     }
@@ -70,7 +73,7 @@ impl World {
     pub fn fleet_capacity(&self, fleet: FleetId, rules: &Rules) -> Result<i64, EngineError> {
         let f = self.fleet(fleet)?;
         f.ships.iter().try_fold(0i64, |sum, id| {
-            let capacity = ship_spec(rules, self.ship_kind(*id)?).cargo_capacity_g;
+            let capacity = ship_spec(rules, *id, self.ship_kind(*id)?)?.cargo_capacity_g;
             sum.checked_add(capacity)
                 .ok_or(EngineError::FleetOutOfRange {
                     fleet,
@@ -196,7 +199,12 @@ impl World {
                     .ships
                     .iter()
                     .copied()
-                    .find(|id| self.ships[id].kind == ShipKind::ColonyShip)
+                    .find(|id| {
+                        rules
+                            .ships
+                            .get(&self.ships[id].kind)
+                            .is_some_and(|s| s.colonizes)
+                    })
                     .ok_or(EngineError::NoColonyShip(fleet))?;
                 self.ships.remove(&ship);
                 self.fleets
@@ -225,7 +233,7 @@ impl World {
         };
         if unloads {
             let cargo = self.unload(fleet, target)?;
-            if cargo != Cargo::default() {
+            if !cargo.is_empty() {
                 events.push(DomainEvent::CargoUnloaded {
                     planet: target,
                     fleet,
@@ -237,7 +245,7 @@ impl World {
         let f = self.fleets.get_mut(&fleet).expect("checked above");
         f.state = FleetState::Stationed { at: target };
         if f.ships.is_empty() {
-            if f.cargo != Cargo::default() {
+            if !f.cargo.is_empty() {
                 return Err(EngineError::CargoWithoutShips(fleet));
             }
             self.fleets.remove(&fleet);
@@ -275,24 +283,35 @@ impl World {
         fleet: FleetId,
         planet: PlanetId,
     ) -> Result<Cargo, EngineError> {
-        let aboard = self.fleets[&fleet].cargo;
+        let aboard = self.fleets[&fleet].cargo.clone();
         let p = &self.planets[&planet];
-        let (ore, ore_g) = filled(p.ore, p.ore_cap_g, aboard.ore_g, planet)?;
-        let (ingots, ingots_g) = filled(p.ingots, p.ingot_cap_g, aboard.ingots_g, planet)?;
+        let mut stocks = Vec::new();
+        let mut unloaded = Vec::new();
+        let mut left = Vec::new();
+        for (r, grams) in aboard.iter() {
+            // Cargo of a resource the planet has no stock for stays aboard.
+            let (Some(&stock), Some(&cap)) = (p.stocks.get(&r), p.caps.get(&r)) else {
+                left.push((r, grams));
+                continue;
+            };
+            let (stock, taken) = filled(stock, cap, grams, planet)?;
+            stocks.push((r, stock));
+            unloaded.push((r, taken));
+            // taken is at most what is aboard, so the difference is not negative (D-032).
+            left.push((r, grams.strict_sub(taken)));
+        }
         let p = self.planets.get_mut(&planet).expect("read above");
-        p.ore = ore;
-        p.ingots = ingots;
-        let f = self.fleets.get_mut(&fleet).expect("read above");
-        // Each amount is at most what is aboard, so neither difference goes negative.
-        f.cargo.ore_g = f.cargo.ore_g.strict_sub(ore_g);
-        f.cargo.ingots_g = f.cargo.ingots_g.strict_sub(ingots_g);
-        Ok(Cargo { ore_g, ingots_g })
+        for (r, stock) in stocks {
+            p.stocks.insert(r, stock);
+        }
+        self.fleets.get_mut(&fleet).expect("read above").cargo = Cargo::new(left);
+        Ok(Cargo::new(unloaded))
     }
 
     /// Loads `cargo` out of a planet's storage, now (Assemble fleet, D-029). The planet has been
     /// brought to now and holds at least `cargo`; each stock that loses mass keeps its carried
     /// remainder and is left at rate 0 for the re-solve to set, as an unload does.
-    pub(crate) fn load(&mut self, planet: PlanetId, cargo: Cargo) -> Result<(), EngineError> {
+    pub(crate) fn load(&mut self, planet: PlanetId, cargo: &Cargo) -> Result<(), EngineError> {
         let p = self
             .planets
             .get_mut(&planet)
@@ -314,8 +333,13 @@ impl World {
                 error,
             })
         };
-        p.ore = take(p.ore, cargo.ore_g)?;
-        p.ingots = take(p.ingots, cargo.ingots_g)?;
+        for (r, grams) in cargo.iter() {
+            let stock = p.stocks.get(&r).copied().ok_or_else(|| {
+                StateError::Link(format!("load: planet {} has no stock of {r}", planet.0))
+            })?;
+            let taken = take(stock, grams)?;
+            p.stocks.insert(r, taken);
+        }
         Ok(())
     }
 
@@ -325,7 +349,7 @@ impl World {
             .ok_or_else(|| link(format!("fleet {} does not exist", fleet.0)))
     }
 
-    fn ship_kind(&self, ship: crate::state::ShipId) -> Result<ShipKind, StateError> {
+    fn ship_kind(&self, ship: ShipId) -> Result<ShipKind, StateError> {
         self.ships
             .get(&ship)
             .map(|s| s.kind)

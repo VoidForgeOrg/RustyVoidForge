@@ -7,9 +7,9 @@ mod common;
 use common::{EPOCH, GatedLog, PATIENCE, clock_at};
 use voidforge_core::command::{Action, Command};
 use voidforge_core::quantity::MS_PER_HOUR;
-use voidforge_core::state::BuildingKind;
 use voidforge_store::log::MemoryLog;
 use voidforge_telemetry::testing::capture;
+use voidforge_testkit::v0;
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, v0_rules};
 
 fn value(name: &str) -> Option<f64> {
@@ -36,7 +36,7 @@ async fn the_five_metrics_move_with_the_game() {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     };
     let gated = GatedLog::closed(MemoryLog::new());
@@ -92,7 +92,7 @@ async fn the_five_metrics_move_with_the_game() {
         player: BOB,
         action: Action::BuildBuilding {
             planet: bobs,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     };
     tokio::time::timeout(PATIENCE, handle.submit(refinery))

@@ -142,6 +142,21 @@ fn manifest(dir: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap()
 }
 
+/// Re-pins a copied golden to the rules at `rules`, as if it had been recorded under them: the
+/// manifest's `rules_hash` and the start snapshot's header (D-091).
+fn repin(dir: &Path, rules: &Path) {
+    let hash = voidforge_rules::load(rules).unwrap().hash;
+    let mut m = manifest(dir);
+    m["rules_hash"] = Value::from(voidforge_store::snapshot::hex(&hash));
+    write_manifest(dir, &m);
+    let path = dir.join("start.vfsnap");
+    let start = voidforge_store::snapshot::decode_any(&std::fs::read(&path).unwrap()).unwrap();
+    let again =
+        voidforge_store::snapshot::encode(&start.world, &voidforge_store::golden::fixture(), &hash)
+            .unwrap();
+    std::fs::write(path, again.bytes).unwrap();
+}
+
 fn write_manifest(dir: &Path, m: &Value) {
     std::fs::write(
         dir.join("manifest.json"),
@@ -210,8 +225,8 @@ fn a_tampered_golden_is_pinpointed_to_the_record() {
     let dir = copy_golden(name, "event-value");
     let mut records = lines(&dir);
     let mut ev = events(&records[9]);
-    assert!(ev[2].contains("\"ingots_g\":150000000"), "{}", ev[2]);
-    ev[2] = ev[2].replace("\"ingots_g\":150000000", "\"ingots_g\":1");
+    assert!(ev[2].contains("\"iron_ingot\":150000000"), "{}", ev[2]);
+    ev[2] = ev[2].replace("\"iron_ingot\":150000000", "\"iron_ingot\":1");
     records[9] = with_events(&records[9], &ev);
     write_lines(&dir, &records);
     assert_eq!(
@@ -341,6 +356,30 @@ fn a_build_or_rules_mismatch_is_refused() {
 /// A scoring error diverges with exit 1, never verifies as a score (phase 2 gate, R2 L1): under
 /// rules whose planet is worth `i64::MAX`, a manifest naming `i64::MIN` (the sentinel the verifier
 /// once substituted) fails at the scores, with the core's error as what was found.
+/// The pin (D-091): a golden replayed under other rules than it was recorded under is refused on
+/// `rules_hash`, exit 3, before any record runs, even if the change is to scoring alone.
+#[test]
+fn edited_rules_are_refused_by_the_goldens_pin() {
+    let dir = copy_golden("whole-loop", "repinned-not");
+    let rules = edited_v0("score-edit", "planet = 1_000", "planet = 1_001");
+    let (code, v) = json(&[
+        "golden",
+        dir.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+    ]);
+    let s = &v["sources"][0];
+    assert_eq!((code, v["result"].as_str()), (3, Some("refused")), "{v}");
+    assert_eq!(s["divergence"]["what"], "rules_hash", "{v}");
+    let pinned = voidforge_rules::load(&repo().join("rules/v0"))
+        .unwrap()
+        .hash;
+    assert_eq!(
+        s["divergence"]["expected"],
+        voidforge_store::snapshot::hex(&pinned)
+    );
+}
+
 #[test]
 fn a_scoring_error_diverges_and_is_never_a_score() {
     let dir = copy_golden("whole-loop", "score-error");
@@ -354,6 +393,8 @@ fn a_scoring_error_diverges_and_is_never_a_score() {
         "planet = 1_000",
         &format!("planet = {}", i64::MAX),
     );
+    // Recorded under those rules: scoring moves nothing, so only the scores can differ.
+    repin(&dir, &rules);
     let args = [
         "golden",
         dir.to_str().unwrap(),
@@ -413,7 +454,7 @@ fn inspect_reports_metadata_labeled_unverified() {
     assert_eq!(v["result"], "unverified");
     for s in v["sources"].as_array().unwrap() {
         assert_eq!(s["verified"], false);
-        assert_eq!(s["snapshots"][0]["format"], 1);
+        assert_eq!(s["snapshots"][0]["format"], 2);
     }
     // Inspection does not verify: a tampered golden still inspects.
     let dir = copy_golden("whole-loop", "inspect");

@@ -7,11 +7,12 @@
 
 use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
 use voidforge_core::rules::{DISTANCE_UNITS_PER_WORLD_UNIT, GRAMS_PER_TON};
-use voidforge_core::solver::{FlowLabel, planet_flows};
+use voidforge_core::solver::FlowLabel;
 use voidforge_core::state::{
-    BuildingKind, Cargo, DomainEvent, EngineError, FleetId, FleetState, Mission, PlanetId,
-    PlayerId, Position, QueueKind, ScheduledEvent, ShipKind, StateError, Steps, World,
+    Cargo, DomainEvent, EngineError, FleetId, FleetState, Mission, PlanetId, PlayerId, Position,
+    QueueKind, ScheduledEvent, ShipKind, StateError, Steps, World,
 };
+use voidforge_testkit::v0;
 use voidforge_testkit::{ALICE, BOB, WorldBuilder, v0_rules};
 
 const T: i64 = GRAMS_PER_TON;
@@ -31,10 +32,7 @@ fn place(b: &mut WorldBuilder, planet: PlanetId, units: i64) {
 }
 
 fn cargo(ore_t: i64, ingots_t: i64) -> Cargo {
-    Cargo {
-        ore_g: ore_t * T,
-        ingots_g: ingots_t * T,
-    }
+    v0::cargo(ore_t * T, ingots_t * T)
 }
 
 /// Alice's homeworld at 0 and an unowned planet 120 world units away (12 hours by Colony Ship); her stocks are left
@@ -67,7 +65,7 @@ fn ship_count(w: &World, kind: ShipKind) -> usize {
 #[test]
 fn travel_a_colony_ship_covers_120_units_in_12_hours() {
     let (mut b, home, target) = outpost();
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let (w, arrives) = launch(b, fleet, target, Mission::Colonize);
     assert_eq!(arrives, 12 * H);
@@ -86,9 +84,9 @@ fn travel_a_colony_ship_covers_120_units_in_12_hours() {
 #[test]
 fn travel_a_fleet_moves_at_its_slowest_ships_speed() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
-    let solo = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
+    let solo = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let mixed = b.fleet(&[colony, hauler], Cargo::default());
     let fast = b.fleet(&[solo], Cargo::default());
     let rules = v0_rules();
@@ -119,21 +117,21 @@ fn travel_distance_is_the_3d_integer_square_root_and_the_time_rounds_up() {
             z: 60 * U,
         },
     );
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let (_, arrives) = launch(b, fleet, target, Mission::Colonize);
     assert_eq!(arrives, 7 * H);
 
     // Under a speed of 7,000 units per hour, 1 distance unit takes 514.28… ms, so 515.
     let mut rules = v0_rules();
-    rules.ships.colony_ship.speed_du_per_h = 7_000;
+    v0::ship_mut(&mut rules, v0::COLONY_SHIP).speed_du_per_h = 7_000;
     rules.validate().unwrap();
     let mut b = WorldBuilder::with_rules(rules.clone());
     let home = b.player(ALICE);
     let target = b.planet(None);
     b.position(home, Position { x: 0, y: 0, z: 0 });
     b.position(target, Position { x: 1, y: 0, z: 0 });
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let mut w = b.build();
     w.send_fleet(fleet, target, Mission::Move, &rules).unwrap();
@@ -149,9 +147,9 @@ fn travel_distance_is_the_3d_integer_square_root_and_the_time_rounds_up() {
 #[test]
 fn travel_capacity_is_the_sum_of_every_ships_capacity() {
     let (mut b, home, _) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let one = b.ship(ALICE, ShipKind::CargoVessel, home);
-    let two = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let one = b.ship(ALICE, v0::CARGO_VESSEL, home);
+    let two = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let colonists = b.fleet(&[colony], Cargo::default());
     let haulers = b.fleet(&[one, two], Cargo::default());
     let rules = v0_rules();
@@ -165,7 +163,7 @@ fn travel_capacity_is_the_sum_of_every_ships_capacity() {
 #[test]
 fn send_queues_the_arrival_and_bumps_the_version() {
     let (mut b, home, target) = outpost();
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let (w, arrives) = launch(b, fleet, target, Mission::Colonize);
     assert_eq!(w.fleets[&fleet].version, 1);
@@ -180,7 +178,7 @@ fn send_queues_the_arrival_and_bumps_the_version() {
 #[test]
 fn send_refuses_a_fleet_not_stationed_and_changes_nothing() {
     let (mut b, home, target) = outpost();
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let (mut w, _) = launch(b, fleet, target, Mission::Colonize);
     let before = w.clone();
@@ -195,7 +193,7 @@ fn send_refuses_a_fleet_not_stationed_and_changes_nothing() {
 fn send_to_a_planet_at_zero_distance_is_refused_and_changes_nothing() {
     let (mut b, home, target) = outpost();
     place(&mut b, target, 0);
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let mut w = b.build();
     let before = w.clone();
@@ -212,7 +210,7 @@ fn send_beyond_64_bits_is_a_typed_error_that_changes_nothing() {
     let far = |v| Position { x: v, y: v, z: v };
     b.position(home, far(i64::MIN));
     b.position(target, far(i64::MAX));
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let mut w = b.build();
     let before = w.clone();
@@ -231,7 +229,7 @@ fn send_beyond_64_bits_is_a_typed_error_that_changes_nothing() {
     let target = b.planet(None);
     place(&mut b, home, 0);
     place(&mut b, target, 120);
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let mut w = b.build();
     let before = w.clone();
@@ -250,8 +248,8 @@ fn send_beyond_64_bits_is_a_typed_error_that_changes_nothing() {
 #[test]
 fn colonize_an_unowned_planet_consumes_a_colony_ship_claims_it_and_unloads() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[colony, hauler], cargo(100, 400));
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
     let version = w.planets[&target].version;
@@ -280,7 +278,10 @@ fn colonize_an_unowned_planet_consumes_a_colony_ship_claims_it_and_unloads() {
     );
     let p = &w.planets[&target];
     assert_eq!(p.owner, Some(ALICE));
-    assert_eq!((p.ore.value_g(), p.ingots.value_g()), (100 * T, 400 * T));
+    assert_eq!(
+        (p.stocks[&v0::ORE].value_g(), p.stocks[&v0::INGOT].value_g()),
+        (100 * T, 400 * T)
+    );
     assert!(
         !w.ships.contains_key(&colony),
         "the Colony Ship is consumed"
@@ -304,8 +305,8 @@ fn colonize_unloads_partially_into_free_storage_and_keeps_the_remainder() {
         Quantity::new(9_950 * T, 0, 0),
         Quantity::from_parts(4_900 * T, 0, 123, 0).unwrap(),
     );
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[colony, hauler], cargo(100, 300));
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
 
@@ -319,8 +320,14 @@ fn colonize_unloads_partially_into_free_storage_and_keeps_the_remainder() {
         }
     );
     let p = &w.planets[&target];
-    assert_eq!(p.ore.value_g(), 10_000 * T);
-    assert_eq!((p.ingots.value_g(), p.ingots.remainder()), (5_000 * T, 123));
+    assert_eq!(p.stocks[&v0::ORE].value_g(), 10_000 * T);
+    assert_eq!(
+        (
+            p.stocks[&v0::INGOT].value_g(),
+            p.stocks[&v0::INGOT].remainder()
+        ),
+        (5_000 * T, 123)
+    );
     assert_eq!(
         w.fleets[&fleet].cargo,
         cargo(50, 200),
@@ -331,8 +338,8 @@ fn colonize_unloads_partially_into_free_storage_and_keeps_the_remainder() {
 #[test]
 fn colonize_extra_colony_ships_stay_and_the_lowest_id_is_consumed() {
     let (mut b, home, target) = outpost();
-    let first = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let second = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let first = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let second = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[second, first], Cargo::default());
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
     w.advance_to(arrives, &v0_rules()).unwrap();
@@ -344,7 +351,7 @@ fn colonize_extra_colony_ships_stay_and_the_lowest_id_is_consumed() {
 #[test]
 fn colonize_with_a_lone_colony_ship_removes_the_emptied_fleet() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[colony], Cargo::default());
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
     let events = w.advance_to(arrives, &v0_rules()).unwrap();
@@ -385,11 +392,14 @@ fn colonize_an_owned_planet_fails_consuming_nothing_and_keeping_cargo_aboard() {
         };
         place(&mut b, home, 0);
         place(&mut b, target, 120);
-        let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-        let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+        let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+        let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
         let fleet = b.fleet(&[colony, hauler], cargo(0, 400));
         let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
-        let stocks = (w.planets[&target].ore, w.planets[&target].ingots);
+        let stocks = (
+            w.planets[&target].stocks[&v0::ORE],
+            w.planets[&target].stocks[&v0::INGOT],
+        );
 
         let events = w.advance_to(arrives, &v0_rules()).unwrap();
         assert_eq!(
@@ -416,8 +426,8 @@ fn colonize_an_owned_planet_fails_consuming_nothing_and_keeping_cargo_aboard() {
         let p = &w.planets[&target];
         assert_eq!(
             (
-                p.ore.value_at(arrives).unwrap(),
-                p.ingots.value_at(arrives).unwrap()
+                p.stocks[&v0::ORE].value_at(arrives).unwrap(),
+                p.stocks[&v0::INGOT].value_at(arrives).unwrap()
             ),
             (
                 stocks.0.value_at(arrives).unwrap(),
@@ -440,10 +450,10 @@ fn race(alice_first: bool) -> (World, FleetId, FleetId, PlanetId, Vec<DomainEven
     place(&mut b, alice_home, -120);
     place(&mut b, bob_home, 120);
     place(&mut b, target, 0);
-    let alice_ship = b.ship(ALICE, ShipKind::ColonyShip, alice_home);
-    let bob_ship = b.ship(BOB, ShipKind::ColonyShip, bob_home);
-    let alice_extra = b.ship(ALICE, ShipKind::ColonyShip, alice_home);
-    let bob_extra = b.ship(BOB, ShipKind::ColonyShip, bob_home);
+    let alice_ship = b.ship(ALICE, v0::COLONY_SHIP, alice_home);
+    let bob_ship = b.ship(BOB, v0::COLONY_SHIP, bob_home);
+    let alice_extra = b.ship(ALICE, v0::COLONY_SHIP, alice_home);
+    let bob_extra = b.ship(BOB, v0::COLONY_SHIP, bob_home);
     let (alice, bob) = if alice_first {
         let a = b.fleet(&[alice_ship, alice_extra], Cargo::default());
         (a, b.fleet(&[bob_ship, bob_extra], Cargo::default()))
@@ -514,8 +524,8 @@ fn same_moment_a_planet_event_runs_before_an_arrival() {
         Quantity::new(0, 0, 0),
         Quantity::new(1_000 * T, 0, 0),
     );
-    let drill = b.construction(colony, BuildingKind::Drill, 0);
-    let ship = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let drill = b.construction(colony, v0::DRILL, 0);
+    let ship = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let rules = v0_rules();
     let mut w = b.build();
@@ -528,7 +538,7 @@ fn same_moment_a_planet_event_runs_before_an_arrival() {
             DomainEvent::BuildingCompleted {
                 planet: colony,
                 building: drill,
-                kind: BuildingKind::Drill
+                kind: v0::DRILL
             },
             DomainEvent::FleetArrived {
                 fleet,
@@ -550,14 +560,14 @@ fn transport_unloads_everything_that_fits_and_the_re_solve_puts_it_to_work() {
     let colony = b.planet(Some(ALICE));
     place(&mut b, home, 0);
     place(&mut b, colony, 120);
-    let drill = b.construction(colony, BuildingKind::Drill, 0);
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let drill = b.construction(colony, v0::DRILL, 0);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[hauler], cargo(30, 100));
     let rules = v0_rules();
     let (mut w, arrives) = launch(b, fleet, colony, Mission::Transport);
     w.solve_planet(colony, &rules).unwrap();
     assert_eq!(
-        planet_flows(&w, colony, &rules).unwrap().buildings[&drill].label,
+        v0::flows(&w, colony, &rules).unwrap().buildings[&drill].label,
         FlowLabel::Halted
     );
 
@@ -578,7 +588,7 @@ fn transport_unloads_everything_that_fits_and_the_re_solve_puts_it_to_work() {
         ]
     );
     assert_eq!(w.fleets[&fleet].cargo, Cargo::default());
-    let flow = planet_flows(&w, colony, &rules).unwrap().buildings[&drill];
+    let flow = v0::flows(&w, colony, &rules).unwrap().buildings[&drill];
     assert_eq!(
         (flow.rate_g_per_h, flow.label),
         (50 * T, FlowLabel::Running)
@@ -603,7 +613,7 @@ fn transport_unloads_each_resource_up_to_its_free_storage_and_the_rest_stays_abo
         Quantity::new(10_000 * T, 0, 0),
         Quantity::new(4_990 * T, 0, 0),
     );
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[hauler], cargo(200, 300));
     let (mut w, arrives) = launch(b, fleet, colony, Mission::Transport);
     let events = w.advance_to(arrives, &v0_rules()).unwrap();
@@ -617,7 +627,7 @@ fn transport_unloads_each_resource_up_to_its_free_storage_and_the_rest_stays_abo
     );
     let p = &w.planets[&colony];
     assert_eq!(
-        (p.ore.value_g(), p.ingots.value_g()),
+        (p.stocks[&v0::ORE].value_g(), p.stocks[&v0::INGOT].value_g()),
         (10_000 * T, 5_000 * T)
     );
     assert_eq!(w.fleets[&fleet].cargo, cargo(200, 290));
@@ -633,7 +643,7 @@ fn transport_unloads_each_resource_up_to_its_free_storage_and_the_rest_stays_abo
         Quantity::new(10_000 * T, 0, 0),
         Quantity::new(5_000 * T, 0, 0),
     );
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[hauler], cargo(200, 300));
     let (mut w, arrives) = launch(b, fleet, colony, Mission::Transport);
     let events = w.advance_to(arrives, &v0_rules()).unwrap();
@@ -651,8 +661,8 @@ fn transport_unloads_each_resource_up_to_its_free_storage_and_the_rest_stays_abo
 #[test]
 fn move_stations_the_fleet_and_unloads_nothing() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[colony, hauler], cargo(10, 20));
     let (mut w, arrives) = launch(b, fleet, target, Mission::Move);
     let events = w.advance_to(arrives, &v0_rules()).unwrap();
@@ -681,8 +691,8 @@ fn move_stations_the_fleet_and_unloads_nothing() {
 fn recall_5_hours_into_a_12_hour_trip_returns_in_5_hours_intact() {
     // The game design's example.
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[colony, hauler], cargo(0, 300));
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
     assert_eq!(arrives, 12 * H);
@@ -718,13 +728,13 @@ fn recall_5_hours_into_a_12_hour_trip_returns_in_5_hours_intact() {
     );
     assert_eq!(w.advance_to(13 * H, &rules).unwrap(), []);
     assert_eq!(w.planets[&target].owner, None);
-    assert_eq!(ship_count(&w, ShipKind::ColonyShip), 1);
+    assert_eq!(ship_count(&w, v0::COLONY_SHIP), 1);
 }
 
 #[test]
 fn recall_at_the_departure_instant_stations_the_fleet_at_once() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[colony], Cargo::default());
     let (mut w, _) = launch(b, fleet, target, Mission::Colonize);
     w.recall_fleet(fleet).unwrap();
@@ -738,7 +748,7 @@ fn recall_at_the_departure_instant_stations_the_fleet_at_once() {
 #[test]
 fn recall_one_millisecond_in_returns_one_millisecond_later() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[colony], Cargo::default());
     let (mut w, _) = launch(b, fleet, target, Mission::Colonize);
     let rules = v0_rules();
@@ -763,7 +773,7 @@ fn recall_one_millisecond_in_returns_one_millisecond_later() {
 #[test]
 fn recall_works_only_in_transit_and_only_once() {
     let (mut b, home, target) = outpost();
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[colony], Cargo::default());
     let mut w = b.build();
     let not_in_transit = Err(EngineError::FleetNotInTransit(fleet));
@@ -826,7 +836,7 @@ impl Steps for BreaksTheTarget {
 #[test]
 fn post_check_an_arrival_that_breaks_its_targets_schedule_stops_and_poisons() {
     let (mut b, home, target) = outpost();
-    let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     let (mut w, arrives) = launch(b, fleet, target, Mission::Move);
     let result = w.advance_with(arrives, &mut BreaksTheTarget);
@@ -845,7 +855,7 @@ fn post_check_an_arrival_that_breaks_its_targets_schedule_stops_and_poisons() {
 #[test]
 fn guard_a_colonize_arrival_without_a_colony_ship_is_a_bug_that_poisons() {
     let (mut b, home, target) = outpost();
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[hauler], cargo(0, 10));
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
     assert_eq!(
@@ -865,7 +875,7 @@ fn guard_cargo_left_aboard_a_fleet_with_no_ships_is_a_bug_that_poisons() {
         Quantity::new(0, 0, 0),
         Quantity::new(5_000 * T, 0, 0),
     );
-    let colony = b.ship(ALICE, ShipKind::ColonyShip, home);
+    let colony = b.ship(ALICE, v0::COLONY_SHIP, home);
     let fleet = b.fleet(&[colony], cargo(0, 10));
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);
     assert_eq!(
@@ -878,8 +888,8 @@ fn guard_cargo_left_aboard_a_fleet_with_no_ships_is_a_bug_that_poisons() {
 #[test]
 fn guard_send_and_recall_refuse_a_poisoned_world() {
     let (mut b, home, target) = outpost();
-    let hauler = b.ship(ALICE, ShipKind::CargoVessel, home);
-    let other = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let hauler = b.ship(ALICE, v0::CARGO_VESSEL, home);
+    let other = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[hauler], Cargo::default());
     let spare = b.fleet(&[other], Cargo::default());
     let (mut w, arrives) = launch(b, fleet, target, Mission::Colonize);

@@ -328,3 +328,45 @@ fn legacy_rules_paths_resolve_and_other_files_are_refused() {
         "{text}"
     );
 }
+
+/// D-091: until slice 72 PR 3 the wire knows only Rules v0's ids, so `serve` refuses a valid set
+/// with any other, naming it, as a rules error before the database is touched (the URL here
+/// leads nowhere). The same set seeds, so the refusal is serve's, not the loader's.
+#[test]
+fn serve_refuses_a_set_the_api_cannot_show() {
+    let dir = std::env::temp_dir().join(format!("vf-serve-hauler-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(rules()).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+    }
+    let ships = dir.join("ships.toml");
+    let mut text = std::fs::read_to_string(&ships).unwrap();
+    text.push_str(
+        "\n[ships.hauler]\nname = \"Hauler\"\norder = 30\ncost = { iron_ingot = \"300 t\" }\n\
+         build_time = \"4 h\"\nspeed = \"15 u/h\"\ncargo_capacity = \"900 t\"\nscore = 150\n",
+    );
+    std::fs::write(&ships, text).unwrap();
+    let (code, out) = seed_on(&dir);
+    assert_eq!(
+        code, 3,
+        "the set itself is valid; only the world cap refuses: {out}"
+    );
+    let out = Command::new(BIN)
+        .args(["serve", "--rules"])
+        .arg(&dir)
+        .args([
+            "--database-url",
+            "postgres://u:secret-password@127.0.0.1:1/none",
+        ])
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{text}");
+    stopped(&text, "input", "rules");
+    assert!(text.contains("can't show these rules"), "{text}");
+    assert!(text.contains("hauler"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}

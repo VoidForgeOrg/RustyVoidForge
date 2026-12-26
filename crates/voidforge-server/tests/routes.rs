@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use voidforge_testkit::v0;
 
 use common::dex::{Dex, TestKey, claims, discovery, jwks};
 use reqwest::Method;
@@ -24,8 +25,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::{Semaphore, watch};
 use voidforge_host::{
-    BuildingKind, Cargo, HostConfig, HostHandle, ManualClock, Mission, PlanetId, PlayerId,
-    Position, ShipKind, World,
+    Cargo, HostConfig, HostHandle, ManualClock, Mission, PlanetId, PlayerId, Position, World,
 };
 use voidforge_server::accounts::Players;
 use voidforge_server::api::{AppState, MAX_NEAR_RESULTS, router, routes};
@@ -100,9 +100,9 @@ fn world(homeworlds: usize, extra: usize) -> (World, Ids) {
         },
     );
     b.position(free, Position { x: 500, y: 0, z: 0 });
-    b.construction(alice_home, BuildingKind::Drill, 0);
-    b.ship(BOB, ShipKind::CargoVessel, alice_home);
-    let colony = b.ship(BOB, ShipKind::ColonyShip, bob_home);
+    b.construction(alice_home, v0::DRILL, 0);
+    b.ship(BOB, v0::CARGO_VESSEL, alice_home);
+    let colony = b.ship(BOB, v0::COLONY_SHIP, bob_home);
     let fleet = b.fleet(&[colony], Cargo::default());
     b.send(fleet, free, Mission::Colonize, BOB_ARRIVES);
     let candidates: Vec<PlanetId> = (0..homeworlds)
@@ -297,7 +297,7 @@ async fn api_with(
     extra: Option<axum::Router<AppState>>,
 ) -> Api {
     let url = url(pool);
-    let snap = snapshot::encode(&w, &build()).unwrap();
+    let snap = snapshot::encode(&w, &build(), &v0_rules().hash).unwrap();
     voidforge_store::bootstrap(&url, &snap, EPOCH)
         .await
         .unwrap();
@@ -371,7 +371,7 @@ async fn api_with(
     ));
     let c = clock.clone();
     let (board, leaderboard) = voidforge_server::leaderboard::channel();
-    let rules_body = voidforge_server::rules_view::body(&v0_rules());
+    let rules_body = voidforge_server::rules_view::body(&v0_rules()).unwrap();
     let state = AppState {
         verifier,
         players,
@@ -927,7 +927,7 @@ async fn another_players_fleet_or_ship_answers_byte_for_byte_as_an_unknown_one(p
         .world
         .ships
         .values()
-        .find(|s| s.owner == BOB && s.kind == ShipKind::CargoVessel)
+        .find(|s| s.owner == BOB && s.kind == v0::CARGO_VESSEL)
         .unwrap()
         .id
         .0;
@@ -1348,7 +1348,8 @@ async fn the_rules_are_public_exact_and_join_nobody(pool: PgPool) {
     let accounts = api.accounts().await;
     // The harness's host runs v0, so the answer is v0's view (the field-by-field check against
     // the file is tests/rules_view.rs).
-    let want = serde_json::to_value(voidforge_server::rules_view::view(&v0_rules())).unwrap();
+    let want =
+        serde_json::to_value(voidforge_server::rules_view::view(&v0_rules()).unwrap()).unwrap();
     for token in [None, Some("not-a-token")] {
         let r = api.send(Method::GET, "/rules", token, &[], None).await;
         assert_eq!(r.status, 200, "{r:?}");

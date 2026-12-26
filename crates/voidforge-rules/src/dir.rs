@@ -7,6 +7,7 @@
 //! set directory of the same name, and that set must hash to the rules hash the legacy file had,
 //! or the load is refused. Any other file is refused, never swapped (RULING-2).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::Error;
@@ -69,8 +70,14 @@ pub fn read_set_files(dir: &Path) -> Result<Vec<(String, String)>, Error> {
                 path.display()
             )));
         }
+        // A link to a file reads as the file. A dangling link, or anything that is not a regular
+        // file, is refused by name, never skipped: a missing file would silently drop its tables
+        // (R1 on #100).
         if !path.is_file() {
-            continue;
+            return Err(Error::Io(format!(
+                "{}: not a readable file (a dangling link, or not a regular file); fix or remove it",
+                path.display()
+            )));
         }
         if !is_toml {
             return Err(Error::Io(format!(
@@ -85,13 +92,13 @@ pub fn read_set_files(dir: &Path) -> Result<Vec<(String, String)>, Error> {
     Ok(files)
 }
 
-fn parse_dir(dir: &Path) -> Result<Set, Error> {
+fn parse_dir(dir: &Path) -> Result<(Set, catalog::Sources), Error> {
     let files = read_set_files(dir)?;
     let borrowed: Vec<(&str, &str)> = files
         .iter()
         .map(|(n, t)| (n.as_str(), t.as_str()))
         .collect();
-    catalog::parse_set(&borrowed).map_err(|e| Error::Catalog(located(dir, e)))
+    catalog::parse_set_sourced(&borrowed).map_err(|e| Error::Catalog(located(dir, e)))
 }
 
 /// Names the set's directory, or the file in it, in a catalog error.
@@ -105,16 +112,28 @@ fn located(dir: &Path, mut e: catalog::CatalogError) -> catalog::CatalogError {
 
 /// Reads the set in `dir`, resolving a derivation from its sibling base set.
 pub fn load_catalog(dir: &Path) -> Result<Catalog, Error> {
+    load_catalog_sourced(dir).map(|(c, _)| c)
+}
+
+/// [`load_catalog`], with each table's file as a path: a derived set's tables are its base
+/// set's.
+pub fn load_catalog_sourced(dir: &Path) -> Result<(Catalog, BTreeMap<String, PathBuf>), Error> {
+    let at = |base: &Path, sources: catalog::Sources| {
+        sources
+            .into_iter()
+            .map(|(table, file)| (table, base.join(file)))
+            .collect()
+    };
     match parse_dir(dir)? {
-        Set::Full(c) => Ok(c),
-        Set::Derived(d) => {
+        (Set::Full(c), sources) => Ok((c, at(dir, sources))),
+        (Set::Derived(d), _) => {
             let base_dir = dir
                 .parent()
                 .map(|p| p.join(&d.from))
                 .ok_or_else(|| io(dir, "a derived set needs a parent directory"))?;
-            let base = match parse_dir(&base_dir)? {
-                Set::Full(c) => c,
-                Set::Derived(_) => {
+            let (base, sources) = match parse_dir(&base_dir)? {
+                (Set::Full(c), sources) => (c, sources),
+                (Set::Derived(_), _) => {
                     return Err(Error::Catalog(catalog::CatalogError {
                         file: Some(dir.display().to_string()),
                         problem: format!(
@@ -124,7 +143,9 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog, Error> {
                     }));
                 }
             };
-            catalog::derive(&base, &d).map_err(|e| Error::Catalog(located(dir, e)))
+            let derived =
+                catalog::derive(&base, &d).map_err(|e| Error::Catalog(located(dir, e)))?;
+            Ok((derived, at(&base_dir, sources)))
         }
     }
 }

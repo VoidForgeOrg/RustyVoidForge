@@ -6,13 +6,14 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use voidforge_testkit::v0;
 
 use common::{AppendThenFail, EPOCH, PATIENCE, build, clock_at, config, drive, economy, key_for};
 use proptest::prelude::*;
 use voidforge_core::command::{Action, Command};
 use voidforge_core::quantity::MS_PER_HOUR;
 use voidforge_core::rules::Rules;
-use voidforge_core::state::{BuildingKind, World};
+use voidforge_core::state::World;
 use voidforge_host::{Fatal, HostConfig, HostError, ManualClock, Receipt, RecoverError};
 use voidforge_store::log::{LogStore, MemoryLog, SnapshotRow};
 use voidforge_store::replay::ReplayError;
@@ -69,7 +70,7 @@ async fn interrupted(e: &Economy, rules: &Rules, split: usize, crash: bool, ever
     let mut l = log.clone();
     l.write_snapshot(&SnapshotRow::new(
         0,
-        &snapshot::encode(&start, &build()).unwrap(),
+        &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
     ))
     .await
     .unwrap();
@@ -279,6 +280,7 @@ async fn snapshots_follow_the_schedule_between_turns() {
             &row.payload,
             &snapshot::Expected {
                 rules_version: 0,
+                rules_hash: &v0_rules().hash,
                 engine_build: &build(),
             },
         )
@@ -430,7 +432,7 @@ async fn ran(n: usize, every: u64) -> (MemoryLog, World) {
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&world, &build()).unwrap(),
+            &snapshot::encode(&world, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();
@@ -478,6 +480,37 @@ async fn upgrades_recover_through_the_memory_store() {
     common::upgrade_cases(log.clone(), move || log.clone()).await;
     let log = MemoryLog::new();
     common::upgrade_over_another_builds_tail_is_refused(log.clone(), move || log.clone()).await;
+}
+
+/// D-091: a snapshot whose World does not fit the rules it is pinned to (here, a building of a
+/// kind v0 lacks, encoded under v0's own hash, so the pin passes) is refused before it runs, and
+/// telemetry withholds the stored id.
+#[tokio::test]
+async fn a_snapshot_whose_world_does_not_fit_its_rules_is_refused() {
+    let (log, _) = ran(2, 1_000).await;
+    let good = log.snapshot_rows().pop().unwrap();
+    let mut world = snapshot::decode_any(&good.payload).unwrap().world;
+    let rules = v0_rules();
+    world.check_against(&rules).unwrap();
+    world.buildings.values_mut().next().unwrap().kind =
+        voidforge_core::state::BuildingKind(voidforge_core::key::Key::new("factory").unwrap());
+    let bad = snapshot::encode(&world, &build(), &rules.hash).unwrap();
+    let mut store = MemoryLog::new();
+    for r in log.snapshot() {
+        store.append(&[r]).await.unwrap();
+    }
+    store
+        .write_snapshot(&SnapshotRow::new(good.seq, &bad))
+        .await
+        .unwrap();
+    match recover(&store, &rules).await {
+        Err(e @ RecoverError::DoesNotFitRules { .. }) => {
+            assert!(e.to_string().contains("factory"), "{e}");
+            assert!(!e.telemetry().contains("factory"), "{}", e.telemetry());
+            assert!(e.telemetry().contains(&format!("seq {}", good.seq)));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -567,7 +600,7 @@ fn drill_on(home: voidforge_core::state::PlanetId) -> Command {
         player: ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     }
 }
@@ -580,7 +613,7 @@ async fn bootstrapped(log: &MemoryLog) -> (World, voidforge_core::state::PlanetI
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&world, &build()).unwrap(),
+            &snapshot::encode(&world, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();
@@ -706,7 +739,7 @@ async fn a_tail_record_with_other_events_is_a_divergence() {
         .push(voidforge_core::state::DomainEvent::BuildingCompleted {
             planet: voidforge_core::state::PlanetId(1),
             building: voidforge_core::state::BuildingId(1),
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         });
     store.tamper(tampered);
     assert!(matches!(
@@ -735,7 +768,7 @@ async fn a_host_spawned_on_a_non_empty_log_reads_the_log_head() {
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&start, &build()).unwrap(),
+            &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();
@@ -787,7 +820,7 @@ async fn economy_log() -> MemoryLog {
     log.clone()
         .write_snapshot(&SnapshotRow::new(
             0,
-            &snapshot::encode(&start, &build()).unwrap(),
+            &snapshot::encode(&start, &build(), &v0_rules().hash).unwrap(),
         ))
         .await
         .unwrap();

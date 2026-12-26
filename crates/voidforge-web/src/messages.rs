@@ -322,6 +322,9 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
             "That Shipyard still has ships building or waiting. Cancel them before demolishing it."
         }
         ErrorCode::NotAShipyard => "That building isn't a Shipyard.",
+        ErrorCode::UnknownKind => {
+            "The game doesn't have that kind of building or ship. This is a bug in the web client, not something you did; please report it."
+        }
         ErrorCode::ShipyardNotOperational => {
             "That Shipyard isn't working: it's under construction or being demolished."
         }

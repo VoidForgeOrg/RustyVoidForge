@@ -630,6 +630,7 @@
           "not_operational",
           "shipyard_has_builds",
           "not_a_shipyard",
+          "unknown_kind",
           "shipyard_not_operational",
           "unknown_fleet",
           "unknown_ship",

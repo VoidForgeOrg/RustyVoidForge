@@ -786,6 +786,11 @@ async fn serve(
             return fail(ServeExit::Input, Cause::Rules, &format_args!("{e}"));
         }
     };
+    // The wire's types are closed until slice 72 PR 3: a set with ids it can't carry is refused
+    // here, naming the first, before the database is touched (D-091).
+    if let Err(e) = crate::rules_view::representable(&rules) {
+        return fail(ServeExit::Input, Cause::Rules, &format_args!("{e}"));
+    }
     let url = args.database_url.as_str();
     // sqlx ignores a key it doesn't know with a line that quotes its value, which the logs drop
     // (P7.6c, D-083); this names the key alone.
@@ -1047,8 +1052,13 @@ async fn recover_universe(url: String, rules: Rules) -> Result<(Rules, Recovered
     let recovered = voidforge_host::recover(&mut log, &rules, &build)
         .await
         .map_err(|e| match e {
+            // A pin refusal: other rules than the universe's, or a universe from before the
+            // catalog (D-091). Their text is numbers and hex hashes only (D-086).
             RecoverError::Snapshot {
-                error: SnapshotError::RulesMismatch { .. },
+                error:
+                    SnapshotError::RulesMismatch { .. }
+                    | SnapshotError::RulesChanged { .. }
+                    | SnapshotError::PredatesCatalog { .. },
                 ..
             }
             | RecoverError::Replay(ReplayError::RulesMismatch { .. }) => fail(
@@ -1118,9 +1128,16 @@ async fn start(
 ) -> Result<Started, ServeExit> {
     let build = EngineBuild::new(ENGINE_BUILD)
         .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
-    tracing::info!(epoch_unix_ms = epoch, "starting the host");
+    tracing::info!(
+        epoch_unix_ms = epoch,
+        rules_version = rules.version,
+        rules_hash = %voidforge_store::snapshot::hex(&rules.hash),
+        "starting the host"
+    );
     // `GET /rules` answers the rules just verified against the universe, built once (D-058).
-    let rules_body = crate::rules_view::body(&rules);
+    // `representable` passed at the start, so this can't refuse (D-091).
+    let rules_body = crate::rules_view::body(&rules)
+        .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
     let store_url = url.clone();
     // One fence for every write to the universe (D-078): the host's log, a new account, and the
     // API's gate on writing requests.

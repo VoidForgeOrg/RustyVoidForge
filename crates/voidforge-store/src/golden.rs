@@ -44,6 +44,8 @@ pub struct Manifest {
     pub about: String,
     /// The rules version it was recorded under.
     pub rules_version: u32,
+    /// The hash of the rules it was recorded under, as lowercase hex (D-091).
+    pub rules_hash: String,
     /// [`FIXTURE`].
     pub engine_build: String,
     /// The start World's state hash.
@@ -178,11 +180,21 @@ pub fn verify_golden(files: &Files, rules: &Rules) -> Result<Report, VerifyError
             rules.version.to_string(),
         ));
     }
+    let pinned = snapshot::hex(&rules.hash);
+    if manifest.rules_hash != pinned {
+        return Err(VerifyError::refused(
+            None,
+            "rules_hash",
+            manifest.rules_hash,
+            pinned,
+        ));
+    }
     let build = fixture();
     let mut world = snapshot::decode(
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )

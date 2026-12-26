@@ -1,7 +1,9 @@
 //! Builder tests: every builder yields a linked world, defaults come from the rules, overrides
 //! apply, IDs are deterministic, and the busy world covers every variant and round-trips.
 
+use crate::v0;
 use voidforge_core::rules::DISTANCE_UNITS_PER_WORLD_UNIT;
+use voidforge_core::state::Delivery;
 use voidforge_core::state::{EngineError, QueueKind, Steps};
 
 use super::*;
@@ -32,9 +34,10 @@ fn census(w: &World) -> Census {
             BuildingState::Demolishing { .. } => 2,
         }] += 1;
         c.building_kinds[match b.kind {
-            BuildingKind::Drill => 0,
-            BuildingKind::Refinery => 1,
-            BuildingKind::Shipyard => 2,
+            v0::DRILL => 0,
+            v0::REFINERY => 1,
+            v0::SHIPYARD => 2,
+            other => panic!("not a v0 building: {other:?}"),
         }] += 1;
     }
     for sb in w.ship_builds.values() {
@@ -45,8 +48,9 @@ fn census(w: &World) -> Census {
     }
     for s in w.ships.values() {
         c.ship_kinds[match s.kind {
-            ShipKind::ColonyShip => 0,
-            ShipKind::CargoVessel => 1,
+            v0::COLONY_SHIP => 0,
+            v0::CARGO_VESSEL => 1,
+            other => panic!("not a v0 ship: {other:?}"),
         }] += 1;
         c.ship_locations[match s.location {
             ShipLocation::Roster(_) => 0,
@@ -134,28 +138,30 @@ fn a_player_gets_the_rules_homeworld() {
     assert_eq!(w.players[&ALICE].homeworld, home);
     assert_eq!(p.owner, Some(ALICE));
     assert_eq!(
-        (p.slots, p.ore_cap_g, p.ingot_cap_g),
-        (
-            rules.planet.slots,
-            rules.planet.ore_cap_g,
-            rules.planet.ingot_cap_g
-        )
+        (p.slots, p.caps[&v0::ORE], p.caps[&v0::INGOT]),
+        (rules.slots, v0::ore_cap_g(&rules), v0::ingot_cap_g(&rules))
     );
     assert_eq!(
-        (p.ore.value_g(), p.ingots.value_g()),
-        (rules.homeworld.ore_g, rules.homeworld.ingots_g)
+        (p.stocks[&v0::ORE].value_g(), p.stocks[&v0::INGOT].value_g()),
+        (v0::home_ore_g(&rules), v0::home_ingots_g(&rules))
     );
-    assert_eq!((p.ore.checkpoint_ms(), p.ingots.checkpoint_ms()), (77, 77));
+    assert_eq!(
+        (
+            p.stocks[&v0::ORE].checkpoint_ms(),
+            p.stocks[&v0::INGOT].checkpoint_ms()
+        ),
+        (77, 77)
+    );
     let kinds: Vec<_> = p
         .buildings
         .iter()
-        .map(|id| (w.buildings[id].kind, w.buildings[id].state))
+        .map(|id| (w.buildings[id].kind, w.buildings[id].state.clone()))
         .collect();
     assert_eq!(
         kinds,
         [
-            (BuildingKind::Drill, BuildingState::Operational),
-            (BuildingKind::Refinery, BuildingState::Operational)
+            (v0::DRILL, BuildingState::Operational),
+            (v0::REFINERY, BuildingState::Operational)
         ]
     );
 }
@@ -164,18 +170,18 @@ fn a_player_gets_the_rules_homeworld() {
 fn builds_take_cost_and_rated_rate_from_the_rules() {
     let mut b = WorldBuilder::new().at(1_000);
     let home = b.player(ALICE);
-    let drill = b.construction(home, BuildingKind::Drill, 25_000_000);
-    let yard = b.building(home, BuildingKind::Shipyard, BuildingState::Operational);
-    let active = b.ship_build(yard, ShipKind::CargoVessel, ShipBuildStatus::Active);
-    let waiting = b.ship_build(yard, ShipKind::ColonyShip, ShipBuildStatus::Waiting);
-    let gone = b.demolition(home, BuildingKind::Refinery);
+    let drill = b.construction(home, v0::DRILL, 25_000_000);
+    let yard = b.building(home, v0::SHIPYARD, BuildingState::Operational);
+    let active = b.ship_build(yard, v0::CARGO_VESSEL, ShipBuildStatus::Active);
+    let waiting = b.ship_build(yard, v0::COLONY_SHIP, ShipBuildStatus::Waiting);
+    let gone = b.demolition(home, v0::REFINERY);
     let rules = b.rules().clone();
     let w = b.build();
-    let BuildingState::UnderConstruction {
+    let Some(Delivery {
         delivered,
         cost_g,
         rated_g_per_h,
-    } = w.buildings[&drill].state
+    }) = v0::construction(&w.buildings[&drill].state)
     else {
         panic!("under construction")
     };
@@ -190,25 +196,39 @@ fn builds_take_cost_and_rated_rate_from_the_rules() {
     assert_eq!(
         (cost_g, Some(rated_g_per_h)),
         (
-            rules.buildings.drill.build.cost_g,
-            rules.buildings.drill.build.rate_g_per_h()
+            v0::building_build(&rules, v0::DRILL).cost_g,
+            v0::building_build(&rules, v0::DRILL).rate_g_per_h()
         )
     );
-    let a = w.ship_builds[&active];
+    let a = &w.ship_builds[&active].clone();
     assert_eq!(
-        (a.cost_g, a.delivered.rate_g_per_h()),
-        (rules.ships.cargo_vessel.build.cost_g, a.rated_g_per_h)
+        (
+            a.parts[&v0::INGOT].cost_g,
+            a.parts[&v0::INGOT].delivered.rate_g_per_h()
+        ),
+        (
+            v0::ship_build(&rules, v0::CARGO_VESSEL).cost_g,
+            a.parts[&v0::INGOT].rated_g_per_h
+        )
     );
-    let q = w.ship_builds[&waiting];
+    let q = &w.ship_builds[&waiting].clone();
     assert_eq!(
-        (q.delivered.rate_g_per_h(), q.rated_g_per_h),
-        (0, rules.ships.colony_ship.build.rate_g_per_h().unwrap())
+        (
+            q.parts[&v0::INGOT].delivered.rate_g_per_h(),
+            q.parts[&v0::INGOT].rated_g_per_h
+        ),
+        (
+            0,
+            v0::ship_build(&rules, v0::COLONY_SHIP)
+                .rate_g_per_h()
+                .unwrap()
+        )
     );
     assert!(active < waiting, "queue order is ID order");
     assert_eq!(
         w.buildings[&gone].state,
         BuildingState::Demolishing {
-            ends_at_ms: 1_000 + rules.buildings.refinery.demolition_time_ms
+            ends_at_ms: 1_000 + v0::building(&rules, v0::REFINERY).demolition_time_ms
         }
     );
 }
@@ -218,15 +238,15 @@ fn fast_rules_give_fast_builds() {
     let fast = v0_fast_rules();
     let mut b = WorldBuilder::with_rules(fast.clone());
     let home = b.player(ALICE);
-    let drill = b.construction(home, BuildingKind::Drill, 0);
+    let drill = b.construction(home, v0::DRILL, 0);
     let w = b.build();
     assert_eq!(w.rules_version, 1);
-    let BuildingState::UnderConstruction { rated_g_per_h, .. } = w.buildings[&drill].state else {
+    let Some(Delivery { rated_g_per_h, .. }) = v0::construction(&w.buildings[&drill].state) else {
         panic!()
     };
     assert_eq!(
         Some(rated_g_per_h),
-        fast.buildings.drill.build.rate_g_per_h()
+        v0::building_build(&fast, v0::DRILL).rate_g_per_h()
     );
 }
 
@@ -235,14 +255,8 @@ fn fleets_move_ships_off_the_roster_and_recall_rewinds() {
     let mut b = WorldBuilder::new().at(10);
     let home = b.player(ALICE);
     let target = b.planet(None);
-    let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
-    let fleet = b.fleet(
-        &[ship],
-        Cargo {
-            ore_g: 5,
-            ingots_g: 0,
-        },
-    );
+    let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
+    let fleet = b.fleet(&[ship], v0::cargo(5, 0));
     assert!(b.world().planets[&home].roster.is_empty());
     b.send(fleet, target, Mission::Move, 1_000);
     let mut b = b.at(400);
@@ -304,7 +318,7 @@ fn ship_builds_need_a_shipyard() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     let drill = *b.world().planets[&home].buildings.first().unwrap();
-    b.ship_build(drill, ShipKind::ColonyShip, ShipBuildStatus::Active);
+    b.ship_build(drill, v0::COLONY_SHIP, ShipBuildStatus::Active);
 }
 
 #[test]
@@ -313,8 +327,8 @@ fn a_fleet_takes_ships_from_one_roster() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     let other = b.planet(Some(ALICE));
-    let a = b.ship(ALICE, ShipKind::CargoVessel, home);
-    let c = b.ship(ALICE, ShipKind::CargoVessel, other);
+    let a = b.ship(ALICE, v0::CARGO_VESSEL, home);
+    let c = b.ship(ALICE, v0::CARGO_VESSEL, other);
     b.fleet(&[a, c], Cargo::default());
 }
 
@@ -361,7 +375,7 @@ fn a_world_with_a_disbanded_fleets_stale_arrival_loads() {
     let mut b = WorldBuilder::new();
     let home = b.player(ALICE);
     let target = b.planet(None);
-    let ship = b.ship(ALICE, ShipKind::CargoVessel, home);
+    let ship = b.ship(ALICE, v0::CARGO_VESSEL, home);
     let fleet = b.fleet(&[ship], Cargo::default());
     b.send(fleet, target, Mission::Move, 10_000);
     let mut b = b.at(1_000);

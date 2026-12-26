@@ -2,7 +2,7 @@
 
 Test builders for every entity, the determinism suite's shared helpers, and golden logs. It exists for tests: other crates take it as a dev-dependency only.
 
-Library, dev only. P1.3 delivered `WorldBuilder`, `busy_world`, `v0_rules` and the `ALICE` and `BOB` test players ([D-022](../../docs/decision-log.md#d-022-state-model-ids-and-test-builders)). P1.5 delivered the determinism suite, `tests/determinism.rs`, and the `determinism` module its harnesses share ([D-024](../../docs/decision-log.md#d-024-determinism-suite-canonical-bytes-and-the-two-process-run)). The layering in [Project layering](../../docs/Voidforge%20Technical%20Plan.md#project-layering) is the authority, and the [root AGENTS.md](../../AGENTS.md) covers repository-wide rules.
+Library, dev only. Slice 72 PR 2b added `v0` (Rules v0's ids, re-exported from `voidforge_rules::v0`, and its accessors) and `pre_catalog` (frozen copies of the pre-catalog World, command and event types, with a strict mapping to and from today's that refuses anything it cannot map), which the oracle replays through ([D-091](../../docs/decision-log.md#d-091-the-engine-on-the-catalog-slice-72-pr-2b)). P1.3 delivered `WorldBuilder`, `busy_world`, `v0_rules` and the `ALICE` and `BOB` test players ([D-022](../../docs/decision-log.md#d-022-state-model-ids-and-test-builders)). P1.5 delivered the determinism suite, `tests/determinism.rs`, and the `determinism` module its harnesses share ([D-024](../../docs/decision-log.md#d-024-determinism-suite-canonical-bytes-and-the-two-process-run)). The layering in [Project layering](../../docs/Voidforge%20Technical%20Plan.md#project-layering) is the authority, and the [root AGENTS.md](../../AGENTS.md) covers repository-wide rules.
 
 ## Allowed dependencies
 

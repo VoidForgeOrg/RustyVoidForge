@@ -119,12 +119,12 @@ Grafana's **Voidforge: pipeline and serve presence** dashboard (`vf-pipeline`) s
 | `cause` | Exit | What it means | What to do |
 |---|---|---|---|
 | `usage` | 2 | A setting was refused before anything started (the token checks, dex's address, the invite) | Fix the flag or variable `error` names |
-| `rules` | 4 | The rules file can't be read or parsed | Check `--rules` |
+| `rules` | 4 | The rules can't be read or parsed, or the set has ids the API can't yet show (until slice 72 PR 3 the wire knows only Rules v0's ids; the message names the others) | Check `--rules` |
 | `database_url` | 4 | `--database-url` isn't a Postgres URL (the URL is never printed) | Fix the URL |
 | `no_universe` | 3 | No universe, no recorded epoch, or one outside the window | `voidforge-server seed`, or the right database |
 | `database` | 4 | The database refused or failed while opening or locking the universe. `error` says why: Postgres's message and SQLSTATE (`too many clients already (SQLSTATE 53300)`, `password authentication failed … (SQLSTATE 28P01)`, `database "…" does not exist (SQLSTATE 3D000)`), `the database refused the connection: Connection refused (os error 111)`, the OS's refusal of the connect, or `the pool timed out, and a direct connect didn't answer within 5 s` | Fix the database or its settings |
 | `lock_held` | 3 | Another serve holds the universe | Stop it, or leave it serving |
-| `recovery_refused` | 3 | Recovery refused the universe: another rules version, or no snapshot | Use its rules; see the replay tool |
+| `recovery_refused` | 3 | Recovery refused the universe: another rules version, rules whose hash is not the universe's pin (`the rules changed: … is pinned to <hash>, but <hash> is loaded`: a set's gameplay values were edited), a universe from before the catalog (`predates the catalog`, snapshot format 1), or no snapshot | Use its rules, or the set whose hash it names. A universe from before the catalog can't be read by this build: it must be reset, which deletes it, so only with its owner's say-so: `just seed-reset` drops and reseeds `voidforge_dev` alone ([D-091](../docs/decision-log.md#d-091-the-engine-on-the-catalog-slice-72-pr-2b)). See the replay tool |
 | `recovery_failed` | 4 | A record or snapshot recovery can't use | Check it with `voidforge-replay postgres` |
 | `start_failed` | 4 | A runtime, the signal handlers, the engine build or the host's thread didn't start | Read `error` |
 | `bind_failed` | 4 | The listener couldn't bind | Free the address, or change `--bind` |

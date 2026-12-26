@@ -81,6 +81,10 @@
    "page": "That building isn't a Shipyard.",
    "command": "That building isn't a Shipyard."
   },
+  "unknown_kind": {
+   "page": "The game doesn't have that kind of building or ship. This is a bug in the web client, not something you did; please report it.",
+   "command": "The game doesn't have that kind of building or ship. This is a bug in the web client, not something you did; please report it."
+  },
   "shipyard_not_operational": {
    "page": "That Shipyard isn't working: it's under construction or being demolished.",
    "command": "That Shipyard isn't working: it's under construction or being demolished."

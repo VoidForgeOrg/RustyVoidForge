@@ -45,6 +45,7 @@ async fn load() -> Loaded {
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )
@@ -67,7 +68,10 @@ async fn load() -> Loaded {
 }
 
 fn row(seq: i64, world: &World) -> SnapshotRow {
-    SnapshotRow::new(seq, &snapshot::encode(world, &fixture()).unwrap())
+    SnapshotRow::new(
+        seq,
+        &snapshot::encode(world, &fixture(), &v0_rules().hash).unwrap(),
+    )
 }
 
 async fn verify(log: &mut MemoryLog) -> Result<(i64, usize), VerifyError> {
@@ -188,7 +192,10 @@ async fn a_later_snapshot_of_another_state_diverges_on_its_hash() {
 /// A snapshot row written by another build.
 fn row_by(seq: i64, world: &World, build: &str) -> SnapshotRow {
     let build = EngineBuild::new(build).unwrap();
-    SnapshotRow::new(seq, &snapshot::encode(world, &build).unwrap())
+    SnapshotRow::new(
+        seq,
+        &snapshot::encode(world, &build, &v0_rules().hash).unwrap(),
+    )
 }
 
 /// The R1 LOW at the gate: after an upgrade, the new build's records sit on the earlier build's
@@ -202,6 +209,7 @@ async fn an_upgraded_builds_records_verify_on_an_earlier_builds_snapshots() {
         &start.payload,
         &Expected {
             rules_version: 0,
+            rules_hash: &v0_rules().hash,
             engine_build: &fixture(),
         },
     )

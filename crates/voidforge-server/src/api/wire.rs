@@ -10,9 +10,10 @@ use voidforge_api_types::view as api;
 use voidforge_api_types::wire as w;
 use voidforge_host::view::{self as core, BuildingStatus};
 use voidforge_host::{
-    Action, BuildingKind, Cargo, DomainEvent, FleetState, FlowLabel, Mission, PlayerId,
+    Action, BuildingKind, Cargo, DomainEvent, FleetState, FlowLabel, Key, Mission, PlayerId,
     ShipBuildStatus, ShipKind,
 };
+use voidforge_rules::v0;
 
 use super::time::{OutOfRange, timestamp};
 
@@ -48,10 +49,7 @@ pub fn action(request: CommandRequest) -> Result<Action, voidforge_api_types::er
                     .iter()
                     .map(|s| voidforge_host::ShipId(s.0))
                     .collect::<BTreeSet<_>>(),
-                cargo: Cargo {
-                    ore_g: a.cargo.iron_ore_g,
-                    ingots_g: a.cargo.iron_ingot_g,
-                },
+                cargo: v0::cargo(a.cargo.iron_ore_g, a.cargo.iron_ingot_g),
             }
         }
         CommandRequest::SendFleet(s) => Action::SendFleet {
@@ -71,35 +69,52 @@ pub fn action(request: CommandRequest) -> Result<Action, voidforge_api_types::er
     })
 }
 
+// The wire's types are closed until slice 72 PR 3: it carries Rules v0's five kinds and two
+// resources, and serve refuses at start any catalog with others (D-091), so an id outside them
+// here is a bug, reported as MapError::Unrepresentable, never a made-up value.
+
 fn building_kind(t: w::BuildingType) -> BuildingKind {
     match t {
-        w::BuildingType::Drill => BuildingKind::Drill,
-        w::BuildingType::Refinery => BuildingKind::Refinery,
-        w::BuildingType::Shipyard => BuildingKind::Shipyard,
+        w::BuildingType::Drill => v0::DRILL,
+        w::BuildingType::Refinery => v0::REFINERY,
+        w::BuildingType::Shipyard => v0::SHIPYARD,
     }
 }
 
-fn building_type(k: BuildingKind) -> w::BuildingType {
+fn building_type(k: BuildingKind) -> Result<w::BuildingType, MapError> {
     match k {
-        BuildingKind::Drill => w::BuildingType::Drill,
-        BuildingKind::Refinery => w::BuildingType::Refinery,
-        BuildingKind::Shipyard => w::BuildingType::Shipyard,
+        v0::DRILL => Ok(w::BuildingType::Drill),
+        v0::REFINERY => Ok(w::BuildingType::Refinery),
+        v0::SHIPYARD => Ok(w::BuildingType::Shipyard),
+        other => Err(MapError::Unrepresentable(other.0)),
     }
 }
 
 fn ship_kind(t: w::ShipType) -> ShipKind {
     match t {
-        w::ShipType::ColonyShip => ShipKind::ColonyShip,
-        w::ShipType::CargoVessel => ShipKind::CargoVessel,
+        w::ShipType::ColonyShip => v0::COLONY_SHIP,
+        w::ShipType::CargoVessel => v0::CARGO_VESSEL,
     }
 }
 
-fn ship_type(k: ShipKind) -> w::ShipType {
+fn ship_type(k: ShipKind) -> Result<w::ShipType, MapError> {
     match k {
-        ShipKind::ColonyShip => w::ShipType::ColonyShip,
-        ShipKind::CargoVessel => w::ShipType::CargoVessel,
+        v0::COLONY_SHIP => Ok(w::ShipType::ColonyShip),
+        v0::CARGO_VESSEL => Ok(w::ShipType::CargoVessel),
+        other => Err(MapError::Unrepresentable(other.0)),
     }
 }
+
+/// The ids the wire can carry: Rules v0's kinds and resources.
+pub const WIRE_IDS: [Key; 7] = [
+    v0::ORE,
+    v0::INGOT,
+    v0::DRILL.0,
+    v0::REFINERY.0,
+    v0::SHIPYARD.0,
+    v0::COLONY_SHIP.0,
+    v0::CARGO_VESSEL.0,
+];
 
 fn mission(m: w::Mission) -> Mission {
     match m {
@@ -117,11 +132,14 @@ fn wire_mission(m: Mission) -> w::Mission {
     }
 }
 
-fn cargo(c: Cargo) -> w::Cargo {
-    w::Cargo {
-        iron_ore_g: c.ore_g,
-        iron_ingot_g: c.ingots_g,
+fn cargo(c: &Cargo) -> Result<w::Cargo, MapError> {
+    if let Some((other, _)) = c.iter().find(|(r, _)| *r != v0::ORE && *r != v0::INGOT) {
+        return Err(MapError::Unrepresentable(other));
     }
+    Ok(w::Cargo {
+        iron_ore_g: c.get(v0::ORE),
+        iron_ingot_g: c.get(v0::INGOT),
+    })
 }
 
 fn status(l: Option<FlowLabel>) -> Option<api::FlowStatus> {
@@ -155,6 +173,9 @@ pub enum MapError {
     /// A building under construction without its progress: the core's views always give one.
     #[error("building {0} is under construction but has no progress")]
     MissingProgress(u64),
+    /// An id the wire's closed types don't have: serve refuses such a catalog at start.
+    #[error("the wire has no type for \"{0}\"")]
+    Unrepresentable(Key),
 }
 
 /// Times on the wire for one universe.
@@ -173,9 +194,13 @@ impl Clock {
         t.map(|t| self.at(t)).transpose()
     }
 
-    /// A command's own events. Events carry no times, so this can't fail.
-    pub fn events(self, events: &[DomainEvent]) -> Vec<Event> {
-        events.iter().map(|e| event(*e)).collect()
+    /// A command's own events. Events carry no times; they fail only on an id the wire can't
+    /// carry, which serve's start-up check rules out.
+    ///
+    /// # Errors
+    /// [`MapError::Unrepresentable`].
+    pub fn events(self, events: &[DomainEvent]) -> Result<Vec<Event>, MapError> {
+        events.iter().map(|e| event(e.clone())).collect()
     }
 
     /// A planet view.
@@ -200,7 +225,7 @@ impl Clock {
                 Ok(api::ShipBuildView {
                     id: w::ShipBuildId(s.id.0),
                     shipyard_id: w::BuildingId(s.shipyard.0),
-                    ship_type: ship_type(s.kind),
+                    ship_type: ship_type(s.kind)?,
                     state: match s.status {
                         ShipBuildStatus::Active => api::ShipBuildState::Active,
                         ShipBuildStatus::Waiting => api::ShipBuildState::Waiting,
@@ -219,8 +244,8 @@ impl Clock {
             as_of: self.at(v.as_of)?,
             valid_until: self.maybe(v.valid_until)?,
             stocks: api::Stocks {
-                iron_ore: stock(v.ore),
-                iron_ingot: stock(v.ingots),
+                iron_ore: stock(wire_stock(&v.stocks, v0::ORE)?),
+                iron_ingot: stock(wire_stock(&v.stocks, v0::INGOT)?),
             },
             buildings,
             position: position(v.position),
@@ -229,18 +254,20 @@ impl Clock {
             roster: v
                 .roster
                 .into_iter()
-                .map(|(ship, kind, owner)| api::RosterShip {
-                    ship_id: w::ShipId(ship.0),
-                    ship_type: ship_type(kind),
-                    owner: player_id(owner),
+                .map(|(ship, kind, owner)| {
+                    Ok(api::RosterShip {
+                        ship_id: w::ShipId(ship.0),
+                        ship_type: ship_type(kind)?,
+                        owner: player_id(owner),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, MapError>>()?,
         })
     }
 
     fn building(self, b: core::BuildingView) -> Result<api::BuildingView, MapError> {
         let id = w::BuildingId(b.id.0);
-        let building_type = building_type(b.kind);
+        let building_type = building_type(b.kind)?;
         let status = status(b.label);
         Ok(match b.status {
             BuildingStatus::UnderConstruction => {
@@ -318,12 +345,14 @@ impl Clock {
                 let ships = f
                     .ships
                     .iter()
-                    .map(|&(ship, kind)| api::FleetShip {
-                        ship_id: w::ShipId(ship.0),
-                        ship_type: ship_type(kind),
+                    .map(|&(ship, kind)| {
+                        Ok(api::FleetShip {
+                            ship_id: w::ShipId(ship.0),
+                            ship_type: ship_type(kind)?,
+                        })
                     })
-                    .collect();
-                let cargo = cargo(f.cargo);
+                    .collect::<Result<_, MapError>>()?;
+                let cargo = cargo(&f.cargo)?;
                 let (capacity_g, speed_du_per_h) = (f.capacity_g, f.speed_du_per_h);
                 Ok(match f.state {
                     FleetState::Stationed { at } => api::FleetView::Stationed {
@@ -375,8 +404,8 @@ impl Clock {
     }
 }
 
-fn event(e: DomainEvent) -> Event {
-    match e {
+fn event(e: DomainEvent) -> Result<Event, MapError> {
+    Ok(match e {
         DomainEvent::BuildingCompleted {
             planet,
             building,
@@ -384,7 +413,7 @@ fn event(e: DomainEvent) -> Event {
         } => Event::BuildingCompleted {
             planet_id: w::PlanetId(planet.0),
             building_id: w::BuildingId(building.0),
-            building_type: building_type(kind),
+            building_type: building_type(kind)?,
         },
         DomainEvent::ShipCompleted {
             planet,
@@ -395,7 +424,7 @@ fn event(e: DomainEvent) -> Event {
             planet_id: w::PlanetId(planet.0),
             shipyard_id: w::BuildingId(shipyard.0),
             ship_id: w::ShipId(ship.0),
-            ship_type: ship_type(kind),
+            ship_type: ship_type(kind)?,
         },
         DomainEvent::DemolitionCompleted {
             planet,
@@ -404,7 +433,7 @@ fn event(e: DomainEvent) -> Event {
         } => Event::DemolitionCompleted {
             planet_id: w::PlanetId(planet.0),
             building_id: w::BuildingId(building.0),
-            building_type: building_type(kind),
+            building_type: building_type(kind)?,
         },
         DomainEvent::FleetArrived {
             fleet,
@@ -437,7 +466,7 @@ fn event(e: DomainEvent) -> Event {
         } => Event::CargoUnloaded {
             planet_id: w::PlanetId(planet.0),
             fleet_id: w::FleetId(fleet.0),
-            cargo: cargo(c),
+            cargo: cargo(&c)?,
         },
         DomainEvent::FleetRemoved { fleet, planet } => Event::FleetRemoved {
             fleet_id: w::FleetId(fleet.0),
@@ -447,5 +476,17 @@ fn event(e: DomainEvent) -> Event {
             fleet_id: w::FleetId(fleet.0),
             planet_id: w::PlanetId(planet.0),
         },
-    }
+    })
+}
+
+/// A view's stock of `resource`, which the wire's fixed stocks need: every planet has one for
+/// each resource of the rules, and serve runs only rules the wire can carry.
+fn wire_stock(
+    stocks: &std::collections::BTreeMap<Key, core::StockView>,
+    resource: Key,
+) -> Result<core::StockView, MapError> {
+    stocks
+        .get(&resource)
+        .copied()
+        .ok_or(MapError::Unrepresentable(resource))
 }

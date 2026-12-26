@@ -2,72 +2,73 @@
   "scenario": "rejections-and-retries",
   "about": "A rejection per command family, each logged with its reason and changing nothing; keyed commands retried with the same key get their first receipt, accepted or rejected, and append nothing.",
   "rules_version": 0,
+  "rules_hash": "abe40f51465150c6b42b1d1c6b41f7f61e81ebd4423d2871bcb6fbb6ad31dec8",
   "engine_build": "0.1.0+golden",
-  "start_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09",
+  "start_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a",
   "records": [
     {
       "seq": 1,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 2,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 3,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 4,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 5,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 6,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 7,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 8,
       "game_time": 0,
-      "state_hash": "721e4bf6a9dccc97043f93a3cedb213b84301606e809cc6c62a9a5115baf8f09"
+      "state_hash": "cc10b7fd7c8f363c45f7aaaad493be93cb4307e16b438192422ff4ffd440e84a"
     },
     {
       "seq": 9,
       "game_time": 3600000,
-      "state_hash": "f5b532048b4115ed500124be5ab2561349e5b45a61ab918c0f462a94ae0ea4be"
+      "state_hash": "ee437e552fd2d15d10cbc0dfaa3170793bd3d59421b0579b9485a2f4dbcd83b1"
     },
     {
       "seq": 10,
       "game_time": 7200000,
-      "state_hash": "ab0ed34cdf5774943eb04aadc59028639bafe684ac71f5dff8d2ea3671b840d5"
+      "state_hash": "3b95425924e4f1d4d4e99cdcb092e59d7f7d0283f5162e85ca90bdfd7c061211"
     },
     {
       "seq": 11,
       "game_time": 14400000,
-      "state_hash": "ab60f3ed59eeef0e6cba529e6d22a43c8801f958f175ea9c95a874bb19f312fd"
+      "state_hash": "bdfea53ca588a9f9e258d4afe9191d9dd8f67ca4a76e36123c5cffab5f46d1cd"
     },
     {
       "seq": 12,
       "game_time": 14400000,
-      "state_hash": "ad2d65efbbaf9fcee90aee0d71f0c49e5c12a86c15221769d4b096baad67d3eb"
+      "state_hash": "555a3f07c8f4f61b27f1be262feff24604b93094097736ca2a9479ed1b296f82"
     }
   ],
   "end_ms": 18000000,
-  "end_hash": "59e141062818675e3260f5fd2f8cec24e028c7efb42b2e174c1b7faa7ef596d0",
+  "end_hash": "2c66170240b745aaf7c01acf978b1bf5cbc2ced7532e05ff72ce674634563547",
   "scores": [
     {
       "player": "01928c5e-7a3b-7c2d-9e4f-5a6b7c8d9e0f",

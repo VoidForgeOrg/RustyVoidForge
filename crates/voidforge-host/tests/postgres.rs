@@ -12,6 +12,7 @@ use voidforge_store::MIGRATOR;
 use voidforge_store::log::{
     IdempotencyKey, LogError, LogRecord, LogStore, MemoryLog, Outcome, Payload, PgLog, RecordKind,
 };
+use voidforge_testkit::v0;
 use voidforge_testkit::v0_rules;
 
 const END_MS: i64 = 110 * voidforge_core::quantity::MS_PER_HOUR;
@@ -105,7 +106,7 @@ fn record(seq: i64, player: PlayerId) -> LogRecord {
         events: vec![DomainEvent::BuildingCompleted {
             planet: PlanetId(u64::MAX),
             building: voidforge_core::state::BuildingId(1),
-            kind: voidforge_core::state::BuildingKind::Refinery,
+            kind: v0::REFINERY,
         }],
         rules_version: i32::MAX as u32,
         engine_build: build(),
@@ -222,7 +223,6 @@ async fn the_json_columns_hold_the_documented_forms(pool: PgPool) {
 #[sqlx::test(migrator = "MIGRATOR")]
 #[ignore = "needs Postgres: just db-test"]
 async fn keys_survive_a_restart_through_postgres(pool: PgPool) {
-    use voidforge_core::state::BuildingKind;
     let h = voidforge_core::quantity::MS_PER_HOUR;
     let mut b = voidforge_testkit::WorldBuilder::new();
     let home = b.player(voidforge_testkit::ALICE);
@@ -231,14 +231,14 @@ async fn keys_survive_a_restart_through_postgres(pool: PgPool) {
         player: voidforge_testkit::ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Drill,
+            kind: v0::DRILL,
         },
     };
     let refinery = Command {
         player: voidforge_testkit::ALICE,
         action: Action::BuildBuilding {
             planet: home,
-            kind: BuildingKind::Refinery,
+            kind: v0::REFINERY,
         },
     };
     let key = IdempotencyKey::new("restart-key").unwrap();
@@ -397,7 +397,7 @@ async fn recovery_through_postgres_is_byte_identical(pool: PgPool) {
     let mut pg = PgLog::new(pool.clone());
     pg.write_snapshot(&SnapshotRow::new(
         0,
-        &snapshot::encode(&start(&e, &rules), &build()).unwrap(),
+        &snapshot::encode(&start(&e, &rules), &build(), &rules.hash).unwrap(),
     ))
     .await
     .unwrap();
@@ -550,11 +550,12 @@ async fn every_golden_recovers_through_postgres(pool: PgPool) {
             &files.start,
             &Expected {
                 rules_version: rules.version,
+                rules_hash: &rules.hash,
                 engine_build: &fixture(),
             },
         )
         .unwrap();
-        let snap = snapshot::encode(&decoded.world, &fixture()).unwrap();
+        let snap = snapshot::encode(&decoded.world, &fixture(), &v0_rules().hash).unwrap();
         assert_eq!(snap.bytes, files.start, "{name}: the start re-encodes");
         pg.write_snapshot(&SnapshotRow::new(0, &snap))
             .await

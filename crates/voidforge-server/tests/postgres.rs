@@ -23,7 +23,9 @@ const SEED: u64 = 20_261_018;
 const PLAYERS: u32 = 100;
 /// Its state hash under Rules v0: the done-when's "always the same", pinned. A change to world
 /// generation or the World's encoding changes it, deliberately.
-const SEED_HASH: &str = "63185376ae382891972632b6f15eb52cf87816dbce27a20a48c2efa23ea487f5";
+// The catalog's World bytes (D-091). The pre-catalog pin, 63185376…, is the same World: the
+// store's oracle test `the_dev_seed_is_the_pre_catalog_world` maps it back and checks both.
+const SEED_HASH: &str = "33b0063ef1052cbe9797cde66bdca5ceb12761f3b78f53c5eb7c453037adda4e";
 
 fn url(pool: &PgPool) -> String {
     let base = std::env::var("DATABASE_URL").expect("the database stage sets DATABASE_URL");

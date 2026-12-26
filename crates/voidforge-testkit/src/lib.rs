@@ -10,13 +10,17 @@
 
 pub mod determinism;
 pub mod golden;
+pub mod pre_catalog;
+
+/// Rules v0's ids and reads in v0's terms (D-091).
+pub use voidforge_rules::v0;
 
 use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
-use voidforge_core::rules::{BuildCost, Rules};
+use voidforge_core::rules::{Amounts, Rules, build_rate_g_per_h};
 use voidforge_core::state::{
-    Building, BuildingId, BuildingKind, BuildingState, Cargo, Fleet, FleetId, FleetState, Mission,
-    Planet, PlanetId, Player, PlayerId, Position, Ship, ShipBuild, ShipBuildId, ShipBuildStatus,
-    ShipId, ShipKind, ShipLocation, StateError, World,
+    Building, BuildingId, BuildingKind, BuildingState, Cargo, Deliveries, Delivery, Fleet, FleetId,
+    FleetState, Mission, Planet, PlanetId, Player, PlayerId, Position, Ship, ShipBuild,
+    ShipBuildId, ShipBuildStatus, ShipId, ShipKind, ShipLocation, StateError, World,
 };
 
 /// The files of the `rules/v0/` set, as `(file name, text)` (slice 72, D-088).
@@ -124,7 +128,7 @@ impl WorldBuilder {
             !self.world.players.contains_key(&id),
             "player {id:?} already exists"
         );
-        let home = self.rules.homeworld;
+        let home = self.rules.homeworld.clone();
         let planet = self.planet(Some(id));
         self.world.players.insert(
             id,
@@ -133,18 +137,17 @@ impl WorldBuilder {
                 homeworld: planet,
             },
         );
-        for _ in 0..home.drills {
-            self.building(planet, BuildingKind::Drill, BuildingState::Operational);
-        }
-        for _ in 0..home.refineries {
-            self.building(planet, BuildingKind::Refinery, BuildingState::Operational);
+        // Kinds in id order, as Join game adds them.
+        for (&kind, &count) in &home.buildings {
+            for _ in 0..count {
+                self.building(planet, kind, BuildingState::Operational);
+            }
         }
         let now = self.now();
-        self.stocks(
-            planet,
-            Quantity::new(home.ore_g, 0, now),
-            Quantity::new(home.ingots_g, 0, now),
-        );
+        let p = self.planet_mut(planet);
+        for (r, stock) in &mut p.stocks {
+            *stock = Quantity::new(home.stocks.get(r).copied().unwrap_or(0), 0, now);
+        }
         planet
     }
 
@@ -153,7 +156,6 @@ impl WorldBuilder {
     /// [`player`](Self::player) before [`build`](Self::build).
     pub fn planet(&mut self, owner: Option<PlayerId>) -> PlanetId {
         let id = PlanetId(self.id());
-        let spec = self.rules.planet;
         let now = self.now();
         let step = i64::try_from(id.0).expect("small test IDs")
             * voidforge_core::rules::DISTANCE_UNITS_PER_WORLD_UNIT;
@@ -167,11 +169,19 @@ impl WorldBuilder {
                     z: 0,
                 },
                 owner,
-                slots: spec.slots,
-                ore_cap_g: spec.ore_cap_g,
-                ingot_cap_g: spec.ingot_cap_g,
-                ore: Quantity::new(0, 0, now),
-                ingots: Quantity::new(0, 0, now),
+                slots: self.rules.slots,
+                caps: self
+                    .rules
+                    .resources
+                    .iter()
+                    .map(|(r, spec)| (*r, spec.planet_cap_g))
+                    .collect(),
+                stocks: self
+                    .rules
+                    .resources
+                    .keys()
+                    .map(|r| (*r, Quantity::new(0, 0, now)))
+                    .collect(),
                 buildings: Default::default(),
                 roster: Default::default(),
                 version: 0,
@@ -186,11 +196,16 @@ impl WorldBuilder {
         self.planet_mut(planet).position = position;
     }
 
-    /// Replaces a planet's stocks.
+    /// Replaces a planet's v0 stocks: ore and ingots.
     pub fn stocks(&mut self, planet: PlanetId, ore: Quantity, ingots: Quantity) {
         let p = self.planet_mut(planet);
-        p.ore = ore;
-        p.ingots = ingots;
+        p.stocks.insert(v0::ORE, ore);
+        p.stocks.insert(v0::INGOT, ingots);
+    }
+
+    /// Replaces one stock.
+    pub fn stock(&mut self, planet: PlanetId, resource: voidforge_core::key::Key, q: Quantity) {
+        self.planet_mut(planet).stocks.insert(resource, q);
     }
 
     /// Adds a building in the given state.
@@ -214,32 +229,28 @@ impl WorldBuilder {
         id
     }
 
-    /// Adds a building under construction with `delivered_g` delivered so far, on the rules'
-    /// cost and rated rate, delivering at that rate from now.
+    /// Adds a building under construction with `delivered_g` of each resource delivered so far,
+    /// on the rules' cost and rated rate, delivering at that rate from now.
     pub fn construction(
         &mut self,
         planet: PlanetId,
         kind: BuildingKind,
         delivered_g: i64,
     ) -> BuildingId {
-        let build = self.building_cost(kind);
-        let rate = rate(build);
-        let state = BuildingState::UnderConstruction {
-            delivered: Quantity::new(delivered_g, rate, self.now()),
-            cost_g: build.cost_g,
-            rated_g_per_h: rate,
-        };
-        self.building(planet, kind, state)
+        let spec = &self.rules.buildings[&kind];
+        let parts = parts(
+            &spec.cost,
+            spec.build_time_ms,
+            delivered_g,
+            true,
+            self.now(),
+        );
+        self.building(planet, kind, BuildingState::UnderConstruction { parts })
     }
 
     /// Adds a building being demolished, ending after the rules' demolition time from now.
     pub fn demolition(&mut self, planet: PlanetId, kind: BuildingKind) -> BuildingId {
-        let b = self.rules.buildings;
-        let duration = match kind {
-            BuildingKind::Drill => b.drill.demolition_time_ms,
-            BuildingKind::Refinery => b.refinery.demolition_time_ms,
-            BuildingKind::Shipyard => b.shipyard.demolition_time_ms,
-        };
+        let duration = self.rules.buildings[&kind].demolition_time_ms;
         let ends_at_ms = self.now() + duration;
         self.building(planet, kind, BuildingState::Demolishing { ends_at_ms })
     }
@@ -258,26 +269,20 @@ impl WorldBuilder {
             .get(&shipyard)
             .expect("the shipyard exists");
         assert!(
-            b.kind == BuildingKind::Shipyard && b.state == BuildingState::Operational,
+            b.kind == v0::SHIPYARD && b.state == BuildingState::Operational,
             "ship builds need an operational Shipyard, not {b:?}"
         );
         let id = ShipBuildId(self.id());
-        let build = self.ship_cost(kind);
-        let rated = rate(build);
-        let flowing = if status == ShipBuildStatus::Active {
-            rated
-        } else {
-            0
-        };
+        let spec = &self.rules.ships[&kind];
+        let active = status == ShipBuildStatus::Active;
+        let parts = parts(&spec.cost, spec.build_time_ms, 0, active, self.now());
         self.world.ship_builds.insert(
             id,
             ShipBuild {
                 id,
                 shipyard,
                 kind,
-                delivered: Quantity::new(0, flowing, self.now()),
-                cost_g: build.cost_g,
-                rated_g_per_h: rated,
+                parts,
                 status,
             },
         );
@@ -410,28 +415,32 @@ impl WorldBuilder {
             .get_mut(&planet)
             .unwrap_or_else(|| panic!("planet {} does not exist", planet.0))
     }
-
-    fn building_cost(&self, kind: BuildingKind) -> BuildCost {
-        let b = self.rules.buildings;
-        match kind {
-            BuildingKind::Drill => b.drill.build,
-            BuildingKind::Refinery => b.refinery.build,
-            BuildingKind::Shipyard => b.shipyard.build,
-        }
-    }
-
-    fn ship_cost(&self, kind: ShipKind) -> BuildCost {
-        match kind {
-            ShipKind::ColonyShip => self.rules.ships.colony_ship.build,
-            ShipKind::CargoVessel => self.rules.ships.cargo_vessel.build,
-        }
-    }
 }
 
-fn rate(build: BuildCost) -> i64 {
-    build
-        .rate_g_per_h()
-        .expect("validated rules have exact build rates")
+/// A build's deliveries on the rules' terms: `delivered_g` of each resource delivered, flowing at
+/// its rated rate from `now` if `flowing`.
+fn parts(
+    cost: &Amounts,
+    build_time_ms: i64,
+    delivered_g: i64,
+    flowing: bool,
+    now: i64,
+) -> Deliveries {
+    cost.iter()
+        .map(|(r, &cost_g)| {
+            let rated = build_rate_g_per_h(cost_g, build_time_ms)
+                .expect("validated rules have exact build rates");
+            let rate = if flowing { rated } else { 0 };
+            (
+                *r,
+                Delivery {
+                    delivered: Quantity::new(delivered_g, rate, now),
+                    cost_g,
+                    rated_g_per_h: rated,
+                },
+            )
+        })
+        .collect()
 }
 
 /// The first test player.
@@ -459,51 +468,29 @@ pub fn busy_world() -> World {
         },
     );
 
-    let shipyard = b.building(
-        alice_home,
-        BuildingKind::Shipyard,
-        BuildingState::Operational,
-    );
-    b.construction(alice_home, BuildingKind::Drill, 50_000_000);
-    b.demolition(bob_home, BuildingKind::Refinery);
-    b.ship_build(shipyard, ShipKind::ColonyShip, ShipBuildStatus::Active);
-    b.ship_build(shipyard, ShipKind::CargoVessel, ShipBuildStatus::Waiting);
+    let shipyard = b.building(alice_home, v0::SHIPYARD, BuildingState::Operational);
+    b.construction(alice_home, v0::DRILL, 50_000_000);
+    b.demolition(bob_home, v0::REFINERY);
+    b.ship_build(shipyard, v0::COLONY_SHIP, ShipBuildStatus::Active);
+    b.ship_build(shipyard, v0::CARGO_VESSEL, ShipBuildStatus::Waiting);
 
-    let colony_ship = b.ship(ALICE, ShipKind::ColonyShip, alice_home);
-    let cargo_a = b.ship(ALICE, ShipKind::CargoVessel, alice_home);
-    let cargo_b = b.ship(ALICE, ShipKind::CargoVessel, alice_home);
-    let cargo_c = b.ship(ALICE, ShipKind::CargoVessel, alice_home);
-    b.ship(BOB, ShipKind::CargoVessel, free); // Bob's ship waits on an unowned planet's roster
-    let bob_mover = b.ship(BOB, ShipKind::CargoVessel, free);
-    b.ship(ALICE, ShipKind::ColonyShip, alice_home); // stays on the roster
+    let colony_ship = b.ship(ALICE, v0::COLONY_SHIP, alice_home);
+    let cargo_a = b.ship(ALICE, v0::CARGO_VESSEL, alice_home);
+    let cargo_b = b.ship(ALICE, v0::CARGO_VESSEL, alice_home);
+    let cargo_c = b.ship(ALICE, v0::CARGO_VESSEL, alice_home);
+    b.ship(BOB, v0::CARGO_VESSEL, free); // Bob's ship waits on an unowned planet's roster
+    let bob_mover = b.ship(BOB, v0::CARGO_VESSEL, free);
+    b.ship(ALICE, v0::COLONY_SHIP, alice_home); // stays on the roster
 
-    let colonizers = b.fleet(
-        &[colony_ship, cargo_a],
-        Cargo {
-            ore_g: 0,
-            ingots_g: 400_000_000,
-        },
-    );
+    let colonizers = b.fleet(&[colony_ship, cargo_a], v0::cargo(0, 400_000_000));
     b.send(colonizers, free, Mission::Colonize, 5 * MS_PER_HOUR);
-    let haulers = b.fleet(
-        &[cargo_b],
-        Cargo {
-            ore_g: 100_000_000,
-            ingots_g: 0,
-        },
-    );
+    let haulers = b.fleet(&[cargo_b], v0::cargo(100_000_000, 0));
     b.send(haulers, colony, Mission::Transport, 3 * MS_PER_HOUR);
     let mut b = b.at(MS_PER_HOUR);
     b.recall(haulers); // returns at 1.5 h; its arrival entry goes stale
-    let supply = b.fleet(
-        &[cargo_c],
-        Cargo {
-            ore_g: 0,
-            ingots_g: 250_000_000,
-        },
-    );
+    let supply = b.fleet(&[cargo_c], v0::cargo(0, 250_000_000));
     b.send(supply, colony, Mission::Transport, 6 * MS_PER_HOUR); // stays in transit
-    let bob_ship = b.ship(BOB, ShipKind::ColonyShip, bob_home);
+    let bob_ship = b.ship(BOB, v0::COLONY_SHIP, bob_home);
     b.fleet(&[bob_ship], Cargo::default()); // stationed
     let movers = b.fleet(&[bob_mover], Cargo::default());
     b.send(movers, bob_home, Mission::Move, 4 * MS_PER_HOUR);

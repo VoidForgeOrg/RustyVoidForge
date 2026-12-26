@@ -17,16 +17,18 @@
 //! see the testkit guide, "Extending the determinism suite".
 
 use std::collections::{BTreeMap, BTreeSet};
+use voidforge_core::state::Delivery;
+use voidforge_testkit::v0;
 
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use voidforge_core::command::{Action, Command, Rejection};
 use voidforge_core::quantity::{MS_PER_HOUR, Quantity};
 use voidforge_core::rules::Rules;
-use voidforge_core::solver::{Solver, planet_flows};
+use voidforge_core::solver::Solver;
 use voidforge_core::state::DomainEvent;
 use voidforge_core::state::{
-    Cargo, EngineError, FleetId, FleetState, Mission, PlanetId, QueueKind, ShipKind, Steps, World,
+    Cargo, EngineError, FleetId, FleetState, Mission, PlanetId, QueueKind, Steps, World,
 };
 use voidforge_testkit::determinism::{
     Economy, EconomyRun, Scenario, Stepped, assert_fleet_invariants, assert_ships_conserved,
@@ -134,7 +136,7 @@ fn quiet_world(planets: usize, fleets: usize) -> (World, Vec<PlanetId>, Vec<Flee
     }
     let mut fs = Vec::new();
     for i in 0..fleets {
-        let ship = b.ship(ALICE, ShipKind::CargoVessel, ps[i % ps.len()]);
+        let ship = b.ship(ALICE, v0::CARGO_VESSEL, ps[i % ps.len()]);
         fs.push(b.fleet(&[ship], Cargo::default()));
     }
     (b.build(), ps, fs)
@@ -178,7 +180,7 @@ proptest! {
             let _ = canonical_bytes(w);
             w.check_links().expect("valid at every observation");
             for p in w.planets.values() {
-                p.ore.value_at(w.time_ms).expect("stocks read at now");
+                p.stocks[&v0::ORE].value_at(w.time_ms).expect("stocks read at now");
             }
             assert!(w.queue().iter().all(|e| e.at_ms > w.time_ms));
         })
@@ -638,18 +640,18 @@ fn fleet_economy() -> impl Strategy<Value = Economy> {
 fn stocks_within_caps(w: &World) {
     for p in w.planets.values() {
         let (ore, ingots) = (
-            p.ore.value_at(w.time_ms).unwrap(),
-            p.ingots.value_at(w.time_ms).unwrap(),
+            p.stocks[&v0::ORE].value_at(w.time_ms).unwrap(),
+            p.stocks[&v0::INGOT].value_at(w.time_ms).unwrap(),
         );
         assert!(
-            (0..=p.ore_cap_g).contains(&ore),
+            (0..=p.caps[&v0::ORE]).contains(&ore),
             "planet {} ore {} at {}",
             p.id.0,
             ore,
             w.time_ms
         );
         assert!(
-            (0..=p.ingot_cap_g).contains(&ingots),
+            (0..=p.caps[&v0::INGOT]).contains(&ingots),
             "planet {} ingots {} at {}",
             p.id.0,
             ingots,
@@ -845,20 +847,34 @@ fn ledger(w: &World, p: PlanetId, ratio: i64, at: i64) -> (i128, BTreeMap<(u8, u
     let mut parts = BTreeMap::new();
     parts.insert(
         (0, p.0),
-        (planet.ore, i128::from(ratio), Some(0), planet.ore_cap_g),
+        (
+            planet.stocks[&v0::ORE],
+            i128::from(ratio),
+            Some(0),
+            planet.caps[&v0::ORE],
+        ),
     );
-    parts.insert((1, p.0), (planet.ingots, 1, Some(0), planet.ingot_cap_g));
+    parts.insert(
+        (1, p.0),
+        (
+            planet.stocks[&v0::INGOT],
+            1,
+            Some(0),
+            planet.caps[&v0::INGOT],
+        ),
+    );
     for id in &planet.buildings {
-        if let voidforge_core::state::BuildingState::UnderConstruction {
+        if let Some(Delivery {
             delivered, cost_g, ..
-        } = w.buildings[id].state
+        }) = v0::construction(&w.buildings[id].state)
         {
             parts.insert((2, id.0), (delivered, 1, None, cost_g));
         }
     }
     for b in w.ship_builds.values() {
         if planet.buildings.contains(&b.shipyard) {
-            parts.insert((2, b.id.0), (b.delivered, 1, None, b.cost_g));
+            let d = v0::delivery(&b.parts);
+            parts.insert((2, b.id.0), (d.delivered, 1, None, d.cost_g));
         }
     }
     let total = parts.values().map(|&(q, k, _, _)| k * scaled(q, at)).sum();
@@ -914,12 +930,12 @@ struct Audit<'a> {
 
 impl<'a> Audit<'a> {
     fn new(w: &World, rules: &'a Rules) -> Self {
-        let ratio = rules.buildings.refinery.ingots_per_ore;
+        let ratio = v0::ingots_per_ore(rules);
         let planets = w
             .planets
             .keys()
             .map(|&p| {
-                let actual = planet_flows(w, p, rules).unwrap().drill_actual;
+                let actual = v0::flows(w, p, rules).unwrap().drill_actual;
                 (p, (ledger(w, p, ratio, w.time_ms).0, w.time_ms, actual))
             })
             .collect();
@@ -973,7 +989,11 @@ impl<'a> Audit<'a> {
         let now = w.time_ms;
         let ratio = self.ratio;
         let at = |q: Quantity| scaled(q, now);
-        let aboard = |w: &World, f| w.fleets.get(&f).map_or(Cargo::default(), |f| f.cargo);
+        let aboard = |w: &World, f| {
+            w.fleets
+                .get(&f)
+                .map_or(Cargo::default(), |f| f.cargo.clone())
+        };
         let (planet, mut moved) = match command.action {
             Action::JoinGame => {
                 let free = w
@@ -981,17 +1001,15 @@ impl<'a> Audit<'a> {
                     .iter()
                     .copied()
                     .find(|p| w.planets[p].owner.is_none());
-                let home = self.rules.homeworld;
-                let stocks = i128::from(ratio) * i128::from(home.ore_g) + i128::from(home.ingots_g);
+                let stocks = i128::from(ratio) * i128::from(v0::home_ore_g(self.rules))
+                    + i128::from(v0::home_ingots_g(self.rules));
                 (free, stocks * i128::from(MS_PER_HOUR))
             }
             Action::BuildBuilding { planet, .. } => (Some(planet), 0),
             Action::CancelConstruction { building } => match w.buildings.get(&building) {
-                Some(b) => match b.state {
-                    voidforge_core::state::BuildingState::UnderConstruction {
-                        delivered, ..
-                    } => (Some(b.planet), -at(delivered)),
-                    _ => (Some(b.planet), 0),
+                Some(b) => match v0::construction(&b.state) {
+                    Some(Delivery { delivered, .. }) => (Some(b.planet), -at(delivered)),
+                    None => (Some(b.planet), 0),
                 },
                 None => (None, 0),
             },
@@ -1000,10 +1018,15 @@ impl<'a> Audit<'a> {
                 shipyard: building, ..
             } => (w.buildings.get(&building).map(|b| b.planet), 0),
             Action::CancelShipBuild { build } => match w.ship_builds.get(&build) {
-                Some(s) => (Some(w.buildings[&s.shipyard].planet), -at(s.delivered)),
+                Some(s) => (
+                    Some(w.buildings[&s.shipyard].planet),
+                    -at(s.parts[&v0::INGOT].delivered),
+                ),
                 None => (None, 0),
             },
-            Action::AssembleFleet { planet, cargo, .. } => (Some(planet), -weighted(cargo, ratio)),
+            Action::AssembleFleet {
+                planet, ref cargo, ..
+            } => (Some(planet), -weighted(cargo.clone(), ratio)),
             Action::TriggerUnload { fleet } => match w.fleets.get(&fleet).map(|f| f.state) {
                 Some(FleetState::Stationed { at }) => (Some(at), 0),
                 _ => (None, 0),
@@ -1030,10 +1053,10 @@ impl<'a> Audit<'a> {
             Action::AssembleFleet { .. } => self.loaded -= moved,
             Action::TriggerUnload { fleet } => {
                 let after = aboard(w, fleet);
-                let unloaded = Cargo {
-                    ore_g: cargo_before.ore_g - after.ore_g,
-                    ingots_g: cargo_before.ingots_g - after.ingots_g,
-                };
+                let unloaded = v0::cargo(
+                    cargo_before.get(v0::ORE) - after.get(v0::ORE),
+                    cargo_before.get(v0::INGOT) - after.get(v0::INGOT),
+                );
                 moved = weighted(unloaded, ratio);
                 self.unloaded += moved;
             }
@@ -1074,7 +1097,7 @@ impl<'a> Audit<'a> {
     /// Records a planet's ledger, the instant and its Drill actual after a change at now.
     fn settle(&mut self, w: &World, p: PlanetId) {
         let now = w.time_ms;
-        let actual = planet_flows(w, p, self.rules).unwrap().drill_actual;
+        let actual = v0::flows(w, p, self.rules).unwrap().drill_actual;
         self.planets
             .insert(p, (ledger(w, p, self.ratio, now).0, now, actual));
     }
@@ -1082,11 +1105,15 @@ impl<'a> Audit<'a> {
 
 /// Cargo aboard every fleet, weighted like the ledger (ore × ratio) and scaled like it (× H).
 fn cargo_aboard(w: &World, ratio: i64) -> i128 {
-    w.fleets.values().map(|f| weighted(f.cargo, ratio)).sum()
+    w.fleets
+        .values()
+        .map(|f| weighted(f.cargo.clone(), ratio))
+        .sum()
 }
 
 fn weighted(c: Cargo, ratio: i64) -> i128 {
-    (i128::from(ratio) * i128::from(c.ore_g) + i128::from(c.ingots_g)) * i128::from(MS_PER_HOUR)
+    (i128::from(ratio) * i128::from(c.get(v0::ORE)) + i128::from(c.get(v0::INGOT)))
+        * i128::from(MS_PER_HOUR)
 }
 
 impl Steps for Audit<'_> {
@@ -1164,7 +1191,7 @@ impl Steps for Audit<'_> {
                 now
             );
         }
-        let actual = planet_flows(w, p, self.rules).unwrap().drill_actual;
+        let actual = v0::flows(w, p, self.rules).unwrap().drill_actual;
         self.planets.insert(p, (after, now, actual));
         self.solves += 1;
         Ok(events)
@@ -1191,15 +1218,18 @@ impl Steps for Audit<'_> {
             target.0,
             now
         );
-        let aboard = w.fleets[&f].cargo;
+        let aboard = &w.fleets[&f].cargo.clone();
         let events = Solver { rules: self.rules }.fleet_arrival(w, f)?;
-        let left = w.fleets.get(&f).map_or(Cargo::default(), |f| f.cargo);
-        let moved = Cargo {
-            ore_g: aboard.ore_g - left.ore_g,
-            ingots_g: aboard.ingots_g - left.ingots_g,
-        };
+        let left = w
+            .fleets
+            .get(&f)
+            .map_or(Cargo::default(), |f| f.cargo.clone());
+        let moved = v0::cargo(
+            aboard.get(v0::ORE) - left.get(v0::ORE),
+            aboard.get(v0::INGOT) - left.get(v0::INGOT),
+        );
         let reported = events.iter().find_map(|e| match e {
-            DomainEvent::CargoUnloaded { cargo, .. } => Some(*cargo),
+            DomainEvent::CargoUnloaded { cargo, .. } => Some(cargo.clone()),
             _ => None,
         });
         assert_eq!(reported.unwrap_or_default(), moved, "fleet {} unload", f.0);
@@ -1225,7 +1255,10 @@ impl Steps for Audit<'_> {
         let FleetState::Returning { origin, .. } = w.fleets[&f].state else {
             panic!("fleet {} returned but is not returning", f.0)
         };
-        let (cargo, before) = (w.fleets[&f].cargo, ledger(w, origin, self.ratio, now).0);
+        let (cargo, before) = (
+            w.fleets[&f].cargo.clone(),
+            ledger(w, origin, self.ratio, now).0,
+        );
         let events = Solver { rules: self.rules }.fleet_return(w, f)?;
         assert_eq!(w.fleets[&f].cargo, cargo);
         assert_eq!(ledger(w, origin, self.ratio, now).0, before);

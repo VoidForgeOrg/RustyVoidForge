@@ -8,10 +8,9 @@
 //! a player another's fleet or ship exists). A planet is public, so `not_owner` stays for planets.
 
 use crate::fleet::{MAX_TRAVEL_MS, distance, travel_time_ms};
-use crate::rules::Rules;
+use crate::rules::{Rules, ShipSpec};
 use crate::state::{
-    Cargo, EngineError, Fleet, FleetId, FleetState, Mission, PlanetId, ShipKind, ShipLocation,
-    World,
+    Cargo, EngineError, Fleet, FleetId, FleetState, Mission, PlanetId, ShipLocation, World,
 };
 
 use super::{Action, Command, Rejection};
@@ -48,10 +47,14 @@ impl World {
                 if ships.is_empty() {
                     return Err(Rejection::NoShips);
                 }
-                if cargo.ore_g < 0 || cargo.ingots_g < 0 {
+                // Cargo is of the rules' resources, and no amount is negative.
+                if cargo
+                    .iter()
+                    .any(|(r, g)| g < 0 || !rules.resources.contains_key(&r))
+                {
                     return Err(Rejection::InvalidCargo);
                 }
-                let loads = *cargo != Cargo::default();
+                let loads = cargo.iter().any(|(_, g)| g > 0);
                 if loads && p.owner != Some(player) {
                     return Err(Rejection::NotOwner);
                 }
@@ -67,14 +70,17 @@ impl World {
                     let covers = |stock: crate::quantity::Quantity, want: i64| {
                         stock.value_at(now).is_ok_and(|have| have >= want)
                     };
-                    if !covers(p.ore, cargo.ore_g) || !covers(p.ingots, cargo.ingots_g) {
+                    if !cargo
+                        .iter()
+                        .all(|(r, want)| p.stocks.get(&r).is_some_and(|q| covers(*q, want)))
+                    {
                         return Err(Rejection::InsufficientStock);
                     }
                     let capacity = ships.iter().try_fold(0i64, |sum, s| {
                         let kind = self.ships[s].kind;
-                        sum.checked_add(crate::fleet::ship_spec(rules, kind).cargo_capacity_g)
+                        sum.checked_add(rules.ships.get(&kind)?.cargo_capacity_g)
                     });
-                    let load = cargo.ore_g.checked_add(cargo.ingots_g);
+                    let load = cargo.total_g();
                     if !matches!((load, capacity), (Some(l), Some(c)) if l <= c) {
                         return Err(Rejection::InsufficientCapacity);
                     }
@@ -92,10 +98,14 @@ impl World {
                 if at == *target {
                     return Err(Rejection::SamePlanet);
                 }
-                let has = |kind: ShipKind| f.ships.iter().any(|s| self.ships[s].kind == kind);
+                let has = |can: &dyn Fn(&ShipSpec) -> bool| {
+                    f.ships
+                        .iter()
+                        .any(|s| rules.ships.get(&self.ships[s].kind).is_some_and(can))
+                };
                 match mission {
                     Mission::Colonize => {
-                        if !has(ShipKind::ColonyShip) {
+                        if !has(&|s| s.colonizes) {
                             return Err(Rejection::NoColonyShip);
                         }
                         if to.owner.is_some() {
@@ -103,7 +113,7 @@ impl World {
                         }
                     }
                     Mission::Transport => {
-                        if !has(ShipKind::CargoVessel) {
+                        if !has(&|s| s.cargo_capacity_g > 0) {
                             return Err(Rejection::NoCargoVessel);
                         }
                         if to.owner != Some(player) {
@@ -150,7 +160,7 @@ impl World {
             Action::DisbandFleet { fleet: id } => {
                 let f = fleet(*id)?;
                 stationed(f)?;
-                if f.cargo != Cargo::default() {
+                if !f.cargo.is_empty() {
                     return Err(Rejection::CargoAboard);
                 }
                 Ok(())
@@ -191,16 +201,16 @@ impl World {
                         id,
                         owner: command.player,
                         ships: ships.clone(),
-                        cargo: *cargo,
+                        cargo: Cargo::new(cargo.iter()),
                         version: 0,
                         state: FleetState::Stationed { at: *planet },
                     },
                 );
-                if *cargo == Cargo::default() {
+                if cargo.iter().all(|(_, g)| g == 0) {
                     return Ok(None);
                 }
                 self.bring_planet(*planet)?;
-                self.load(*planet, *cargo)?;
+                self.load(*planet, cargo)?;
                 Ok(Some(*planet))
             }
             Action::SendFleet {

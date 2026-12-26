@@ -2,6 +2,7 @@
 //! world here is built by hand, without testkit, so it shows the raw contract.
 
 use super::*;
+use crate::rules::ids::*;
 
 const ALICE: PlayerId = PlayerId(0x0192_8c5e_7a3b_7c2d_9e4f_5a6b_7c8d_9e0f);
 
@@ -19,10 +20,11 @@ fn planet(id: u64, owner: Option<PlayerId>) -> Planet {
         },
         owner,
         slots: 8,
-        ore_cap_g: 10_000_000_000,
-        ingot_cap_g: 5_000_000_000,
-        ore: stock(2_000_000_000, 2_000_000, 0, 0),
-        ingots: stock(1_500_000_000, -50_000_000, 1_234_567, 5),
+        caps: BTreeMap::from([(ORE, 10_000_000_000), (INGOT, 5_000_000_000)]),
+        stocks: BTreeMap::from([
+            (ORE, stock(2_000_000_000, 2_000_000, 0, 0)),
+            (INGOT, stock(1_500_000_000, -50_000_000, 1_234_567, 5)),
+        ]),
         buildings: BTreeSet::new(),
         roster: BTreeSet::new(),
         version: 0,
@@ -56,22 +58,27 @@ pub(super) fn sample_world() -> World {
     w.planets.insert(colony.id, colony);
 
     let buildings = [
-        (4, 1, BuildingKind::Drill, BuildingState::Operational),
+        (4, 1, DRILL, BuildingState::Operational),
         (
             5,
             1,
-            BuildingKind::Refinery,
+            REFINERY,
             BuildingState::UnderConstruction {
-                delivered: stock(30_000_000, 62_500_000, 17, 2),
-                cost_g: 250_000_000,
-                rated_g_per_h: 62_500_000,
+                parts: Deliveries::from([(
+                    INGOT,
+                    Delivery {
+                        delivered: stock(30_000_000, 62_500_000, 17, 2),
+                        cost_g: 250_000_000,
+                        rated_g_per_h: 62_500_000,
+                    },
+                )]),
             },
         ),
-        (6, 1, BuildingKind::Shipyard, BuildingState::Operational),
+        (6, 1, SHIPYARD, BuildingState::Operational),
         (
             7,
             3,
-            BuildingKind::Drill,
+            DRILL,
             BuildingState::Demolishing {
                 ends_at_ms: 3_600_010,
             },
@@ -89,8 +96,8 @@ pub(super) fn sample_world() -> World {
         );
     }
     for (id, kind, status, rate) in [
-        (8, ShipKind::ColonyShip, ShipBuildStatus::Active, 80_000_000),
-        (9, ShipKind::CargoVessel, ShipBuildStatus::Waiting, 0),
+        (8, COLONY_SHIP, ShipBuildStatus::Active, 80_000_000),
+        (9, CARGO_VESSEL, ShipBuildStatus::Waiting, 0),
     ] {
         w.ship_builds.insert(
             ShipBuildId(id),
@@ -98,26 +105,31 @@ pub(super) fn sample_world() -> World {
                 id: ShipBuildId(id),
                 shipyard: BuildingId(6),
                 kind,
-                delivered: stock(0, rate, 0, 10),
-                cost_g: if kind == ShipKind::ColonyShip {
-                    800_000_000
-                } else {
-                    300_000_000
-                },
-                rated_g_per_h: if kind == ShipKind::ColonyShip {
-                    80_000_000
-                } else {
-                    75_000_000
-                },
+                parts: Deliveries::from([(
+                    INGOT,
+                    Delivery {
+                        delivered: stock(0, rate, 0, 10),
+                        cost_g: if kind == COLONY_SHIP {
+                            800_000_000
+                        } else {
+                            300_000_000
+                        },
+                        rated_g_per_h: if kind == COLONY_SHIP {
+                            80_000_000
+                        } else {
+                            75_000_000
+                        },
+                    },
+                )]),
                 status,
             },
         );
     }
     let ships = [
-        (10, ShipKind::ColonyShip, ShipLocation::Roster(PlanetId(1))),
-        (11, ShipKind::CargoVessel, ShipLocation::Fleet(FleetId(13))),
-        (12, ShipKind::CargoVessel, ShipLocation::Fleet(FleetId(14))),
-        (16, ShipKind::ColonyShip, ShipLocation::Fleet(FleetId(15))),
+        (10, COLONY_SHIP, ShipLocation::Roster(PlanetId(1))),
+        (11, CARGO_VESSEL, ShipLocation::Fleet(FleetId(13))),
+        (12, CARGO_VESSEL, ShipLocation::Fleet(FleetId(14))),
+        (16, COLONY_SHIP, ShipLocation::Fleet(FleetId(15))),
     ];
     for (id, kind, location) in ships {
         w.ships.insert(
@@ -134,10 +146,7 @@ pub(super) fn sample_world() -> World {
         (
             13,
             11,
-            Cargo {
-                ore_g: 0,
-                ingots_g: 300_000_000,
-            },
+            Cargo::new([(ORE, 0), (INGOT, 300_000_000)]),
             FleetState::InTransit {
                 origin: PlanetId(1),
                 target: PlanetId(3),
@@ -260,8 +269,11 @@ fn every_variant_round_trips_exactly() {
     assert_eq!(back, w);
     assert_eq!(json(&back), text, "and serializes to the same bytes again");
     // Quantities keep their remainders and checkpoints.
-    assert_eq!(back.planets[&PlanetId(1)].ingots.remainder(), 1_234_567);
-    assert_eq!(back.planets[&PlanetId(1)].ingots.checkpoint_ms(), 5);
+    assert_eq!(
+        back.planets[&PlanetId(1)].stocks[&INGOT].remainder(),
+        1_234_567
+    );
+    assert_eq!(back.planets[&PlanetId(1)].stocks[&INGOT].checkpoint_ms(), 5);
 }
 
 #[test]
@@ -277,10 +289,10 @@ fn serialization_ignores_insertion_order() {
         reversed.planets.insert(*k, v.clone());
     }
     for (k, v) in w.buildings.iter().rev() {
-        reversed.buildings.insert(*k, *v);
+        reversed.buildings.insert(*k, v.clone());
     }
     for (k, v) in w.ship_builds.iter().rev() {
-        reversed.ship_builds.insert(*k, *v);
+        reversed.ship_builds.insert(*k, v.clone());
     }
     for (k, v) in w.ships.iter().rev() {
         reversed.ships.insert(*k, *v);
@@ -403,9 +415,14 @@ fn deserialization_rejects_broken_worlds() {
         |w| w.planets.get_mut(&PlanetId(1)).unwrap().owner = None,
         "homeworld 1 is not owned by them",
     );
+    // Whether building 6 is a shipyard is the rules' to say: check_against, below (D-091).
     rejected(
-        |w| w.buildings.get_mut(&BuildingId(6)).unwrap().kind = BuildingKind::Drill,
-        "building 6 is not an operational Shipyard",
+        |w| {
+            w.buildings.get_mut(&BuildingId(6)).unwrap().state = BuildingState::Demolishing {
+                ends_at_ms: 3_600_010,
+            }
+        },
+        "building 6 is not operational",
     );
     rejected(
         |w| {
@@ -416,11 +433,17 @@ fn deserialization_rejects_broken_worlds() {
         "fleet 14 has no ships",
     );
     rejected(
-        |w| w.fleets.get_mut(&FleetId(13)).unwrap().cargo.ore_g = -1,
-        "negative cargo",
+        |w| w.fleets.get_mut(&FleetId(13)).unwrap().cargo = Cargo(BTreeMap::from([(ORE, -1)])),
+        "has an amount that is not positive",
     );
     rejected(
-        |w| w.planets.get_mut(&PlanetId(2)).unwrap().ore = stock(0, 0, 0, 11),
+        |w| {
+            w.planets
+                .get_mut(&PlanetId(2))
+                .unwrap()
+                .stocks
+                .insert(ORE, stock(0, 0, 0, 11));
+        },
         "checkpoint 11 is after world time 10",
     );
     rejected(

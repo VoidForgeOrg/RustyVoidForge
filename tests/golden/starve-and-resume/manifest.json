@@ -2,37 +2,38 @@
   "scenario": "starve-and-resume",
   "about": "Constructions starve at zero ingots and split the Refinery's output evenly; full storage halts a Refinery and then a Drill, and a Shipyard drawing ingots resumes them.",
   "rules_version": 0,
+  "rules_hash": "abe40f51465150c6b42b1d1c6b41f7f61e81ebd4423d2871bcb6fbb6ad31dec8",
   "engine_build": "0.1.0+golden",
-  "start_hash": "0ad26fa62ce8e5b1bbd80ec5f8f544336fdcf3699c57903fafc8bb0c8e3edc71",
+  "start_hash": "2fb1297043da9fac89702e059c42f25a45c57c4bc8e05b92ea9431d67d41248b",
   "records": [
     {
       "seq": 1,
       "game_time": 0,
-      "state_hash": "58d1a5b4361bbb84d1689f1f5798ed1fd7a1a4c18c6e32c3db16308de43387d3"
+      "state_hash": "4b59a9fc6cf38f76950d1bc798e427b361af88453e2543002cbdce9c87b017d5"
     },
     {
       "seq": 2,
       "game_time": 0,
-      "state_hash": "15ff00152e40622b13afd296bbc24bd0601db9fad2c50d772627911498959110"
+      "state_hash": "2734cf9a7dbe24d945ebcd21cf9c7bf0703a257e370451864cf0a15d2d1f0d29"
     },
     {
       "seq": 3,
       "game_time": 18000000,
-      "state_hash": "bb551d4ca343e7316f4e0b905fb0067f113b21b07084b1f692bed339f1ea4ae3"
+      "state_hash": "d3b17e1aab20e6e1a23b4c3d09e60473ba262f7a0c155d6c73f8ccf3b5f6a8ed"
     },
     {
       "seq": 4,
       "game_time": 53395518,
-      "state_hash": "436352010fc610fa29383f5527f5ba8083f216e15d849eacb4ee0fdb1c941077"
+      "state_hash": "d1df4889aca3bc9fef8b400efab8bee3b896636269b8d9fb5fb93cf7799e5d92"
     },
     {
       "seq": 5,
       "game_time": 61200000,
-      "state_hash": "5b01ddb52490d7d559a7f8467ad4c6a7246cabd7741fc4b906a3870dc3f74bc5"
+      "state_hash": "347db1b645d9f4b95f4d8c8687d79e7911e6b40920f2fa73a9c0aa2d4cb5f7c5"
     }
   ],
   "end_ms": 72000000,
-  "end_hash": "10bf99f02e8d2cb619696311930fccf53e3687b2acf12ad5c766eeac322deac2",
+  "end_hash": "fad9365d4a9d70e3173736738079214a5dc33e2674881ca2a1bb12a2691abf99",
   "scores": [
     {
       "player": "01928c5e-7a3b-7c2d-9e4f-5a6b7c8d9e0f",

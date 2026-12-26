@@ -34,6 +34,7 @@ fn universe() -> (World, Vec<LogRecord>, Vec<World>) {
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )
@@ -50,7 +51,10 @@ fn universe() -> (World, Vec<LogRecord>, Vec<World>) {
 }
 
 fn row(seq: i64, world: &World) -> SnapshotRow {
-    SnapshotRow::new(seq, &snapshot::encode(world, &fixture()).unwrap())
+    SnapshotRow::new(
+        seq,
+        &snapshot::encode(world, &fixture(), &v0_rules().hash).unwrap(),
+    )
 }
 
 fn url(pool: &PgPool) -> String {

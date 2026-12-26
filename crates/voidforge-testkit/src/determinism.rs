@@ -19,6 +19,7 @@
 //!   With `commands`, a generated script of player commands, accepted and rejected, is applied
 //!   at whole hours, often the instant an event fires (P1.9).
 
+use crate::v0;
 use serde::Serialize;
 use voidforge_core::quantity::{Quantity, QuantityError};
 use voidforge_core::rules::{GRAMS_PER_TON, Rules};
@@ -29,7 +30,7 @@ use voidforge_core::state::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use voidforge_core::state::{BuildingKind, BuildingState, DomainEvent, ShipBuildStatus};
+use voidforge_core::state::{BuildingState, DomainEvent, ShipBuildStatus};
 
 use voidforge_core::command::{Action, Command, Rejection};
 
@@ -81,7 +82,7 @@ impl Scenario {
         let mut fleets = Vec::new();
         for i in 0..self.fleets {
             let at = planets[(mix(self.seed ^ i) % planets.len() as u64) as usize];
-            let ship = b.ship(ALICE, ShipKind::CargoVessel, at);
+            let ship = b.ship(ALICE, v0::CARGO_VESSEL, at);
             fleets.push((b.fleet(&[ship], Cargo::default()), at));
         }
         for &p in &planets {
@@ -320,17 +321,21 @@ pub fn even_stops(from: i64, to: i64, n: i64) -> Vec<i64> {
 /// Solved scenarios never reach a transition, which P1.7 builds (D-025).
 pub fn slow_build_rules() -> Rules {
     let mut rules = v0_rules();
-    let b = &mut rules.buildings;
-    let s = &mut rules.ships;
-    for build in [
-        &mut b.drill.build,
-        &mut b.refinery.build,
-        &mut b.shipyard.build,
-        &mut s.colony_ship.build,
-        &mut s.cargo_vessel.build,
-    ] {
-        build.cost_g *= 1_000;
-        build.build_time_ms *= 1_000;
+    let builds = rules
+        .buildings
+        .values_mut()
+        .map(|b| (&mut b.cost, &mut b.build_time_ms))
+        .chain(
+            rules
+                .ships
+                .values_mut()
+                .map(|s| (&mut s.cost, &mut s.build_time_ms)),
+        );
+    for (cost, build_time_ms) in builds {
+        for g in cost.values_mut() {
+            *g *= 1_000;
+        }
+        *build_time_ms *= 1_000;
     }
     rules
         .validate()
@@ -415,34 +420,30 @@ impl Economy {
             let shipyard = i == 0 || r(4) % 3 == 0;
             if i == 0 || r(6) % 4 == 0 {
                 let kind = if r(7) % 2 == 0 {
-                    BuildingKind::Drill
+                    v0::DRILL
                 } else {
-                    BuildingKind::Refinery
+                    v0::REFINERY
                 };
                 b.demolition(p, kind);
             }
             for _ in 0..drills {
-                b.building(p, BuildingKind::Drill, BuildingState::Operational);
+                b.building(p, v0::DRILL, BuildingState::Operational);
             }
             for _ in 0..refineries {
-                b.building(p, BuildingKind::Refinery, BuildingState::Operational);
+                b.building(p, v0::REFINERY, BuildingState::Operational);
             }
-            let kinds = [
-                BuildingKind::Drill,
-                BuildingKind::Refinery,
-                BuildingKind::Shipyard,
-            ];
+            let kinds = [v0::DRILL, v0::REFINERY, v0::SHIPYARD];
             for k in 0..constructions {
                 b.construction(p, kinds[(r(5 + k) % 3) as usize], 0);
             }
             if shipyard {
-                let yard = b.building(p, BuildingKind::Shipyard, BuildingState::Operational);
+                let yard = b.building(p, v0::SHIPYARD, BuildingState::Operational);
                 let builds = if i == 0 { 4 } else { r(8) % 5 };
                 for k in 0..builds {
                     let kind = if r(9 + k) % 2 == 0 {
-                        ShipKind::CargoVessel
+                        v0::CARGO_VESSEL
                     } else {
-                        ShipKind::ColonyShip
+                        v0::COLONY_SHIP
                     };
                     let status = if k < 3 {
                         ShipBuildStatus::Active
@@ -452,7 +453,7 @@ impl Economy {
                     b.ship_build(yard, kind, status);
                 }
             }
-            let (ore_cap, ingot_cap) = (rules.planet.ore_cap_g, rules.planet.ingot_cap_g);
+            let (ore_cap, ingot_cap) = (v0::ore_cap_g(rules), v0::ingot_cap_g(rules));
             let level = |k: u64, cap: i64| match r(k) % 4 {
                 0 => 0,
                 1 => cap,
@@ -586,12 +587,8 @@ impl Economy {
                 .collect::<Vec<_>>()
         };
         let all_fleets = fleets(&|_| true);
-        let building_kind = [
-            BuildingKind::Drill,
-            BuildingKind::Refinery,
-            BuildingKind::Shipyard,
-        ][(r(4) % 3) as usize];
-        let ship_kind = [ShipKind::CargoVessel, ShipKind::ColonyShip][(r(5) % 2) as usize];
+        let building_kind = [v0::DRILL, v0::REFINERY, v0::SHIPYARD][(r(4) % 3) as usize];
+        let ship_kind = [v0::CARGO_VESSEL, v0::COLONY_SHIP][(r(5) % 2) as usize];
         let planets: Vec<PlanetId> = w.planets.keys().copied().collect();
         let any_planet = |i: u64| planets[(r(i) % planets.len() as u64) as usize];
         let (action, fitted) = match k % 11 {
@@ -620,17 +617,15 @@ impl Economy {
             }
             3 => {
                 // Shipyards are demolished only through `any`, so most runs keep one to queue at.
-                let fitting = buildings(&|b| {
-                    b.state == BuildingState::Operational && b.kind != BuildingKind::Shipyard
-                });
+                let fitting =
+                    buildings(&|b| b.state == BuildingState::Operational && b.kind != v0::SHIPYARD);
                 let (id, fit) = pick(fitting, buildings(&|_| true), 30);
                 let building = BuildingId(id);
                 (Action::DemolishBuilding { building }, fit)
             }
             4 => {
-                let fitting = buildings(&|b| {
-                    b.kind == BuildingKind::Shipyard && b.state == BuildingState::Operational
-                });
+                let fitting =
+                    buildings(&|b| b.kind == v0::SHIPYARD && b.state == BuildingState::Operational);
                 let (id, fit) = pick(fitting, buildings(&|_| true), 40);
                 let action = Action::QueueShip {
                     shipyard: BuildingId(id),
@@ -675,18 +670,24 @@ impl Economy {
                     let capacity: i64 = ships
                         .iter()
                         .map(|s| match w.ships[s].kind {
-                            ShipKind::CargoVessel => 500 * GRAMS_PER_TON,
-                            ShipKind::ColonyShip => 0,
+                            v0::CARGO_VESSEL => 500 * GRAMS_PER_TON,
+                            _ => 0,
                         })
                         .sum();
                     let now = w.time_ms;
                     let cargo = if p.owner == Some(owner) && capacity > 0 && r(63) % 2 == 0 {
-                        let ore = p.ore.value_at(now).unwrap_or(0).min(capacity / 2);
-                        let ingots = p.ingots.value_at(now).unwrap_or(0).min(capacity - ore);
-                        Cargo {
-                            ore_g: ore * (1 + (r(64) % 4) as i64) / 4,
-                            ingots_g: ingots * (1 + (r(65) % 4) as i64) / 4,
-                        }
+                        let ore = p.stocks[&v0::ORE]
+                            .value_at(now)
+                            .unwrap_or(0)
+                            .min(capacity / 2);
+                        let ingots = p.stocks[&v0::INGOT]
+                            .value_at(now)
+                            .unwrap_or(0)
+                            .min(capacity - ore);
+                        v0::cargo(
+                            ore * (1 + (r(64) % 4) as i64) / 4,
+                            ingots * (1 + (r(65) % 4) as i64) / 4,
+                        )
                     } else {
                         Cargo::default()
                     };
@@ -705,10 +706,7 @@ impl Economy {
                         })
                         .collect();
                     let tons = (r(70) % 2_000) as i64 * GRAMS_PER_TON - 100 * GRAMS_PER_TON;
-                    let cargo = Cargo {
-                        ore_g: tons,
-                        ingots_g: (r(71) % 600) as i64 * GRAMS_PER_TON,
-                    };
+                    let cargo = v0::cargo(tons, (r(71) % 600) as i64 * GRAMS_PER_TON);
                     let action = Action::AssembleFleet {
                         planet: any_planet(72),
                         ships,
@@ -738,9 +736,9 @@ impl Economy {
                         let free = others(&|o| o.is_none());
                         let own = others(&|o| o == Some(owner));
                         let one = |v: &[PlanetId], i| v[(r(i) % v.len() as u64) as usize];
-                        if has(ShipKind::ColonyShip) && !free.is_empty() && r(81) % 2 == 0 {
+                        if has(v0::COLONY_SHIP) && !free.is_empty() && r(81) % 2 == 0 {
                             (one(&free, 82), Mission::Colonize)
-                        } else if has(ShipKind::CargoVessel) && !own.is_empty() && r(83) % 2 == 0 {
+                        } else if has(v0::CARGO_VESSEL) && !own.is_empty() && r(83) % 2 == 0 {
                             (one(&own, 84), Mission::Transport)
                         } else {
                             let any = others(&|_| true);
@@ -844,12 +842,9 @@ impl Economy {
         }
         planets.extend([bob, race, spare[0], spare[1]]);
 
-        use ShipKind::{CargoVessel, ColonyShip};
+        use v0::{CARGO_VESSEL as CargoVessel, COLONY_SHIP as ColonyShip};
         let racers = |b: &mut WorldBuilder, owner, at, k| {
-            let cargo = Cargo {
-                ore_g: tons(k, 200),
-                ingots_g: tons(k + 1, 300),
-            };
+            let cargo = v0::cargo(tons(k, 200), tons(k + 1, 300));
             fleet(b, owner, at, &[ColonyShip, CargoVessel], cargo)
         };
         let (alice_racer, bob_racer) = if r(10) % 2 == 0 {
@@ -859,17 +854,11 @@ impl Economy {
             let bob_racer = racers(b, BOB, bob, 13);
             (racers(b, ALICE, alice, 11), bob_racer)
         };
-        let hauler = Cargo {
-            ore_g: tons(20, 250),
-            ingots_g: tons(21, 250),
-        };
-        let transport = fleet(b, ALICE, alice, &[CargoVessel], hauler);
+        let hauler = v0::cargo(tons(20, 250), tons(21, 250));
+        let transport = fleet(b, ALICE, alice, &[CargoVessel], hauler.clone());
         let lone = fleet(b, ALICE, alice, &[ColonyShip], Cargo::default());
         let refused = fleet(b, BOB, bob, &[ColonyShip], Cargo::default());
-        let mover = Cargo {
-            ore_g: tons(30, 100),
-            ingots_g: 0,
-        };
+        let mover = v0::cargo(tons(30, 100), 0);
         let moving = fleet(b, BOB, bob, &[CargoVessel], mover);
         let recalled = fleet(b, ALICE, alice, &[ColonyShip, CargoVessel], hauler);
         vec![
@@ -1028,7 +1017,7 @@ pub fn assert_transition_invariants(w: &World, rules: &Rules) {
     }
     for (yard, n) in active {
         assert!(
-            n <= rules.buildings.shipyard.parallel_builds,
+            n <= v0::parallel_builds(rules),
             "Shipyard {yard} has {n} active builds"
         );
     }
@@ -1040,9 +1029,9 @@ pub fn assert_fleet_invariants(w: &World, rules: &Rules) {
     for f in w.fleets.values() {
         assert!(!f.ships.is_empty(), "fleet {} has no ships", f.id.0);
         let capacity = w.fleet_capacity(f.id, rules).unwrap();
-        let aboard = f.cargo.ore_g + f.cargo.ingots_g;
+        let aboard = f.cargo.get(v0::ORE) + f.cargo.get(v0::INGOT);
         assert!(
-            f.cargo.ore_g >= 0 && f.cargo.ingots_g >= 0 && aboard <= capacity,
+            f.cargo.get(v0::ORE) >= 0 && f.cargo.get(v0::INGOT) >= 0 && aboard <= capacity,
             "fleet {}: cargo {:?} against capacity {}",
             f.id.0,
             f.cargo,
@@ -1071,12 +1060,12 @@ pub fn assert_ships_conserved(start: &World, end: &World, events: &[DomainEvent]
     let colony_ships: BTreeSet<_> = start
         .ships
         .values()
-        .filter(|s| s.kind == ShipKind::ColonyShip)
+        .filter(|s| s.kind == v0::COLONY_SHIP)
         .map(|s| s.id)
         .chain(events.iter().filter_map(|e| match e {
             DomainEvent::ShipCompleted {
                 ship,
-                kind: ShipKind::ColonyShip,
+                kind: v0::COLONY_SHIP,
                 ..
             } => Some(*ship),
             _ => None,

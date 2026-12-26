@@ -6,6 +6,7 @@
 //! [`crate::solver::Solver`] (D-025): planet changes re-solve the planet, and fleet entries run
 //! their arrival or return (D-027).
 
+use crate::key::Key;
 use crate::quantity::QuantityError;
 use crate::rules::Rules;
 use crate::solver::Solver;
@@ -50,7 +51,7 @@ pub trait Steps {
 
 /// The engine's domain events, returned by `advance_to` in the order they happened (D-026,
 /// D-027).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DomainEvent {
     /// A construction reached its cost and is operational.
     BuildingCompleted {
@@ -172,6 +173,38 @@ pub enum EngineError {
         world: u32,
         /// The given rules' version.
         given: u32,
+    },
+    /// A planet solved more often at one instant than its own change and its fleets' arrivals
+    /// and returns allow (RULING-11 (2)): a bug, since every solve schedules after now.
+    #[error(
+        "planet {}: solved {solves} times at {at_ms} ms, past the same-instant limit of {limit}",
+        planet.0
+    )]
+    ResolveLoop {
+        /// The planet.
+        planet: PlanetId,
+        /// The instant.
+        at_ms: i64,
+        /// The solves counted.
+        solves: usize,
+        /// The cap: one plus two per fleet.
+        limit: usize,
+    },
+    /// A building or ship of a kind the rules don't have.
+    #[error("entity {entity}: the rules have no kind \"{kind}\"")]
+    UnknownKind {
+        /// The building or ship.
+        entity: u64,
+        /// Its kind.
+        kind: Key,
+    },
+    /// The planet's network is outside the forest model, which validation should have refused.
+    #[error("planet {}: its network can't be solved: {problem}", planet.0)]
+    Network {
+        /// The planet.
+        planet: PlanetId,
+        /// What is wrong.
+        problem: String,
     },
     /// Step 2 repeated more often than the planet has buildings and builds: a bug (Next event).
     #[error("planet {}: {rounds} rounds of transitions at one instant", planet.0)]
@@ -313,8 +346,10 @@ impl World {
             });
         }
         self.advancing = true;
+        self.reset_solves();
         let result = self.run(t, steps);
         self.advancing = false;
+        self.reset_solves();
         self.fault = None;
         if result.is_err() {
             self.poisoned = true;
@@ -339,6 +374,7 @@ impl World {
                 });
             }
             self.time_ms = entry.at_ms;
+            self.begin_instant();
             match entry.kind {
                 QueueKind::PlanetChange(id) => {
                     // The popped entry was the planet's next event; the step sets the next one.

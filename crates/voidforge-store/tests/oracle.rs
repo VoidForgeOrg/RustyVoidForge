@@ -16,19 +16,26 @@
 //!
 //! `just oracle-record` writes the recording once, into an empty directory, at the commit the
 //! README names; the tests here replay it on the engine they are built with.
+//!
+//! Since slice 72 PR 2b (D-091) that engine is the catalog's. The recording is read through
+//! frozen copies of the pre-catalog types (`voidforge_testkit::pre_catalog`) and mapped onto it
+//! by a strict, test-only table; every step's World is mapped back and must re-serialize to the
+//! recorded dump bytes and the recorded format-1 hash. The rules are the oracle's own catalog,
+//! `tests/oracle/pre-catalog-rules/`, pinned by [`ORACLE_RULES_HASH`].
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use voidforge_core::command::Command;
 use voidforge_core::rules::Rules;
 use voidforge_core::state::{EntryStatus, FleetId, FleetState, World};
+use voidforge_store::canonical;
 use voidforge_store::golden::{FILES, Files, fixture};
 use voidforge_store::log::{LogRecord, Payload, RecordKind};
 use voidforge_store::replay::{Step, step};
 use voidforge_store::snapshot::{self, Expected};
 use voidforge_testkit::determinism::{Economy, mix};
+use voidforge_testkit::pre_catalog::{self as pre, Command};
 use voidforge_testkit::{golden, v0_rules};
 
 /// Economy seeds recorded.
@@ -111,15 +118,41 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// The World's lossless JSON dump and its BLAKE3.
-fn dump(w: &World) -> (String, String) {
-    let text = serde_json::to_string(w).expect("a live world serializes");
+/// A pre-catalog World's lossless JSON dump and its BLAKE3.
+fn pre_dump(w: &pre::World) -> (String, String) {
+    let text = serde_json::to_string(w).expect("a pre-catalog world serializes");
     let hash = hex(blake3::hash(text.as_bytes()).as_bytes());
     (text, hash)
 }
 
+/// The format-1 state hash: BLAKE3 over the pre-catalog World's postcard bytes.
+fn pre_state_hash(w: &pre::World) -> String {
+    hex(blake3::hash(&canonical::to_bytes(w).expect("a pre-catalog world encodes")).as_bytes())
+}
+
+/// The engine's World as the pre-catalog engine wrote it. A value the frozen types can't hold
+/// fails the run loudly: the oracle covers only what v0 had.
+fn back(w: &World) -> pre::World {
+    pre::world_back(w).unwrap_or_else(|e| panic!("the World leaves the pre-catalog types: {e}"))
+}
+
+/// The World's dump and its BLAKE3, in the recording's terms.
+fn dump(w: &World) -> (String, String) {
+    pre_dump(&back(w))
+}
+
 fn state_hash(w: &World) -> String {
-    hex(&snapshot::state_hash(w).expect("a live world hashes"))
+    pre_state_hash(&back(w))
+}
+
+/// Events in the recording's terms.
+fn events_json(events: &[voidforge_core::state::DomainEvent]) -> Result<String, String> {
+    let back: Vec<pre::DomainEvent> = events
+        .iter()
+        .map(pre::event_back)
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::to_string(&back).unwrap())
 }
 
 /// Runs and records (or checks) one run's steps.
@@ -165,16 +198,21 @@ impl Run<'_> {
         match &input {
             Input::Advance => {
                 let s = step(w, &Step::Advance, t, self.rules).map_err(|e| e.to_string())?;
-                let events = serde_json::to_string(&s.events).unwrap();
+                let events = events_json(&s.events)?;
                 self.push(w, t, input, "advance".to_owned(), events);
             }
             Input::Command(c) => {
-                let s = step(w, &Step::Command(c), t, self.rules).map_err(|e| e.to_string())?;
+                let command = pre::command(c);
+                let s =
+                    step(w, &Step::Command(&command), t, self.rules).map_err(|e| e.to_string())?;
                 let outcome = match &s.result {
                     Ok(_) => "accepted".to_owned(),
-                    Err(r) => serde_json::to_string(r).unwrap(),
+                    Err(r) => {
+                        serde_json::to_string(&pre::rejection_back(*r).map_err(|e| e.to_string())?)
+                            .unwrap()
+                    }
                 };
-                let events = serde_json::to_string(&s.events).unwrap();
+                let events = events_json(&s.events)?;
                 self.push(w, t, input, outcome, events);
             }
             Input::Recall(f) => {
@@ -218,6 +256,7 @@ fn golden_run(name: &str, rules: &Rules) -> (Header, Vec<Recorded>) {
         &files.start,
         &Expected {
             rules_version: rules.version,
+            rules_hash: &rules.hash,
             engine_build: &build,
         },
     )
@@ -238,7 +277,9 @@ fn golden_run(name: &str, rules: &Rules) -> (Header, Vec<Recorded>) {
     for r in &records {
         run.due_events_before(&mut w, r.game_time);
         let input = match (r.kind, &r.payload) {
-            (RecordKind::Command, Payload::Command(c)) => Input::Command(c.clone()),
+            (RecordKind::Command, Payload::Command(c)) => {
+                Input::Command(pre::command_back(c).unwrap())
+            }
             (RecordKind::Advance, Payload::Empty) => Input::Advance,
             other => panic!("golden {name} record {}: unexpected {other:?}", r.seq),
         };
@@ -295,7 +336,7 @@ fn economy_run(n: u64, rules: &Rules) -> (Header, Vec<Recorded>) {
             }
         }
         for &(_, k) in script.iter().filter(|(at, _)| *at == t) {
-            let command = e.command(k, &w);
+            let command = pre::command_back(&e.command(k, &w)).unwrap();
             run.record(&mut w, t, Input::Command(command));
         }
     }
@@ -386,7 +427,7 @@ fn compare(
     same(run, "the header", &got.0, &want.0)?;
     for (k, (g, w)) in got.1.iter().zip(&want.1).enumerate() {
         let at = format!("{run} step {k}");
-        same(&at, "the index", &w.i, &k)?;
+        same(&at, "the index", &k, &w.i)?;
         same(&at, "the index", &g.i, &w.i)?;
         same(&at, "the time", &g.t, &w.t)?;
         same(&at, "the input", &g.input, &w.input)?;
@@ -399,8 +440,8 @@ fn compare(
         same(
             &at,
             "whether a dump is kept",
-            &w.dump.is_some(),
             &checkpoint,
+            &w.dump.is_some(),
         )?;
         if let (Some(d), Some(g)) = (&w.dump, &g.dump) {
             same(&at, "the checkpoint dump", g, d)?;
@@ -417,23 +458,36 @@ fn replay(
     steps: &[Recorded],
     rules: &Rules,
 ) -> Result<Vec<Recorded>, (Vec<Recorded>, String)> {
-    let mut w: World = serde_json::from_str(&header.start).map_err(|e| {
-        (
-            vec![],
-            format!("{}: the start World does not load: {e}", header.run),
-        )
-    })?;
-    if state_hash(&w) != header.start_hash || dump(&w).0 != header.start {
-        return Err((
-            vec![],
-            format!("{}: the start World is not its recorded hash", header.run),
+    replay_with(header, steps, rules, |_, _| {})
+}
+
+/// [`replay`], with `tamper` changing the engine's World before each step runs: the negative
+/// tests' hook.
+fn replay_with(
+    header: &Header,
+    steps: &[Recorded],
+    rules: &Rules,
+    mut tamper: impl FnMut(usize, &mut World),
+) -> Result<Vec<Recorded>, (Vec<Recorded>, String)> {
+    let fail = |what: String| (vec![], format!("{}: {what}", header.run));
+    let start: pre::World = serde_json::from_str(&header.start)
+        .map_err(|e| fail(format!("the start World does not load: {e}")))?;
+    if pre_state_hash(&start) != header.start_hash || pre_dump(&start).0 != header.start {
+        return Err(fail("the start World is not its recorded hash".to_owned()));
+    }
+    let mut w = pre::world(&start)
+        .map_err(|e| fail(format!("the catalog engine refuses the start World: {e}")))?;
+    if pre::world_back(&w).as_ref() != Ok(&start) {
+        return Err(fail(
+            "the start World does not map back to itself".to_owned(),
         ));
     }
     let mut run = Run {
         rules,
         steps: Vec::new(),
     };
-    for s in steps {
+    for (k, s) in steps.iter().enumerate() {
+        tamper(k, &mut w);
         if let Err(e) = run.run(&mut w, s.t, s.input.clone()) {
             let message = format!(
                 "{} step {}: the engine refused it: {e}",
@@ -449,10 +503,16 @@ fn replay(
     Ok(run.steps)
 }
 
-/// The oracle's own rules: its frozen `rules-v0.toml`, never today's `rules/`.
+/// The oracle's own catalog: today's v0 in the new format, never today's `rules/`.
+fn oracle_rules_dir() -> PathBuf {
+    repo().join("tests/oracle/pre-catalog-rules")
+}
+
+/// The oracle's rules: its own catalog, loaded as serve loads a set.
 fn frozen_rules() -> Rules {
-    let text = std::fs::read_to_string(oracle_dir().join("rules-v0.toml")).unwrap();
-    voidforge_rules::parse(&text).expect("the frozen rules parse")
+    voidforge_rules::load(&oracle_rules_dir())
+        .expect("the oracle's catalog loads")
+        .rules
 }
 
 /// Checks a recording on the engine this is built with. A step the engine refuses is reported
@@ -490,6 +550,10 @@ fn the_engine_driven_from_the_recording_reproduces_it() {
 #[test]
 fn todays_scenarios_are_the_recording() {
     let rules = v0_rules();
+    // The recorder runs on today's v0, the replay on the oracle's catalog: here, and only here,
+    // are they the same rules. A later legitimate change to rules/v0/ fails this test, not the
+    // replay (QA's PR 0 note).
+    assert_eq!(frozen_rules(), rules, "today's v0 is the oracle's rules");
     for (header, steps) in runs(&rules) {
         let name = header.run.clone();
         let want = read(&name);
@@ -502,12 +566,25 @@ fn todays_scenarios_are_the_recording() {
 /// its BLAKE3, so later changes to `rules/` never move the proof.
 const RULES_COPY_BLAKE3: &str = "a20ced879a60a906e665c1211ee499fc89e992e8c9cdd3ec826bdac2683e3007";
 
+/// The oracle's catalog's `vf-rules-hash/1` (D-091).
+const ORACLE_RULES_HASH: &str = "abe40f51465150c6b42b1d1c6b41f7f61e81ebd4423d2871bcb6fbb6ad31dec8";
+
 #[test]
 fn the_oracles_rules_are_frozen() {
     let copy = std::fs::read(oracle_dir().join("rules-v0.toml")).unwrap();
     assert_eq!(hex(blake3::hash(&copy).as_bytes()), RULES_COPY_BLAKE3);
-    // The recorder ran on testkit's v0; the replay runs on the copy. They are the same rules.
-    assert_eq!(frozen_rules(), v0_rules());
+    // The catalog the replay runs on is pinned, and is the recording's rules value for value:
+    // the frozen file, read by the legacy test parser (which has no pin).
+    let loaded = voidforge_rules::load(&oracle_rules_dir()).unwrap();
+    assert_eq!(hex(&loaded.hash), ORACLE_RULES_HASH);
+    let legacy = voidforge_rules::parse(&String::from_utf8(copy).unwrap()).unwrap();
+    assert_eq!(
+        Rules {
+            hash: [0; 32],
+            ..loaded.rules
+        },
+        legacy
+    );
 }
 
 /// The recording's bytes: BLAKE3 over every file's name and bytes, sorted by name, each as a
@@ -684,39 +761,163 @@ fn a_change_to_any_recorded_field_fails_at_its_step() {
     }
 }
 
-/// The goldens' own manifests, blessed by the host, agree with the oracle: after each record the
-/// state hash is the manifest's checkpoint, and the end is its end hash. So the recording is
-/// tied to the goldens, not only to itself.
-/// A golden run's recording against its golden's blessed manifest.
+/// A golden run's recording against its golden's blessed manifest: the same records, at the same
+/// times, and the same end. Since format 2 (D-091) the manifest's hashes are the catalog World's,
+/// and the recording's are format 1, so the hashes are tied through today's engine instead:
+/// `todays_scenarios_are_the_recording` (format 1, every step) and
+/// [`the_golden_runs_match_their_blessed_manifests`] (format 2, through `verify_golden`).
 fn manifest_check(name: &str, recording: &(Header, Vec<Recorded>)) -> Result<(), String> {
     let manifest = read_golden(name).manifest().unwrap();
-    let (header, steps) = recording;
+    let (_, steps) = recording;
     let fail = |what: &str| Err(format!("{name}: {what} differs from the golden's manifest"));
-    if header.start_hash != manifest.start_hash {
-        return fail("the start hash");
-    }
-    let at_records: Vec<(i64, &str)> = steps
+    let at_records: Vec<(i64, i64)> = steps
         .iter()
-        .filter_map(|st| st.record.map(|seq| (seq, st.state_hash.as_str())))
+        .filter_map(|st| st.record.map(|seq| (seq, st.t)))
         .collect();
-    let blessed: Vec<(i64, &str)> = manifest
+    let blessed: Vec<(i64, i64)> = manifest
         .records
         .iter()
-        .map(|c| (c.seq, c.state_hash.as_str()))
+        .map(|c| (c.seq, c.game_time))
         .collect();
     if at_records != blessed {
         return fail("the record checkpoints");
     }
-    let last = steps.last().unwrap();
-    if (last.t, last.state_hash.as_str()) != (manifest.end_ms, manifest.end_hash.as_str()) {
+    if steps.last().unwrap().t != manifest.end_ms {
         return fail("the end");
     }
     Ok(())
 }
 
+/// The goldens' own manifests, blessed by the host, agree with the oracle: the recording runs
+/// the manifest's records at its times, and the engine that reproduces the recording reproduces
+/// every hash the manifest blessed. So the recording is tied to the goldens, not only to itself.
 #[test]
 fn the_golden_runs_match_their_blessed_manifests() {
+    let rules = v0_rules();
     for s in golden::scenarios() {
         manifest_check(s.name, &read(s.name)).unwrap();
+        voidforge_store::golden::verify_golden(&read_golden(s.name), &rules)
+            .unwrap_or_else(|e| panic!("{}: {e}", s.name));
     }
+}
+
+/// The step check (§2.7's negative tests): one field of each kind changed in the engine's World
+/// just before a step (a stock's remainder, a timer, a counter, an id order) fails the check at
+/// that step. A dropped field would fail the frozen types; an altered one fails the bytes.
+#[test]
+fn a_change_to_the_engines_world_fails_at_its_step() {
+    let rules = frozen_rules();
+    let want = read("economy-03");
+    let k = want.1.len() / 2;
+    type Tamper = (&'static str, fn(&mut World));
+    let tampers: [Tamper; 4] = [
+        ("a remainder", |w| {
+            let p = w.planets.values_mut().next().unwrap();
+            let q = p.stocks[&voidforge_testkit::v0::ORE];
+            let r = (q.remainder() + 1) % voidforge_core::quantity::MS_PER_HOUR;
+            let q = voidforge_core::quantity::Quantity::from_parts(
+                q.value_g(),
+                q.rate_g_per_h(),
+                r,
+                q.checkpoint_ms(),
+            )
+            .unwrap();
+            p.stocks.insert(voidforge_testkit::v0::ORE, q);
+        }),
+        ("a timer", |w| {
+            let f = w.fleets.values_mut().find_map(|f| match &mut f.state {
+                FleetState::InTransit { arrives_at_ms, .. } => Some(arrives_at_ms),
+                _ => None,
+            });
+            *f.expect("economy-03 has a fleet flying at its middle step") += 1;
+        }),
+        ("a counter", |w| w.next_id += 1),
+        ("an id order", |w| w.homeworld_candidates.reverse()),
+    ];
+    for (what, tamper) in tampers {
+        let got = replay_with(&want.0, &want.1, &rules, |i, w| {
+            if i == k {
+                tamper(w);
+            }
+        });
+        let message = match got {
+            Ok(got) => compare(&want.0.run, &(want.0.clone(), got), &want, want.1.len() - 1)
+                .expect_err(&format!("{what} must be caught")),
+            Err((_, refused)) => refused,
+        };
+        assert!(
+            message.contains(&format!("economy-03 step {k}")),
+            "{what}: {message}"
+        );
+    }
+}
+
+/// A truncated file, or one whose dumps are not the recorded bytes, fails: never read as a
+/// shorter or an equal recording.
+#[test]
+fn a_truncated_or_noncanonical_oracle_file_fails() {
+    let rules = frozen_rules();
+    let text = std::fs::read_to_string(file_for("start-and-build")).unwrap();
+    // Cut inside the last line: that line is not a step.
+    let cut = &text[..text.len() - 20];
+    let last = cut.lines().last().unwrap();
+    assert!(serde_json::from_str::<Recorded>(last).is_err());
+    // The start dump re-serialized with other whitespace: the same World, other bytes.
+    let mut want = read("start-and-build");
+    let value: serde_json::Value = serde_json::from_str(&want.0.start).unwrap();
+    want.0.start = serde_json::to_string_pretty(&value).unwrap();
+    assert!(
+        check(&want, &rules)
+            .unwrap_err()
+            .contains("not its recorded hash")
+    );
+    // A checkpoint dump with its keys in another order.
+    let mut want = read("start-and-build");
+    let d = want.1[0].dump.clone().unwrap();
+    let mut value: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&d).unwrap();
+    let first = value.keys().next().unwrap().clone();
+    let moved = value.remove(&first).unwrap();
+    value.insert(first, moved);
+    want.1[0].dump = Some(serde_json::to_string(&value).unwrap());
+    assert!(check(&want, &rules).unwrap_err().contains("step 0"));
+}
+
+/// Every building state and fleet state passes through the mapping in the recording's own
+/// checkpoint dumps, each compared byte for byte.
+#[test]
+fn the_dumps_hold_every_building_and_fleet_state() {
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..SEEDS {
+        let (header, steps) = read(&format!("economy-{n:02}"));
+        for d in std::iter::once(&header.start).chain(steps.iter().filter_map(|s| s.dump.as_ref()))
+        {
+            for state in [
+                "\"UnderConstruction\"",
+                "\"Operational\"",
+                "\"Demolishing\"",
+                "\"Stationed\"",
+                "\"InTransit\"",
+                "\"Returning\"",
+            ] {
+                if d.contains(state) {
+                    seen.insert(state);
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), 6, "{seen:?}");
+}
+
+/// D-091: the dev universe's seed (`just seed`'s defaults on Rules v0, D-043) is the same World
+/// as before the catalog. Its state hash changed only because the World's bytes did (string ids,
+/// maps): mapped back through the frozen types, it hashes to the pre-catalog pin, and the new
+/// pin is its format-2 hash.
+#[test]
+fn the_dev_seed_is_the_pre_catalog_world() {
+    const SEED: u64 = 20_261_018;
+    const PRE_CATALOG: &str = "63185376ae382891972632b6f15eb52cf87816dbce27a20a48c2efa23ea487f5";
+    const CATALOG: &str = "33b0063ef1052cbe9797cde66bdca5ceb12761f3b78f53c5eb7c453037adda4e";
+    let world = voidforge_worldgen::generate(SEED, 100, &frozen_rules()).unwrap();
+    assert_eq!(pre_state_hash(&back(&world)), PRE_CATALOG);
+    assert_eq!(hex(&snapshot::state_hash(&world).unwrap()), CATALOG);
 }
