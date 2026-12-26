@@ -2954,3 +2954,27 @@ Each entry records its date, the package that made it, the decision, the reasons
     - The engine's refusals print `file:line: invalid rules: …`, while the catalog's print `invalid rules: file:line: …`. That order predates this PR, and both forms link.
 - Tested by effect: every refusal class of R1's probe table on #105 asserts its exact line against the v0 files, including a parse error, a missing field, an entry in another file, both kinds with one name, a cycle, and the engine's homeworld refusal. The locator has its own test for a dotted header and an inline table spread over two lines. `rules-check` on three probe sets prints the forms above.
 - Where it's recorded: `crates/voidforge-rules/src/{locate.rs,catalog.rs,dir.rs,lib.rs}`, `docs/adding-content.md` step 2; the slice's `PLAN.md`.
+
+### D-095: the balance sheet, rules-show (slice 73 PR 2)
+
+- Date and package: 2026-12-26, slice 73 PR 2 (mission voidforge-mvp, slice 73-content-tooling; SPEC "Tom can see every entry's cost, build time, production chain and throughput at a glance"). The layout is dev-design's, in the slice's DESIGN.md §1.
+- Decision:
+  - **`just rules-show [--markdown] [set]`** (`rules/main` by default) prints:
+    - a header;
+    - RESOURCES, BUILDINGS and SHIPS tables: cost, build time, draw per hour, demolition, score, role, speed and hold;
+    - CHAINS: each path from an extractor to a resource nothing converts, with the fewest whole buildings that leave nothing over between steps, or ratios once a count passes 99;
+    - HOMEWORLD: the start, its net output per hour, and each kind's cost in time of that output (Homeworld time: tenths of an hour, or minutes and seconds rounded up to the second under an hour, never 0; dev-design on #107).
+  - **The units are the authoring units, exact:** `62.5 t/h`, `1 h 30 min`. Integer arithmetic throughout, and never clamped (R2 HIGH on #107): a chain's balance is computed with checked 128-bit arithmetic, with each new rate pair reduced and every factor cross-reduced before each multiply, so a fraction is always in lowest terms (R2 probe-unity; a property test over 3,000 random chains built from known counts). A balance it can't show exactly says `balanced: too large to show exactly`, with no claim about why, rather than printing a wrong ratio. Known limit: counts near 128 bits (R2's probe-round-overflow: 1 : 2e18 : 2e36) get that line even though they fit, because their ratios' rounding doesn't; no more arithmetic hardening, per the lead. The only rounding is in Homeworld time and chain ratios (to two decimals). Draws use the engine's `build_rate_g_per_h`.
+  - **The homeworld's net output comes from the engine's own flow solver** (`voidforge_core::forest::solve`), run on a network built from the starting buildings and stocks, without a world or a database. That is the first allocation a fresh homeworld gets. A per-building fallback, labelled as such, covers a network the solver refuses, which validation makes unreachable today.
+  - **A set that doesn't load** prints rules-check's error and no sheet, and exits 1.
+  - Two small differences from the design:
+    - A cell with several resources lists them in §10.1 order, because the catalog keeps a cost as a map and not in the order it was typed.
+    - A count needs no plural: chains read name then count (`balanced: Drill 4 : Refinery 5 : Foundry 8`, DESIGN §1.3 as amended by dev-design on #107). The start line uses a kind's `plural` when it has one, and `Refinery × 2` when it has none, never `2 Refinery`.
+- Tested by effect:
+  - test_extra's whole sheet equals DESIGN §1.1 as amended;
+  - the markdown form;
+  - a set where nothing is mined;
+  - a homeworld that consumes ore faster than it mines it (the solver's net, and `makes no net`);
+  - a `90 min` build time;
+  - the ratio fallback.
+- Where it's recorded: `crates/voidforge-rules/src/{sheet.rs,sheet_tests.rs,bin/rules-show.rs}`, the justfile, docs/adding-content.md step 2.

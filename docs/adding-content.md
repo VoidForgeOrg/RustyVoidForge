@@ -19,6 +19,14 @@ the web, and CI runs that on every change.
    every value as it was read, or the first problem as `rules/main/ships.toml:18: ships.hauler.cost…`,
    a `file:line` your editor or terminal opens. A rule across entries (such as a recipe limit below)
    lists every entry involved, each at its own `file:line`.
+   **See its balance:** `just rules-show` (`rules/main` by default; `--markdown` for a
+   version to paste). It's the whole set at a glance:
+   - every kind's cost, build time and draw per hour, and its role;
+   - each production chain, with the fewest whole buildings that balance it;
+   - the homeworld's net output at the start, and how many hours of it each kind costs.
+
+   A resource that nothing makes or nothing uses says `nothing`. A cost the homeworld can't pay
+   says `never`.
 3. **Test:** `just test`. No test names your new kind or pins `rules/main/` to v0's values; they
    run on v0 and on sets of their own, and check only that `rules/main/` is valid and runs.
 4. **Play it in a fresh universe.** Start the local stack first (`just up`). A universe is pinned

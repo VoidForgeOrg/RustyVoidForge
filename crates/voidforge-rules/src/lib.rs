@@ -28,6 +28,7 @@ pub mod catalog;
 pub mod dir;
 pub mod hash;
 pub mod locate;
+pub mod sheet;
 pub mod show;
 pub mod units;
 pub mod v0;
@@ -167,3 +168,6 @@ mod tests;
 
 #[cfg(test)]
 mod catalog_tests;
+
+#[cfg(test)]
+mod sheet_tests;
