@@ -453,7 +453,7 @@ impl Economy {
                     b.ship_build(yard, kind, status);
                 }
             }
-            let (ore_cap, ingot_cap) = (v0::ore_cap_g(&rules), v0::ingot_cap_g(&rules));
+            let (ore_cap, ingot_cap) = (v0::ore_cap_g(rules), v0::ingot_cap_g(rules));
             let level = |k: u64, cap: i64| match r(k) % 4 {
                 0 => 0,
                 1 => cap,
@@ -1017,7 +1017,7 @@ pub fn assert_transition_invariants(w: &World, rules: &Rules) {
     }
     for (yard, n) in active {
         assert!(
-            n <= v0::parallel_builds(&rules),
+            n <= v0::parallel_builds(rules),
             "Shipyard {yard} has {n} active builds"
         );
     }

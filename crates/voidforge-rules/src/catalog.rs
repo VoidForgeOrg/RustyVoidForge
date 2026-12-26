@@ -340,8 +340,18 @@ fn merge<T>(
     Ok(())
 }
 
+/// Which file each table came from: `buildings.drill` (and `resources.<id>`, `ships.<id>`,
+/// `planet`, `homeworld`, `scoring`, `worldgen`) to its file's name.
+pub type Sources = BTreeMap<String, String>;
+
 /// Parses and validates a set from its files: `(file name, text)` pairs, in any order.
 pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
+    parse_set_sourced(files).map(|(set, _)| set)
+}
+
+/// [`parse_set`], with where each table came from, so a problem found later (by the engine's
+/// `Rules::validate`) can name its file too. A derived set has no tables: its sources are empty.
+pub fn parse_set_sourced(files: &[(&str, &str)]) -> Result<(Set, Sources), CatalogError> {
     if files.is_empty() {
         return Err(err(None, "the set has no .toml files"));
     }
@@ -400,12 +410,15 @@ pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
         }
         Id::new(&derive.value.from)
             .map_err(|e| err(Some(&derive.file), format!("derive.from: {e}")))?;
-        return Ok(Set::Derived(Derive {
-            version,
-            name,
-            from: derive.value.from,
-            time_scale: derive.value.time_scale,
-        }));
+        return Ok((
+            Set::Derived(Derive {
+                version,
+                name,
+                from: derive.value.from,
+                time_scale: derive.value.time_scale,
+            }),
+            Sources::new(),
+        ));
     }
 
     let planet = planet.ok_or_else(|| required("planet"))?;
@@ -452,7 +465,23 @@ pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
         worldgen,
     };
     validate(&catalog).map_err(|e| in_its_file(e, &sources))?;
-    Ok(Set::Full(catalog))
+    Ok((Set::Full(catalog), sources))
+}
+
+/// The file of the table a field path is about (`ships.hauler.cost` is about `ships.hauler`),
+/// if one is.
+#[must_use]
+pub fn file_of<'a>(path: &str, sources: &'a Sources) -> Option<&'a String> {
+    sources
+        .iter()
+        .filter(|(key, _)| {
+            path == key.as_str()
+                || path
+                    .strip_prefix(key.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+        .max_by_key(|(key, _)| key.len())
+        .map(|(_, file)| file)
 }
 
 /// Names the file of the table a problem is about (`ships.hauler.cost: ...` is about
@@ -461,16 +490,7 @@ pub fn parse_set(files: &[(&str, &str)]) -> Result<Set, CatalogError> {
 fn in_its_file(mut e: CatalogError, sources: &BTreeMap<String, String>) -> CatalogError {
     if e.file.is_none() {
         let path = e.problem.split([':', ' ']).next().unwrap_or("");
-        let found = sources
-            .iter()
-            .filter(|(key, _)| {
-                path == key.as_str()
-                    || path
-                        .strip_prefix(key.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
-            .max_by_key(|(key, _)| key.len());
-        if let Some((_, file)) = found {
+        if let Some(file) = file_of(path, sources) {
             e.file = Some(file.clone());
         }
     }

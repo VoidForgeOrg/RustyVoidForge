@@ -115,7 +115,7 @@ pub fn ingots_per_ore(r: &Rules) -> i64 {
 #[must_use]
 pub fn refinery_output_g_per_h(r: &Rules) -> i64 {
     let (intake, k) = refinery(r);
-    intake * k
+    intake.strict_mul(k)
 }
 
 /// The Shipyard's parallel builds.

@@ -159,7 +159,7 @@ impl File {
     /// intake times k, as the legacy rules required.
     fn into_rules(self) -> Result<Rules, RulesError> {
         let r = &self.buildings.refinery;
-        let expected = i128::from(r.intake_g_per_h) * i128::from(r.ingots_per_ore);
+        let expected = i128::from(r.intake_g_per_h).strict_mul(i128::from(r.ingots_per_ore));
         if i128::from(r.output_g_per_h) != expected {
             return Err(RulesError {
                 field: "buildings.refinery.output_g_per_h".to_owned(),

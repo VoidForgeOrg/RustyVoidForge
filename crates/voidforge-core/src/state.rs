@@ -627,7 +627,6 @@ impl World {
             || self.ships.contains_key(&ShipId(id))
     }
 
-    /// A planet's stored next event is at its version, after world time and in the queue.
     /// Checks that the world fits `rules` (D-091): every planet has a stock and a cap for exactly
     /// the rules' resources, every building and ship is of a kind the rules have, every build's
     /// deliveries are for resources the rules have, ship builds stand at shipyards, and cargo is
@@ -642,6 +641,12 @@ impl World {
             if p.stocks.keys().ne(rules.resources.keys()) {
                 return link(format!(
                     "planet {}: its stocks are not the rules' resources",
+                    p.id.0
+                ));
+            }
+            if p.caps.keys().ne(rules.resources.keys()) {
+                return link(format!(
+                    "planet {}: its caps are not the rules' resources",
                     p.id.0
                 ));
             }
@@ -705,6 +710,7 @@ impl World {
         Ok(())
     }
 
+    /// A planet's stored next event is at its version, after world time and in the queue.
     fn check_planet_schedule(&self, planet: &Planet) -> Result<(), StateError> {
         let Some(next) = planet.next_event else {
             return Ok(());

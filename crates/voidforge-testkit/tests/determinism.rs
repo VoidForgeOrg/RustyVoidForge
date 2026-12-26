@@ -930,7 +930,7 @@ struct Audit<'a> {
 
 impl<'a> Audit<'a> {
     fn new(w: &World, rules: &'a Rules) -> Self {
-        let ratio = v0::ingots_per_ore(&rules);
+        let ratio = v0::ingots_per_ore(rules);
         let planets = w
             .planets
             .keys()
@@ -1001,8 +1001,8 @@ impl<'a> Audit<'a> {
                     .iter()
                     .copied()
                     .find(|p| w.planets[p].owner.is_none());
-                let stocks = i128::from(ratio) * i128::from(v0::home_ore_g(&self.rules))
-                    + i128::from(v0::home_ingots_g(&self.rules));
+                let stocks = i128::from(ratio) * i128::from(v0::home_ore_g(self.rules))
+                    + i128::from(v0::home_ingots_g(self.rules));
                 (free, stocks * i128::from(MS_PER_HOUR))
             }
             Action::BuildBuilding { planet, .. } => (Some(planet), 0),

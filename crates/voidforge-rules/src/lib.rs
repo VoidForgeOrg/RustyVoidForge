@@ -114,7 +114,7 @@ pub fn catalog_from_files(
 /// so callers print it as it is.
 pub fn load(path: &Path) -> Result<Loaded, Error> {
     let (dir, legacy) = dir::resolve(path)?;
-    let catalog = dir::load_catalog(&dir)?;
+    let (catalog, sources) = dir::load_catalog_sourced(&dir)?;
     let hash = hash::rules_hash(&catalog);
     if let Some(legacy) = legacy {
         let found = hash::hex(&hash);
@@ -130,8 +130,21 @@ pub fn load(path: &Path) -> Result<Loaded, Error> {
         }
     }
     let aliased = legacy.is_some();
-    let rules =
-        engine_rules(&catalog).map_err(|e| Error::InSet(dir.display().to_string(), Box::new(e)))?;
+    // A refusal of the engine's validation names the file its field is in, when one is
+    // (QA LOW C on #100); one spanning tables, such as a cycle, names the set.
+    let rules = engine_rules(&catalog).map_err(|e| {
+        let at = match &e {
+            Error::Invalid(re) => {
+                let sources: catalog::Sources = sources
+                    .iter()
+                    .map(|(t, p)| (t.clone(), p.display().to_string()))
+                    .collect();
+                catalog::file_of(&re.field, &sources).cloned()
+            }
+            _ => None,
+        };
+        Error::InSet(at.unwrap_or_else(|| dir.display().to_string()), Box::new(e))
+    })?;
     Ok(Loaded {
         dir,
         aliased,

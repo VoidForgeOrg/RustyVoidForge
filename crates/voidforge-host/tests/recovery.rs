@@ -482,6 +482,37 @@ async fn upgrades_recover_through_the_memory_store() {
     common::upgrade_over_another_builds_tail_is_refused(log.clone(), move || log.clone()).await;
 }
 
+/// D-091: a snapshot whose World does not fit the rules it is pinned to (here, a building of a
+/// kind v0 lacks, encoded under v0's own hash, so the pin passes) is refused before it runs, and
+/// telemetry withholds the stored id.
+#[tokio::test]
+async fn a_snapshot_whose_world_does_not_fit_its_rules_is_refused() {
+    let (log, _) = ran(2, 1_000).await;
+    let good = log.snapshot_rows().pop().unwrap();
+    let mut world = snapshot::decode_any(&good.payload).unwrap().world;
+    let rules = v0_rules();
+    world.check_against(&rules).unwrap();
+    world.buildings.values_mut().next().unwrap().kind =
+        voidforge_core::state::BuildingKind(voidforge_core::key::Key::new("factory").unwrap());
+    let bad = snapshot::encode(&world, &build(), &rules.hash).unwrap();
+    let mut store = MemoryLog::new();
+    for r in log.snapshot() {
+        store.append(&[r]).await.unwrap();
+    }
+    store
+        .write_snapshot(&SnapshotRow::new(good.seq, &bad))
+        .await
+        .unwrap();
+    match recover(&store, &rules).await {
+        Err(e @ RecoverError::DoesNotFitRules { .. }) => {
+            assert!(e.to_string().contains("factory"), "{e}");
+            assert!(!e.telemetry().contains("factory"), "{}", e.telemetry());
+            assert!(e.telemetry().contains(&format!("seq {}", good.seq)));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_snapshot_row_that_disagrees_with_its_header_is_refused() {
     let (log, _) = ran(2, 1_000).await;

@@ -295,7 +295,7 @@ fn serialization_ignores_insertion_order() {
         reversed.ship_builds.insert(*k, v.clone());
     }
     for (k, v) in w.ships.iter().rev() {
-        reversed.ships.insert(*k, v.clone());
+        reversed.ships.insert(*k, *v);
     }
     for (k, v) in w.fleets.iter().rev() {
         reversed.fleets.insert(*k, v.clone());

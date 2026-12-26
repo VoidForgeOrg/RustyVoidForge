@@ -41,7 +41,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::Instrument;
 
 use crate::instruments::{Gauges, Instruments, NONE, TurnRunning};
-use voidforge_core::state::EngineError;
+use voidforge_core::state::{EngineError, StateError};
 use voidforge_store::log::SnapshotRow;
 use voidforge_store::log::{
     CorruptField, IdempotencyKey, LogError, LogRecord, LogStore, Outcome, Payload, RecordKind,
@@ -1053,6 +1053,16 @@ pub enum RecoverError {
         /// Which column.
         column: &'static str,
     },
+    /// The snapshot's World does not fit the rules it is pinned to (`World::check_against`,
+    /// D-091): a kind, a resource or a shipyard the rules don't have. The pin makes this a corrupt
+    /// snapshot or an engine bug, never an edited set, so it is never run.
+    #[error("the snapshot at seq {seq} does not fit its rules: {error}")]
+    DoesNotFitRules {
+        /// The snapshot's seq.
+        seq: i64,
+        /// What does not fit (it names stored ids).
+        error: StateError,
+    },
     /// Replaying the tail failed: a divergence, a gap, another build's record, or an engine
     /// error. The World is discarded.
     #[error("replay failed: {0}")]
@@ -1081,6 +1091,11 @@ impl RecoverError {
                     snapshot_telemetry(error)
                 )
             }
+            // The detail names ids read from the snapshot: stored text (D-086).
+            Self::DoesNotFitRules { seq, .. } => format!(
+                "the snapshot at seq {seq} does not fit its rules (detail withheld; read it with \
+                 voidforge-replay postgres)"
+            ),
             Self::Replay(e) => format!("replay failed: {}", replay_telemetry(e)),
         }
     }
@@ -1211,6 +1226,9 @@ pub async fn recover<S: LogStore>(
         return Err(mismatch("state_hash"));
     }
     let mut world = decoded.world;
+    world
+        .check_against(rules)
+        .map_err(|error| RecoverError::DoesNotFitRules { seq, error })?;
     let tail = store.records_after(seq).await?;
     let last_seq = replay::replay(&mut world, seq, &tail, rules, build)?;
     Ok(Recovered {
@@ -1296,6 +1314,32 @@ mod tests {
                 assert!(text.contains(named), "{named:?} in {text}");
             }
         }
+    }
+
+    /// D-086 for the catalog's refusals: a rules pin mismatch and a pre-catalog snapshot render
+    /// only a version, a format number and two hashes as hex from fixed-size bytes, never stored
+    /// text, so telemetry carries them whole.
+    #[test]
+    fn a_rules_pin_mismatch_renders_only_numbers_and_hashes() {
+        let (expected, found) = ([0xab; 32], [0x01; 32]);
+        let e = RecoverError::Snapshot {
+            seq: 7,
+            error: SnapshotError::RulesChanged {
+                version: 3,
+                expected,
+                found,
+            },
+        };
+        let text = e.telemetry();
+        assert!(text.contains("seq 7"), "{text}");
+        assert!(text.contains("rules version 3"), "{text}");
+        assert!(text.contains(&"ab".repeat(32)), "{text}");
+        assert!(text.contains(&"01".repeat(32)), "{text}");
+        let e = RecoverError::Snapshot {
+            seq: 7,
+            error: SnapshotError::PredatesCatalog { format: 1 },
+        };
+        assert!(e.telemetry().contains("format 1"), "{}", e.telemetry());
     }
 
     /// Publish, then reply (D-036 as corrected by D-055; review-r1's R1-G5): when a command's

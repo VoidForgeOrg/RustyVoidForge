@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::dir::read_set_files;
+
 use super::tests::V0_SET;
 use super::*;
 use voidforge_core::key::Key;
@@ -898,6 +900,68 @@ fn a_directory_in_a_set_is_refused_and_named() {
             "{}: a directory in a set: a set is flat, its *.toml files directly in it; move them up or out",
             dir.join("more").display()
         )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// QA LOW C on #100: a refusal from the engine's own validation names the file its field is in,
+/// as the catalog's own refusals do, and for a derived set the base set's file.
+#[test]
+fn an_engine_refusal_names_its_file() {
+    let dir = legacy_copy("engine-file");
+    let file = dir.join("v0/rules.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    // Two starting buildings in one slot: only the engine's validation checks that.
+    let edited = text.replacen("slots = 8", "slots = 1", 1);
+    assert_ne!(edited, text);
+    std::fs::write(&file, edited).unwrap();
+    for set in ["v0", "v0-fast"] {
+        let e = load(&dir.join(set)).unwrap_err();
+        let message = e.to_string();
+        assert!(
+            matches!(&e, Error::InSet(_, inner) if matches!(**inner, Error::Invalid(_))),
+            "{set}: the engine's refusal: {message}"
+        );
+        assert!(
+            message.starts_with(&format!("{}: ", file.display())),
+            "{set}: {message}"
+        );
+        assert!(
+            message.contains("rules field `homeworld`"),
+            "{set}: {message}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// R1 on #100: a dangling link in a set is refused by name, never skipped; a link to a real
+/// file reads as the file.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_in_a_set_is_refused() {
+    let dir = legacy_copy("dangling");
+    let set = dir.join("v0");
+    let ships = std::fs::read_to_string(set.join("ships.toml")).unwrap();
+    std::fs::rename(set.join("ships.toml"), dir.join("ships.real")).unwrap();
+    std::os::unix::fs::symlink(dir.join("ships.real"), set.join("ships.toml")).unwrap();
+    assert_eq!(
+        read_set_files(&set)
+            .unwrap()
+            .iter()
+            .find(|(n, _)| n == "ships.toml")
+            .unwrap()
+            .1,
+        ships
+    );
+    load(&set).unwrap();
+    std::fs::remove_file(dir.join("ships.real")).unwrap();
+    let message = load(&set).unwrap_err().to_string();
+    assert!(
+        message.contains(&format!(
+            "{}: not a readable file",
+            set.join("ships.toml").display()
+        )),
+        "{message}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
