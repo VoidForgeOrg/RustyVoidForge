@@ -907,3 +907,17 @@ fn the_dumps_hold_every_building_and_fleet_state() {
     }
     assert_eq!(seen.len(), 6, "{seen:?}");
 }
+
+/// D-091: the dev universe's seed (`just seed`'s defaults on Rules v0, D-043) is the same World
+/// as before the catalog. Its state hash changed only because the World's bytes did (string ids,
+/// maps): mapped back through the frozen types, it hashes to the pre-catalog pin, and the new
+/// pin is its format-2 hash.
+#[test]
+fn the_dev_seed_is_the_pre_catalog_world() {
+    const SEED: u64 = 20_261_018;
+    const PRE_CATALOG: &str = "63185376ae382891972632b6f15eb52cf87816dbce27a20a48c2efa23ea487f5";
+    const CATALOG: &str = "33b0063ef1052cbe9797cde66bdca5ceb12761f3b78f53c5eb7c453037adda4e";
+    let world = voidforge_worldgen::generate(SEED, 100, &frozen_rules()).unwrap();
+    assert_eq!(pre_state_hash(&back(&world)), PRE_CATALOG);
+    assert_eq!(hex(&snapshot::state_hash(&world).unwrap()), CATALOG);
+}

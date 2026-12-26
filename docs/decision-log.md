@@ -914,7 +914,7 @@ Each entry records its date, the package that made it, the decision, the reasons
     - `.github/scripts/seed.sh` targets only `voidforge_dev` on the local stack (created if missing). It never names or migrates the owner's `voidforge` database (D-034 stands).
     - `just seed` refuses (exit 3) when `voidforge_dev` holds a universe.
     - `just seed-reset`, the only reset, drops and recreates `voidforge_dev` (the name is fixed in the script), then seeds.
-    - The defaults are `SEED=20261018` and `PLAYERS=100` on Rules v0; `RULES=fast` uses `rules/v0-fast.toml`. Its state hash under Rules v0 is `63185376ae382891972632b6f15eb52cf87816dbce27a20a48c2efa23ea487f5`, pinned in the database-stage test.
+    - The defaults are `SEED=20261018` and `PLAYERS=100` on Rules v0; `RULES=fast` uses `rules/v0-fast.toml`. Its state hash under Rules v0 is `63185376ae382891972632b6f15eb52cf87816dbce27a20a48c2efa23ea487f5`, pinned in the database-stage test. (Since D-091 it is `33b0063e…`, the same World in the catalog's bytes.)
     - The script builds with `SQLX_OFFLINE=true`, so queries are checked against `.sqlx/`, never against the dev database.
     - Phase 3's local server runs against `voidforge_dev` too.
   - **Dependencies:** the server gains clap (D-041), serde, serde_json, tokio, rules, store and worldgen; its tests gain host, core, testkit and sqlx. There's no new crate in the tree.
