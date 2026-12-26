@@ -7,7 +7,7 @@ expression: pretty(&page.body)
 <title>Universe – Voidforge</title></head>
 <body>
 <nav>
-<p><strong>Voidforge</strong> <a href="/">Home</a> · <a href="/fleets">Fleets</a> · Universe · <a href="/leaderboard">Leaderboard</a></p></nav>
+<p><strong>Voidforge</strong> <a href="/">Home</a> · <a href="/fleets">Fleets</a> · Universe · <a href="/leaderboard">Leaderboard</a> · <a href="/catalog">Catalog</a></p></nav>
 <p>Logged in as <strong>alice</strong>.</p>
 <form method="post" action="/logout"><button type="submit">Log out</button></form>
 <hr>

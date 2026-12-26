@@ -11,7 +11,7 @@
         "description": "",
         "name": "Drill",
         "order": 10,
-        "plural": "Drill",
+        "plural": "Drills",
         "short": "Drill"
       },
       "role": {
@@ -32,7 +32,7 @@
         "description": "",
         "name": "Refinery",
         "order": 20,
-        "plural": "Refinery",
+        "plural": "Refineries",
         "short": "Refinery"
       },
       "role": {
@@ -57,7 +57,7 @@
         "description": "",
         "name": "Shipyard",
         "order": 30,
-        "plural": "Shipyard",
+        "plural": "Shipyards",
         "short": "Shipyard"
       },
       "role": {

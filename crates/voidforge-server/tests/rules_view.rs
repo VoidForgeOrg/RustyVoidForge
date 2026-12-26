@@ -71,16 +71,16 @@ fn v0(rules_hash: &str) -> Value {
                 "cap_g": 5_000_000_000_i64, "score": {"points": 2, "per_g": 10_000_000}}
         ],
         "buildings": [
-            {"id": "drill", "names": names("Drill", "Drill", "Drill", Some(10)),
+            {"id": "drill", "names": names("Drill", "Drills", "Drill", Some(10)),
                 "cost": {"iron_ingot": 150_000_000}, "build_time_ms": 10_800_000,
                 "demolition_time_ms": 3_600_000, "score": 100,
                 "role": {"kind": "extractor", "resource": "iron_ore", "rate_g_per_h": 10_000_000}},
-            {"id": "refinery", "names": names("Refinery", "Refinery", "Refinery", Some(20)),
+            {"id": "refinery", "names": names("Refinery", "Refineries", "Refinery", Some(20)),
                 "cost": {"iron_ingot": 250_000_000}, "build_time_ms": 14_400_000,
                 "demolition_time_ms": 3_600_000, "score": 150,
                 "role": {"kind": "converter", "input": "iron_ore", "a": 1, "output": "iron_ingot",
                     "b": 2, "intake_g_per_h": 8_000_000, "output_g_per_h": 16_000_000}},
-            {"id": "shipyard", "names": names("Shipyard", "Shipyard", "Shipyard", Some(30)),
+            {"id": "shipyard", "names": names("Shipyard", "Shipyards", "Shipyard", Some(30)),
                 "cost": {"iron_ingot": 1_200_000_000}, "build_time_ms": 43_200_000,
                 "demolition_time_ms": 7_200_000, "score": 500,
                 "role": {"kind": "shipyard", "parallel_builds": 3}}
@@ -394,5 +394,29 @@ fn an_unshowable_converter_is_refused_not_a_panic() {
     assert!(
         e.to_string().contains("building refinery's output rate"),
         "{e}"
+    );
+}
+
+/// The web's `/catalog` tests read test_extra's `/rules` from a fixture, since the web may not
+/// depend on the rules crate (check_web_deps.py). This keeps that fixture the server's answer
+/// byte for byte; `VOIDFORGE_BLESS=1` rewrites it (slice 73 PR 3).
+#[test]
+fn the_webs_test_extra_fixture_is_the_servers_answer() {
+    let loaded = voidforge_rules::load(&rules_dir().join("test_extra")).unwrap();
+    let body = voidforge_server::rules_view::body(&loaded.catalog, &loaded.hash).unwrap();
+    let pretty = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&serde_json::from_slice::<Value>(&body).unwrap()).unwrap()
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../voidforge-web/tests/fixtures/rules_test_extra.json");
+    if std::env::var_os("VOIDFORGE_BLESS").is_some() {
+        std::fs::write(&fixture, &pretty).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&fixture).unwrap_or_default(),
+        pretty,
+        "rerun with VOIDFORGE_BLESS=1 to rewrite {}",
+        fixture.display()
     );
 }

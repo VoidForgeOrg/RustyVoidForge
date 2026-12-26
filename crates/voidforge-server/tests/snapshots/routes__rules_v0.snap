@@ -15,7 +15,7 @@ expression: want
         "description": "",
         "name": "Drill",
         "order": 10,
-        "plural": "Drill",
+        "plural": "Drills",
         "short": "Drill"
       },
       "role": {
@@ -36,7 +36,7 @@ expression: want
         "description": "",
         "name": "Refinery",
         "order": 20,
-        "plural": "Refinery",
+        "plural": "Refineries",
         "short": "Refinery"
       },
       "role": {
@@ -61,7 +61,7 @@ expression: want
         "description": "",
         "name": "Shipyard",
         "order": 30,
-        "plural": "Shipyard",
+        "plural": "Shipyards",
         "short": "Shipyard"
       },
       "role": {

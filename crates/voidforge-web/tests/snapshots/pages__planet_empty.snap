@@ -7,7 +7,7 @@ expression: pretty(body)
 <title>Planet #9 – Voidforge</title></head>
 <body>
 <nav>
-<p><strong>Voidforge</strong> <a href="/">Home</a> · <a href="/fleets">Fleets</a> · <a href="/universe">Universe</a> · <a href="/leaderboard">Leaderboard</a> · You: <span title="01890a5d-ac96-774b-bcce-b302099a8057">player 099a8057</span> · score 42</p></nav>
+<p><strong>Voidforge</strong> <a href="/">Home</a> · <a href="/fleets">Fleets</a> · <a href="/universe">Universe</a> · <a href="/leaderboard">Leaderboard</a> · <a href="/catalog">Catalog</a> · You: <span title="01890a5d-ac96-774b-bcce-b302099a8057">player 099a8057</span> · score 42</p></nav>
 <p>Logged in as <strong>alice</strong>.</p>
 <form method="post" action="/logout"><button type="submit">Log out</button></form>
 <hr>
