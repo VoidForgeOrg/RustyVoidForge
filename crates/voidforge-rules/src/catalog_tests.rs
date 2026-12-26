@@ -1101,13 +1101,15 @@ fn guide_blocks(heading: &str) -> Vec<String> {
         .collect()
 }
 
-/// R1-1 on #105: the guide's recipe, done literally to a copy of `rules/main/`, gives a set that
-/// passes rules-check and runs, with the new kinds in it. No test pins main to v0, so `just test`
-/// stays green too (`main_is_a_valid_set_that_runs`).
+/// R1-1 on #105: the guide's recipe, done literally to a copy of `rules/v0/`, the set `rules/main/`
+/// started as, gives a set that passes rules-check and runs, with the new kinds in it. The base is
+/// v0, never main: once Tom has added the guide's kinds to main, adding them again would be a
+/// duplicate id (R2 on #105 at 7497079), and no test reads main's content
+/// (`main_is_a_valid_set_that_runs` checks only that it's valid), so `just test` stays green.
 #[test]
-fn the_guides_examples_added_to_main_make_a_valid_set() {
+fn the_guides_examples_added_to_the_starting_set_make_a_valid_set() {
     let dir = scratch("guide");
-    for entry in std::fs::read_dir(repo().join("rules/main")).unwrap() {
+    for entry in std::fs::read_dir(repo().join("rules/v0")).unwrap() {
         let path = entry.unwrap().path();
         std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
     }
@@ -1122,7 +1124,7 @@ fn the_guides_examples_added_to_main_make_a_valid_set() {
         text.push_str(&block);
         std::fs::write(dir.join(file), text).unwrap();
     }
-    let loaded = load(&dir).unwrap_or_else(|e| panic!("the guide's examples on main: {e}"));
+    let loaded = load(&dir).unwrap_or_else(|e| panic!("the guide's examples on v0: {e}"));
     for id in ["hauler", "foundry", "steel"] {
         let id = Id::new(id).unwrap();
         assert!(

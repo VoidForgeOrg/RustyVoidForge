@@ -792,9 +792,9 @@ def extra_walk(web, home, api, issuer, yard, colony):
           body[body.find("<td>Hauler</td>"):][:300])
 
     # Build a Foundry: the planet page offers it with its cost and its recipe's rates, as /rules gives them.
-    check('value="foundry"> Foundry: 200.0 t' in body
-          and " · turns %s t of ingots into %s t of steel per hour" % (
-              t1(recipe["intake_g_per_h"]), t1(recipe["output_g_per_h"])) in body
+    # One option's own label, from its value to its </label>: never text elsewhere on the page.
+    check(re.search(r'value="foundry"> Foundry: 200\.0 t[^<]* · turns %s t of ingots into %s t of steel per hour</label>'
+                    % (re.escape(t1(recipe["intake_g_per_h"])), re.escape(t1(recipe["output_g_per_h"]))), body)
           and recipe["output_g_per_h"] > 0,
           "the planet page offers the Foundry, with its cost and its recipe's rates from /rules",
           body[body.find('value="foundry"'):][:300])
