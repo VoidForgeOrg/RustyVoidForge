@@ -350,6 +350,10 @@ fn div(a: u128, b: u128) -> u128 {
     a.checked_div(b).unwrap_or(0)
 }
 
+/// The balance line when the exact numbers can't be shown: true on every path that reaches it,
+/// so it claims no reason (the lead on #107; 128-bit-scale counts are a known limit, D-095).
+pub(crate) const TOO_LARGE: &str = "balanced: too large to show exactly";
+
 /// A chain's balance (DESIGN §1.3), computed exactly: never clamped (R2 HIGH on #107).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Balance {
@@ -816,9 +820,7 @@ pub fn sheet(c: &Catalog, dir: &str, hash: &str, markdown: bool) -> String {
                 let parts: Vec<String> = ratios.iter().map(|r| hundredths(*r)).collect();
                 format!("balanced (ratios to the first step): {}", parts.join(" : "))
             }
-            Balance::TooLarge => {
-                "balanced: too large to show exactly (the counts pass 128 bits)".to_owned()
-            }
+            Balance::TooLarge => TOO_LARGE.to_owned(),
         };
         if markdown {
             out.push_str(&format!(

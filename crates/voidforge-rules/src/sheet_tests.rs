@@ -302,3 +302,13 @@ fn the_balance_is_the_smallest_exact_counts_for_any_chain() {
 fn gcd(a: i64, b: i64) -> i64 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
+
+/// R2's probe-round-overflow on #107: reduced counts of 1 : 2e18 : 2e36 fit 128 bits, but their
+/// ratios' rounding doesn't. The sheet says only that it can't show them, never why.
+#[test]
+fn a_balance_it_cannot_show_says_so_and_claims_no_reason() {
+    let two_e18: i64 = 2_000_000_000_000_000_000;
+    let steps = [(0, two_e18), (1, two_e18), (1, 1)];
+    assert_eq!(sheet::balanced(&steps), sheet::Balance::TooLarge);
+    assert_eq!(sheet::TOO_LARGE, "balanced: too large to show exactly");
+}
