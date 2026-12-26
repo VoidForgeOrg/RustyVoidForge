@@ -14,6 +14,7 @@ pub mod leaderboard;
 pub mod limit;
 pub mod panics;
 pub mod register;
+pub mod rules_only;
 pub mod rules_view;
 pub mod serve;
 pub mod slow;

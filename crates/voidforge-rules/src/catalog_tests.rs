@@ -286,7 +286,7 @@ fn an_unknown_reference_is_named() {
         "\"10 t/h of gold\"",
     ));
     assert!(
-        message.starts_with("invalid rules: buildings.toml:11: buildings.drill.extractor.extracts: unknown resource \"gold\""),
+        message.starts_with("invalid rules: buildings.toml:12: buildings.drill.extractor.extracts: unknown resource \"gold\""),
         "{message}"
     );
     // An entry moved into a file of its own is named by that file.
@@ -397,7 +397,7 @@ fn alternative_recipes_must_share_their_input() {
     let message = refused(&with_file("more.toml", &format!("{SCRAP}\n{smelter}")));
     assert_eq!(
         message,
-        "invalid rules: iron_ingot is made from iron_ore (by refinery) and scrap (by scrap_smelter); recipes into one resource must share an input (slice 72, RULING-7)\n  buildings.toml:13: buildings.refinery\n  more.toml:6: buildings.scrap_smelter"
+        "invalid rules: iron_ingot is made from iron_ore (by refinery) and scrap (by scrap_smelter); recipes into one resource must share an input (slice 72, RULING-7)\n  buildings.toml:14: buildings.refinery\n  more.toml:6: buildings.scrap_smelter"
     );
 }
 
@@ -547,6 +547,8 @@ fn optional_fields_take_their_documented_defaults() {
     let colony = &c.ships[&Id::new("colony_ship").unwrap()];
     assert_eq!(colony.cargo_capacity_g, 0);
     assert_eq!(colony.display.description, "");
+    // v0's buildings all name a plural since slice 73 PR 3; one left without has none.
+    let c = catalog(&edited("buildings.toml", "plural = \"Drills\"\n", "")).unwrap();
     let drill = &c.buildings[&Id::new("drill").unwrap()];
     assert_eq!(drill.display.plural, None);
 }
@@ -646,8 +648,8 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
     // A building's plural is display text too (QA's LOW-2 on #104, RULING-15).
     let plural = catalog(&edited(
         "buildings.toml",
-        "name = \"Drill\"",
-        "name = \"Drill\"\nplural = \"Drills\"",
+        "plural = \"Drills\"",
+        "plural = \"Drill units\"",
     ))
     .unwrap();
     assert_eq!(
@@ -655,7 +657,7 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
             .display
             .plural
             .as_deref(),
-        Some("Drills")
+        Some("Drill units")
     );
     assert_eq!(
         hash::rules_hash(&plural),
@@ -1161,7 +1163,7 @@ fn a_parse_error_is_one_line_at_its_file_and_line() {
     ));
     assert!(
         message.starts_with(
-            "invalid rules: buildings.toml:15: unknown field `plurl`, expected one of"
+            "invalid rules: buildings.toml:16: unknown field `plurl`, expected one of"
         ),
         "{message}"
     );
@@ -1189,7 +1191,7 @@ fn two_kinds_with_one_name_are_both_named_where_they_are() {
     ));
     assert!(
         message.ends_with(
-            "\n  buildings.toml:4: buildings.drill\n  buildings.toml:13: buildings.refinery"
+            "\n  buildings.toml:4: buildings.drill\n  buildings.toml:14: buildings.refinery"
         ),
         "{message}"
     );
@@ -1226,7 +1228,7 @@ fn a_derived_sets_scaling_refusal_names_the_base_field_and_the_time_scale() {
     assert_eq!(
         message,
         format!(
-            "invalid rules: {}:8: buildings.drill.build_time: 100000 ms does not divide exactly by the time scale 3600\n  {}:7: derive.time_scale",
+            "invalid rules: {}:9: buildings.drill.build_time: 100000 ms does not divide exactly by the time scale 3600\n  {}:7: derive.time_scale",
             file.display(),
             dir.join("v0-fast/rules.toml").display()
         )

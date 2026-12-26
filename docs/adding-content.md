@@ -27,6 +27,10 @@ the web, and CI runs that on every change.
 
    A resource that nothing makes or nothing uses says `nothing`. A cost the homeworld can't pay
    says `never`.
+   **See it in the web:** with the stack up (`just up`), `just catalog` shows every resource,
+   building and ship of `rules/main/` at http://localhost:8081/catalog, in the game's own words,
+   without a universe. It works even after an edit that makes `just serve` refuse your old
+   universe. It uses `just serve`'s ports, so stop one to run the other.
 3. **Test:** `just test`. No test names your new kind or pins `rules/main/` to v0's values; they
    run on v0 and on sets of their own, and check only that `rules/main/` is valid and runs.
 4. **Play it in a fresh universe.** Start the local stack first (`just up`). A universe is pinned

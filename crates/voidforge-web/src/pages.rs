@@ -81,13 +81,16 @@ pub enum Nav {
     Universe,
     /// `/leaderboard`.
     Leaderboard,
+    /// `/catalog` (slice 73 PR 3).
+    Catalog,
 }
 
-const NAV: [(Nav, &str, &str); 4] = [
+const NAV: [(Nav, &str, &str); 5] = [
     (Nav::Home, "/", "Home"),
     (Nav::Fleets, "/fleets", "Fleets"),
     (Nav::Universe, "/universe", "Universe"),
     (Nav::Leaderboard, "/leaderboard", "Leaderboard"),
+    (Nav::Catalog, "/catalog", "Catalog"),
 ];
 
 /// What every page's frame shows: the fast-rules line, and for a logged-in viewer who they are
@@ -272,6 +275,8 @@ pub fn home_logged_out(
             // phase4-ux §10.5: from the catalog, and left out without it.
             @if let Some(n) = names { p { (n.landing_start()) } }
             p { (LANDING_AWAY) }
+            // Slice 73's DESIGN.md §2.1: no number, so phase6-ux §3's rule holds.
+            p { "See every resource, building and ship in the " a href="/catalog" { "catalog" } "." }
             h2 { (LANDING_HOW) }
             p { (LANDING_REGISTER) }
             p {
@@ -1830,6 +1835,91 @@ pub fn internal() -> Markup {
     )
 }
 
+/// The catalog page (slice 73 PR 3, D-096; the slice's DESIGN.md §2): every resource, building
+/// and ship of the rules, read from `/rules` alone. Logged in, the frame shows the navigation
+/// (no `You:` part: the page calls nothing else); logged out, the landing's frame, with Register
+/// and Log in under the tables (`login_href`).
+#[must_use]
+pub fn catalog(frame: Frame<'_>, c: &Catalog, login_href: Option<&str>) -> Markup {
+    let none = |what: &str| html! { p { "No " (what) " in these rules." } };
+    layout(
+        "Catalog",
+        frame,
+        html! {
+            h1 { "Catalog" }
+            p { (c.catalog_intro()) }
+            h2 { "How a new player starts" }
+            p { (c.catalog_start()) " " (c.catalog_planet_points()) }
+            h2 { "Resources" }
+            @if c.resources().next().is_none() {
+                (none("resources"))
+            } @else {
+                table {
+                    thead { tr { th { "Resource" } th { "Storage on each planet" } th { "Points" } th { "Made by" } th { "Used for" } } }
+                    tbody {
+                        @for r in c.resources() {
+                            tr id={ "resource-" (r.id.as_str()) } {
+                                td { (r.names.name) }
+                                td { (format::mass(r.cap_g)) }
+                                td { (c.catalog_resource_points(r)) }
+                                td { (c.catalog_made_by(r)) }
+                                td { (c.catalog_used_for(r)) }
+                            }
+                        }
+                    }
+                }
+            }
+            h2 { "Buildings" }
+            @if c.buildings().next().is_none() {
+                (none("buildings"))
+            } @else {
+                p { (c.catalog_buildings_intro()) }
+                table {
+                    thead { tr { th { "Building" } th { "What it does" } th { "Cost" } th { "Demolition" } th { "Points" } } }
+                    tbody {
+                        @for b in c.buildings() {
+                            tr id={ "building-" (b.id.as_str()) } {
+                                td { (b.names.name) }
+                                td { (c.catalog_building_does(b)) }
+                                td { (c.cost_over(&b.cost, b.build_time_ms, true, true)) }
+                                td { (format::duration(b.demolition_time_ms)) }
+                                td { (format::thousands(b.score)) }
+                            }
+                        }
+                    }
+                }
+            }
+            h2 { "Ships" }
+            @if c.ships().next().is_none() {
+                (none("ships"))
+            } @else {
+                p { (c.catalog_ships_intro()) }
+                table {
+                    thead { tr { th { "Ship" } th { "What it does" } th { "Cost" } th { "Speed" } th { "Points" } } }
+                    tbody {
+                        @for s in c.ships() {
+                            tr id={ "ship-" (s.id.as_str()) } {
+                                td { (s.names.name) }
+                                td { (c.catalog_ship_does(s)) }
+                                td { (c.cost_over(&s.cost, s.build_time_ms, true, true)) }
+                                td { (format::speed(s.speed_du_per_h)) }
+                                td { (format::thousands(s.score)) }
+                            }
+                        }
+                    }
+                }
+            }
+            @if let Some(href) = login_href {
+                p {
+                    a href="/register" { "Register" }
+                    " · Already registered? "
+                    a href=(href) { "Log in" }
+                }
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1908,7 +1998,7 @@ mod tests {
     fn the_navigation_marks_the_current_page() {
         let page = home_logged_in(&login(None), &me(&[7]), false, None, None).into_string();
         assert!(
-            page.contains(r#"<strong>Voidforge</strong> Home · <a href="/fleets">Fleets</a> · <a href="/universe">Universe</a> · <a href="/leaderboard">Leaderboard</a> · You:"#),
+            page.contains(r#"<strong>Voidforge</strong> Home · <a href="/fleets">Fleets</a> · <a href="/universe">Universe</a> · <a href="/leaderboard">Leaderboard</a> · <a href="/catalog">Catalog</a> · You:"#),
             "{page}"
         );
         let out = home_logged_out(None, "/login", false, None).into_string();

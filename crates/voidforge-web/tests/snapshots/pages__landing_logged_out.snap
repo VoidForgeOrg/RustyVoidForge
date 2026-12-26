@@ -11,6 +11,7 @@ expression: pretty(&body)
 <p>A persistent space strategy game: build an empire across a universe of free-floating planets.</p>
 <p>You start with a homeworld whose Drill mines iron ore and whose Refinery turns it into ingots. Spend the ingots on more buildings and a Shipyard, then send Colony Ships to claim new planets, with Cargo Vessels to supply them, because a new colony starts empty.</p>
 <p>The game keeps running while you're away: mines keep mining and fleets keep flying. Your score counts everything you own, and the leaderboard shows where you stand.</p>
+<p>See every resource, building and ship in the <a href="/catalog">catalog</a>.</p>
 <h2>How to start</h2>
 <p>Voidforge is in a closed pre-alpha, so you need an invite to register. Register with your invite, a username, your email address and a password, then log in with the email address and password.</p>
 <p><a href="/register">Register</a> · Already registered? <a href="/login">Log in</a></p></body></html>

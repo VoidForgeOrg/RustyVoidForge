@@ -780,5 +780,7 @@ pub const CARRIERS: &str = "ships with a hold";
 /// §10.3.
 pub const A_SHIPYARD: &str = "a building that builds ships";
 
+mod page;
+
 #[cfg(test)]
 mod tests;

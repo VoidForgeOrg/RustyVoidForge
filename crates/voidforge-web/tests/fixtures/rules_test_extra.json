@@ -1,0 +1,214 @@
+{
+  "buildings": [
+    {
+      "build_time_ms": 10800000,
+      "cost": {
+        "iron_ingot": 150000000
+      },
+      "demolition_time_ms": 3600000,
+      "id": "drill",
+      "names": {
+        "description": "",
+        "name": "Drill",
+        "order": 10,
+        "plural": "Drills",
+        "short": "Drill"
+      },
+      "role": {
+        "kind": "extractor",
+        "rate_g_per_h": 10000000,
+        "resource": "iron_ore"
+      },
+      "score": 100
+    },
+    {
+      "build_time_ms": 14400000,
+      "cost": {
+        "iron_ingot": 250000000
+      },
+      "demolition_time_ms": 3600000,
+      "id": "refinery",
+      "names": {
+        "description": "",
+        "name": "Refinery",
+        "order": 20,
+        "plural": "Refineries",
+        "short": "Refinery"
+      },
+      "role": {
+        "a": 1,
+        "b": 2,
+        "input": "iron_ore",
+        "intake_g_per_h": 8000000,
+        "kind": "converter",
+        "output": "iron_ingot",
+        "output_g_per_h": 16000000
+      },
+      "score": 150
+    },
+    {
+      "build_time_ms": 14400000,
+      "cost": {
+        "iron_ingot": 200000000
+      },
+      "demolition_time_ms": 3600000,
+      "id": "foundry",
+      "names": {
+        "description": "Turns iron ingots into steel.",
+        "name": "Foundry",
+        "order": 25,
+        "plural": "Foundries",
+        "short": "Foundry"
+      },
+      "role": {
+        "a": 2,
+        "b": 1,
+        "input": "iron_ingot",
+        "intake_g_per_h": 10000000,
+        "kind": "converter",
+        "output": "steel",
+        "output_g_per_h": 5000000
+      },
+      "score": 120
+    },
+    {
+      "build_time_ms": 43200000,
+      "cost": {
+        "iron_ingot": 1200000000
+      },
+      "demolition_time_ms": 7200000,
+      "id": "shipyard",
+      "names": {
+        "description": "",
+        "name": "Shipyard",
+        "order": 30,
+        "plural": "Shipyards",
+        "short": "Shipyard"
+      },
+      "role": {
+        "kind": "shipyard",
+        "parallel_builds": 3
+      },
+      "score": 500
+    }
+  ],
+  "homeworld": {
+    "buildings": {
+      "drill": 1,
+      "refinery": 1
+    },
+    "stocks": {
+      "iron_ingot": 1500000000,
+      "iron_ore": 2000000000
+    }
+  },
+  "name": "test_extra",
+  "planet_score": 1000,
+  "resources": [
+    {
+      "cap_g": 10000000000,
+      "id": "iron_ore",
+      "names": {
+        "description": "",
+        "name": "Iron ore",
+        "order": 10,
+        "plural": "Iron ore",
+        "short": "ore"
+      },
+      "score": {
+        "per_g": 10000000,
+        "points": 1
+      }
+    },
+    {
+      "cap_g": 5000000000,
+      "id": "iron_ingot",
+      "names": {
+        "description": "",
+        "name": "Iron ingots",
+        "order": 20,
+        "plural": "Iron ingots",
+        "short": "ingots"
+      },
+      "score": {
+        "per_g": 10000000,
+        "points": 2
+      }
+    },
+    {
+      "cap_g": 2000000000,
+      "id": "steel",
+      "names": {
+        "description": "",
+        "name": "Steel",
+        "order": 30,
+        "plural": "Steel",
+        "short": "steel"
+      },
+      "score": {
+        "per_g": 10000000,
+        "points": 5
+      }
+    }
+  ],
+  "rules_hash": "dc15e6a4fdd1575a42d70f74702392fdadd52f7f1c3a76446eb31fdbee0d876f",
+  "ships": [
+    {
+      "build_time_ms": 36000000,
+      "cargo_capacity_g": 0,
+      "colonizes": true,
+      "cost": {
+        "iron_ingot": 800000000
+      },
+      "id": "colony_ship",
+      "names": {
+        "description": "",
+        "name": "Colony Ship",
+        "order": 10,
+        "plural": "Colony Ships",
+        "short": "Colony Ship"
+      },
+      "score": 400,
+      "speed_du_per_h": 10000
+    },
+    {
+      "build_time_ms": 14400000,
+      "cargo_capacity_g": 500000000,
+      "colonizes": false,
+      "cost": {
+        "iron_ingot": 300000000
+      },
+      "id": "cargo_vessel",
+      "names": {
+        "description": "",
+        "name": "Cargo Vessel",
+        "order": 20,
+        "plural": "Cargo Vessels",
+        "short": "Cargo Vessel"
+      },
+      "score": 150,
+      "speed_du_per_h": 15000
+    },
+    {
+      "build_time_ms": 28800000,
+      "cargo_capacity_g": 2000000000,
+      "colonizes": false,
+      "cost": {
+        "iron_ingot": 900000000,
+        "steel": 100000000
+      },
+      "id": "hauler",
+      "names": {
+        "description": "A slow freighter with a deep hold.",
+        "name": "Hauler",
+        "order": 30,
+        "plural": "Haulers",
+        "short": "Hauler"
+      },
+      "score": 350,
+      "speed_du_per_h": 8000
+    }
+  ],
+  "slots": 8,
+  "version": 0
+}

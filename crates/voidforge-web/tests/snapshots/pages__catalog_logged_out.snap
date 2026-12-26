@@ -1,0 +1,43 @@
+---
+source: crates/voidforge-web/tests/pages.rs
+expression: pretty(&page.body)
+---
+<!DOCTYPE html><html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catalog – Voidforge</title></head>
+<body>
+<h1>Catalog</h1>
+<p>Every resource, building and ship in this game's rules (test_extra, version 0).</p>
+<h2>How a new player starts</h2>
+<p>A homeworld with 8 building slots, a Drill and a Refinery, 2,000.0 t of ore and 1,500.0 t of ingots. Each planet you hold is worth 1,000 points.</p>
+<h2>Resources</h2>
+<table>
+<thead>
+<tr><th>Resource</th><th>Storage on each planet</th><th>Points</th><th>Made by</th><th>Used for</th></tr></thead>
+<tbody>
+<tr id="resource-iron_ore"><td>Iron ore</td><td>10,000.0 t</td><td>1 per 10.0 t held</td><td>Drill</td><td>Refinery</td></tr>
+<tr id="resource-iron_ingot"><td>Iron ingots</td><td>5,000.0 t</td><td>2 per 10.0 t held</td><td>Refinery</td><td>Foundry, and the cost of every building and ship</td></tr>
+<tr id="resource-steel"><td>Steel</td><td>2,000.0 t</td><td>5 per 10.0 t held</td><td>Foundry</td><td>the cost of a Hauler</td></tr></tbody>
+</table>
+<h2>Buildings</h2>
+<p>Each takes one of a planet's 8 slots, from the start of construction until its demolition ends.</p>
+<table>
+<thead>
+<tr><th>Building</th><th>What it does</th><th>Cost</th><th>Demolition</th><th>Points</th></tr></thead>
+<tbody>
+<tr id="building-drill"><td>Drill</td><td>Mines 10.0 t of ore per hour.</td><td>150.0 t of ingots over 3 h (50.0 t/h)</td><td>1 h</td><td>100</td></tr>
+<tr id="building-refinery"><td>Refinery</td><td>Turns 8.0 t of ore into 16.0 t of ingots per hour.</td><td>250.0 t of ingots over 4 h (62.5 t/h)</td><td>1 h</td><td>150</td></tr>
+<tr id="building-foundry"><td>Foundry</td><td>Turns 10.0 t of ingots into 5.0 t of steel per hour. Turns iron ingots into steel.</td><td>200.0 t of ingots over 4 h (50.0 t/h)</td><td>1 h</td><td>120</td></tr>
+<tr id="building-shipyard"><td>Shipyard</td><td>Builds up to 3 ships at once.</td><td>1,200.0 t of ingots over 12 h (100.0 t/h)</td><td>2 h</td><td>500</td></tr></tbody>
+</table>
+<h2>Ships</h2>
+<p>Ships are built at a Shipyard. A fleet flies at its slowest ship's speed and carries the total of its ships' holds.</p>
+<table>
+<thead>
+<tr><th>Ship</th><th>What it does</th><th>Cost</th><th>Speed</th><th>Points</th></tr></thead>
+<tbody>
+<tr id="ship-colony_ship"><td>Colony Ship</td><td>Claims an unowned planet as a colony, and is used up doing it. Carries nothing.</td><td>800.0 t of ingots over 10 h (80.0 t/h)</td><td>10.0 u/h</td><td>400</td></tr>
+<tr id="ship-cargo_vessel"><td>Cargo Vessel</td><td>Carries 500.0 t.</td><td>300.0 t of ingots over 4 h (75.0 t/h)</td><td>15.0 u/h</td><td>150</td></tr>
+<tr id="ship-hauler"><td>Hauler</td><td>Carries 2,000.0 t. A slow freighter with a deep hold.</td><td>900.0 t of ingots and 100.0 t of steel over 8 h (112.5 and 12.5 t/h)</td><td>8.0 u/h</td><td>350</td></tr></tbody>
+</table>
+<p><a href="/register">Register</a> · Already registered? <a href="/login?next=%2Fcatalog">Log in</a></p></body></html>

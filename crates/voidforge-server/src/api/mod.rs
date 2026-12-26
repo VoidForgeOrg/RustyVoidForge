@@ -152,6 +152,45 @@ pub fn router(state: AppState) -> Router {
     .with_state(state)
 }
 
+/// The message of every route `rules-only` doesn't serve (slice 73 PR 3, D-096).
+pub const RULES_ONLY: &str = "This server shows the rules only: start `just serve` to play.";
+
+/// The API of `voidforge-server rules-only` (slice 73 PR 3, D-096): `GET /rules`, `/version`
+/// and `/openapi.json` with `serve`'s own bytes (the same builders, [`crate::rules_view::body`]
+/// and [`version_body`], and the same document), behind the same layers; every other method
+/// path answers 503 `unavailable` with [`RULES_ONLY`]; a wrong method on the three answers 404
+/// `not_found`, as `serve`'s does. A fallback, not one entry per route, so a route added to
+/// [`routes`] can't slip through.
+pub fn rules_only_router(rules: axum::body::Bytes, version: axum::body::Bytes) -> Router {
+    let only = || async {
+        ApiError::new(ErrorCode::Unavailable, RULES_ONLY)
+            .with_cause("rules_only")
+            .into_response()
+    };
+    let json = |bytes: axum::body::Bytes, cache: &'static str| {
+        move || {
+            let bytes = bytes.clone();
+            async move {
+                (
+                    [
+                        (CONTENT_TYPE, HeaderValue::from_static("application/json")),
+                        (CACHE_CONTROL, HeaderValue::from_static(cache)),
+                    ],
+                    bytes,
+                )
+                    .into_response()
+            }
+        }
+    };
+    layered(
+        Router::new()
+            .route("/rules", get(json(rules, "no-cache")))
+            .route("/version", get(json(version, "no-store")))
+            .route("/openapi.json", get(openapi)),
+    )
+    .fallback(only)
+}
+
 /// Each matched route's request span, `api.request` (P5.1, D-064): the method, the route as
 /// declared (`/planets/{id}`, never the path or its query) and the status. Since P7.6a (D-081):
 /// `error.code` on every non-2xx and `error.type` on a 5xx, read from the response's [`Coded`]

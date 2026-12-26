@@ -154,6 +154,7 @@ pub fn app(state: AppState, secure_cookie: bool) -> Router {
         .route("/fleets", get(fleets))
         .route("/universe", get(universe))
         .route("/leaderboard", get(leaderboard))
+        .route("/catalog", get(catalog_page))
         .route("/act", post(act))
         .route("/version", get(version))
         .route(
@@ -575,6 +576,45 @@ async fn home(State(s): State<AppState>, session: Session, uri: Uri) -> Response
         Err(e) => {
             let frame = frame(fast, &viewer, Some(Nav::Home));
             failed(&s, &session, frame, &e, Fill::default(), "/").await
+        }
+    }
+}
+
+/// The catalog (slice 73 PR 3, D-096; DESIGN.md §2): `/rules` alone, for anyone. A current
+/// login gets the logged-in frame; none, or an expired one, the landing's frame with Log in
+/// returning here. It takes no one-shot notice and changes no session. A failed `/rules` is the
+/// page retry (§5.5), as for every page that names kinds (§10.3).
+#[tracing::instrument(name = "web.catalog", skip_all)]
+async fn catalog_page(State(s): State<AppState>, session: Session, uri: Uri) -> Response {
+    let here = here(&uri);
+    let login = match session.get::<LoggedIn>(LOGIN_KEY).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!(error = %e, "reading the session failed");
+            return internal();
+        }
+    };
+    let Some(now) = oidc::unix_now() else {
+        return internal();
+    };
+    let login = login.filter(|l| now < l.exp);
+    let rules = rules(&s).await;
+    let fast = is_fast(rules.as_ref().ok());
+    let frame = Frame {
+        fast,
+        login: login.as_ref(),
+        me: None,
+        nav: login.as_ref().map(|_| Nav::Catalog),
+        banner: None,
+    };
+    match rules {
+        Ok(c) => {
+            let href = login.is_none().then(|| login_href(&here));
+            page(StatusCode::OK, pages::catalog(frame, &c, href.as_deref()))
+        }
+        Err(e) => {
+            tracing::warn!(error = ?e, "GET /rules failed: the catalog can't be shown");
+            failed(&s, &session, frame, &e, Fill::default(), &here).await
         }
     }
 }

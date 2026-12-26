@@ -3,6 +3,7 @@
 
 [buildings.drill]
 name = "Drill"
+plural = "Drills"
 order = 10
 cost = { iron_ingot = "150 t" }
 build_time = "3 h"
@@ -12,6 +13,7 @@ extractor = { extracts = "10 t/h of iron_ore" }
 
 [buildings.refinery]
 name = "Refinery"
+plural = "Refineries"
 order = 20
 cost = { iron_ingot = "250 t" }
 build_time = "4 h"
@@ -21,6 +23,7 @@ converter = { recipe = "1 iron_ore -> 2 iron_ingot", speed = "8 t/h of iron_ore"
 
 [buildings.shipyard]
 name = "Shipyard"
+plural = "Shipyards"
 order = 30
 cost = { iron_ingot = "1,200 t" }
 build_time = "12 h"

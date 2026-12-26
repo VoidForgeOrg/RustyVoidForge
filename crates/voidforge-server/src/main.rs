@@ -91,6 +91,20 @@ enum Command {
     /// and on SIGINT or SIGTERM drains and stops with a final snapshot.
     #[command(after_help = SERVE_EXIT_CODES)]
     Serve(ServeArgs),
+    /// Serves only a rule set's `GET /rules`, `/version` and `/openapi.json`, with no universe or
+    /// database; every other route answers 503 (slice 73 PR 3, D-096; `just catalog`). Stops on
+    /// SIGINT or SIGTERM.
+    #[command(
+        after_help = "Exit codes:\n  0  stopped by SIGINT or SIGTERM\n  1  the set was refused, or the bind failed\n  2  usage"
+    )]
+    RulesOnly {
+        /// The rule set directory (for example rules/main), or an exact legacy file (D-088).
+        #[arg(long)]
+        rules: PathBuf,
+        /// Where to listen.
+        #[arg(long, default_value = serve::DEFAULT_BIND)]
+        bind: std::net::SocketAddr,
+    },
     /// For a container's healthcheck (P5.2, D-065): GET `--url` (serve's /openapi.json), bounded
     /// at 2 s; exit 0 only on a 200 whose body is JSON, otherwise 1 with the reason on stderr. It
     /// starts no telemetry, so a check every few seconds exports nothing and never waits on a
@@ -175,6 +189,12 @@ fn main() -> ExitCode {
         }
         // serve owns its whole exit: the span, the bounded flush and the process exit (P7.3, D-078).
         Command::Serve(args) => serve::run(&args, &telemetry),
+        Command::RulesOnly { rules, bind } => {
+            let span = tracing::info_span!("rules_only", binary = SERVICE);
+            let exit =
+                span.in_scope(|| voidforge_server::rules_only::run(&rules, bind, &telemetry));
+            (span, exit)
+        }
         Command::Health { .. } => unreachable!("health returned before telemetry started"),
         Command::TelemetryCheck => {
             let span = tracing::info_span!("telemetry_check", binary = SERVICE);

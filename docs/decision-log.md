@@ -2978,3 +2978,26 @@ Each entry records its date, the package that made it, the decision, the reasons
   - a `90 min` build time;
   - the ratio fallback.
 - Where it's recorded: `crates/voidforge-rules/src/{sheet.rs,sheet_tests.rs,bin/rules-show.rs}`, the justfile, docs/adding-content.md step 2.
+
+### D-096: the catalog in the web, without a universe (slice 73 PR 3)
+
+- Date and package: 2026-12-26, slice 73 PR 3 (mission voidforge-mvp, slice 73-content-tooling; SPEC "the catalog is visible in the web client without starting a game"). The page layout is dev-design's, in the slice's DESIGN.md §2. orch-advisor agreed the server shape on 26 Dec (slices/73-content-tooling/rules-only-proposal.md).
+- Decision:
+  - **`/catalog`** shows every resource, building and ship of the loaded rules in the game's words (§10) and formatting (§3):
+    - an intro naming the set and version;
+    - "How a new player starts";
+    - three tables, rows in §10.1 order, each row anchored `resource-{id}`, `building-{id}` and `ship-{id}` for later links.
+    It reads `/rules` alone, for anyone. Logged in, the frame names Catalog in the navigation, which now lists it after Leaderboard; logged out, it's the landing's frame, with Register and Log in. A failed `/rules` is the page retry. The landing gains one line, "See every resource, building and ship in the catalog.", with no number (phase6-ux §3).
+  - **Building plurals in `rules/v0`, `rules/main` and `rules/test_extra`:** Drills, Refineries, Shipyards. They're display-only, so no rules hash changes. A default plural (the name) would make "2 Refinery" in the start sentence and the game's count lines.
+  - **`voidforge-server rules-only --rules <set> [--bind]`** has no database, no host and no token verifier.
+    - It serves `GET /rules`, `/version` and `/openapi.json` with `serve`'s own builders and document, behind the same layers.
+    - Every other path answers 503 `unavailable`, cause `rules_only`, through a fallback, so a new route can't slip through. It's the existing code, so the wire contract doesn't change, and the web shows its usual page retry.
+    - A wrong method on the three answers 404, as in `serve`.
+    - Exit codes: a refused set exits 1 with rules-check's file:line, a busy port exits 1 naming `just serve` or another `just catalog`, and SIGINT or SIGTERM exits 0.
+  - **`just catalog [set]`** (`rules/main` by default) checks dex (`just up`) and both ports first, runs rules-only on 8080 and the web on 8081, and prints the URL. It uses serve's ports, one or the other, as orch-advisor agreed: after an edit, serve refuses the old universe anyway.
+- Tested by effect:
+  - **The web:** test_extra's whole page, row by row against DESIGN §2.2, logged out, with a snapshot; logged in, with the navigation and no game call; the retry on a failed `/rules`; the landing's link.
+  - **The server, through the binary on port 0:** `/rules` byte for byte as `rules_view::body`; `/openapi.json` as the document; every other declared route, and an unknown one, 503 `unavailable`; a refused set at file:line; a busy port named; SIGTERM exits 0.
+  - **The fixture:** the web's test_extra fixture is checked against the server's answer.
+  - **CI's e2e job:** `catalog-check.sh` runs rules-only and the web on ports the OS picks, against the real dex, and reads test_extra's Foundry and Hauler rows through `/catalog`.
+- Where it's recorded: `crates/voidforge-web/src/{catalog/page.rs,pages.rs,routes.rs}`, `crates/voidforge-server/src/{rules_only.rs,api/mod.rs,main.rs}`, `.github/scripts/{catalog.sh,catalog-check.sh}`, the justfile, the CI workflow, docs/adding-content.md step 2.

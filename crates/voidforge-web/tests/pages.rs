@@ -1449,7 +1449,7 @@ async fn the_leaderboard_marks_you_and_shares_tied_ranks() {
     );
     has(
         body,
-        r#"<a href="/universe">Universe</a> · Leaderboard · You:"#,
+        r#"<a href="/universe">Universe</a> · Leaderboard · <a href="/catalog">Catalog</a> · You:"#,
     );
     insta::assert_snapshot!("leaderboard", pretty(body));
 
@@ -1660,4 +1660,94 @@ async fn logged_out_home_is_the_landing_page() {
         assert!(line < h1, "{notice:?} is above the h1:\n{}", pretty(&body));
         insta::assert_snapshot!(name, pretty(&body));
     }
+}
+
+// --- The catalog (slice 73 PR 3, D-096; the slice's DESIGN.md §2) ---
+
+/// `rules/test_extra` as the server answers `/rules` (kept byte for byte by the server's
+/// `the_webs_test_extra_fixture_is_the_servers_answer`).
+fn test_extra_rules() -> Value {
+    serde_json::from_str(include_str!("fixtures/rules_test_extra.json")).unwrap()
+}
+
+/// Logged out, `/catalog` is DESIGN §2.2's page in the landing's frame, from `/rules` alone, and
+/// makes no session.
+#[tokio::test]
+async fn the_catalog_shows_every_kind_to_anyone() {
+    let w = World::start().await;
+    *w.api.rules.lock().unwrap() = Reply::json(StatusCode::OK, &test_extra_rules());
+    let mut b = w.browser();
+    let from = count(&w);
+    let page = b.get("/catalog").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(reads_since(&w, from), reads(&["/rules"]));
+    assert_eq!(b.cookie, None, "the catalog made a session");
+    for want in [
+        "<title>Catalog – Voidforge</title>",
+        "<h1>Catalog</h1>",
+        "<p>Every resource, building and ship in this game's rules (test_extra, version 0).</p>",
+        "<h2>How a new player starts</h2>",
+        "<p>A homeworld with 8 building slots, a Drill and a Refinery, 2,000.0 t of ore and 1,500.0 t of ingots. Each planet you hold is worth 1,000 points.</p>",
+        r#"<tr id="resource-iron_ore"><td>Iron ore</td><td>10,000.0 t</td><td>1 per 10.0 t held</td><td>Drill</td><td>Refinery</td></tr>"#,
+        r#"<tr id="resource-iron_ingot"><td>Iron ingots</td><td>5,000.0 t</td><td>2 per 10.0 t held</td><td>Refinery</td><td>Foundry, and the cost of every building and ship</td></tr>"#,
+        r#"<tr id="resource-steel"><td>Steel</td><td>2,000.0 t</td><td>5 per 10.0 t held</td><td>Foundry</td><td>the cost of a Hauler</td></tr>"#,
+        "<p>Each takes one of a planet's 8 slots, from the start of construction until its demolition ends.</p>",
+        r#"<tr id="building-drill"><td>Drill</td><td>Mines 10.0 t of ore per hour.</td><td>150.0 t of ingots over 3 h (50.0 t/h)</td><td>1 h</td><td>100</td></tr>"#,
+        r#"<tr id="building-refinery"><td>Refinery</td><td>Turns 8.0 t of ore into 16.0 t of ingots per hour.</td><td>250.0 t of ingots over 4 h (62.5 t/h)</td><td>1 h</td><td>150</td></tr>"#,
+        r#"<tr id="building-foundry"><td>Foundry</td><td>Turns 10.0 t of ingots into 5.0 t of steel per hour. Turns iron ingots into steel.</td><td>200.0 t of ingots over 4 h (50.0 t/h)</td><td>1 h</td><td>120</td></tr>"#,
+        r#"<tr id="building-shipyard"><td>Shipyard</td><td>Builds up to 3 ships at once.</td><td>1,200.0 t of ingots over 12 h (100.0 t/h)</td><td>2 h</td><td>500</td></tr>"#,
+        "<p>Ships are built at a Shipyard. A fleet flies at its slowest ship's speed and carries the total of its ships' holds.</p>",
+        r#"<tr id="ship-colony_ship"><td>Colony Ship</td><td>Claims an unowned planet as a colony, and is used up doing it. Carries nothing.</td><td>800.0 t of ingots over 10 h (80.0 t/h)</td><td>10.0 u/h</td><td>400</td></tr>"#,
+        r#"<tr id="ship-cargo_vessel"><td>Cargo Vessel</td><td>Carries 500.0 t.</td><td>300.0 t of ingots over 4 h (75.0 t/h)</td><td>15.0 u/h</td><td>150</td></tr>"#,
+        r#"<tr id="ship-hauler"><td>Hauler</td><td>Carries 2,000.0 t. A slow freighter with a deep hold.</td><td>900.0 t of ingots and 100.0 t of steel over 8 h (112.5 and 12.5 t/h)</td><td>8.0 u/h</td><td>350</td></tr>"#,
+        r#"<a href="/register">Register</a> · Already registered? <a href="/login?next=%2Fcatalog">Log in</a>"#,
+    ] {
+        has(&page.body, want);
+    }
+    lacks(&page.body, "<nav>");
+    lacks(&page.body, "Fast test rules");
+    insta::assert_snapshot!("catalog_logged_out", pretty(&page.body));
+}
+
+/// Logged in, the frame's navigation names Catalog as the page, with no `You:` part (no game
+/// call), and no Register line.
+#[tokio::test]
+async fn the_catalog_logged_in_is_in_the_navigation() {
+    let w = World::start().await;
+    let mut b = w.browser();
+    b.login().await;
+    let from = count(&w);
+    let page = b.get("/catalog").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(reads_since(&w, from), reads(&["/rules"]));
+    has(
+        &page.body,
+        r#"<a href="/leaderboard">Leaderboard</a> · Catalog</p>"#,
+    );
+    lacks(&page.body, "You:");
+    lacks(&page.body, r#"<a href="/register">"#);
+    has(
+        &page.body,
+        "<p>A homeworld with 8 building slots, a Drill and a Refinery, 2,000.0 t of ore and 1,500.0 t of ingots. Each planet you hold is worth 1,000 points.</p>",
+    );
+    // Every other page links it.
+    has(
+        &b.get("/leaderboard").await.body,
+        r#"<a href="/catalog">Catalog</a>"#,
+    );
+}
+
+/// A failed `/rules` is the page retry (§5.5); the landing links the catalog with no number.
+#[tokio::test]
+async fn the_catalog_without_rules_is_the_retry_page_and_the_landing_links_it() {
+    let w = World::start().await;
+    let mut b = w.browser();
+    has(
+        &b.get("/").await.body,
+        r#"<p>See every resource, building and ship in the <a href="/catalog">catalog</a>.</p>"#,
+    );
+    *w.api.rules.lock().unwrap() = Reply::error(503, "unavailable");
+    let page = b.get("/catalog").await;
+    assert_eq!(page.status, 503, "{}", page.body);
+    has(&page.body, "Couldn't load this page");
 }
