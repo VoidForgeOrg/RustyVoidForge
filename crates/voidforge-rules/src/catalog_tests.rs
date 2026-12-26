@@ -547,6 +547,8 @@ fn optional_fields_take_their_documented_defaults() {
     let colony = &c.ships[&Id::new("colony_ship").unwrap()];
     assert_eq!(colony.cargo_capacity_g, 0);
     assert_eq!(colony.display.description, "");
+    // v0's buildings all name a plural since slice 73 PR 3; one left without has none.
+    let c = catalog(&edited("buildings.toml", "plural = \"Drills\"\n", "")).unwrap();
     let drill = &c.buildings[&Id::new("drill").unwrap()];
     assert_eq!(drill.display.plural, None);
 }
@@ -646,8 +648,8 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
     // A building's plural is display text too (QA's LOW-2 on #104, RULING-15).
     let plural = catalog(&edited(
         "buildings.toml",
-        "name = \"Drill\"",
-        "name = \"Drill\"\nplural = \"Drills\"",
+        "plural = \"Drills\"",
+        "plural = \"Drill units\"",
     ))
     .unwrap();
     assert_eq!(
@@ -655,7 +657,7 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
             .display
             .plural
             .as_deref(),
-        Some("Drills")
+        Some("Drill units")
     );
     assert_eq!(
         hash::rules_hash(&plural),

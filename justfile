@@ -1,7 +1,7 @@
 # Voidforge task runner (Technical Plan, Tech stack and CI/CD). The lint, supply-chain and test
 # recipes run the same commands as the CI jobs of the same name, so a red check reproduces here.
 # db-test and migrate arrived with P2.1 (D-034), bless with P2.6 (D-040), replay with P2.7 (D-041), seed and seed-reset with
-# P2.9 (D-043), openapi with P3.1 (D-045), dex-test with P3.2 (D-046), serve with P3.4s (D-050), e2e with P3.6 (D-052), images, images-up, images-down and smoke-images with P5.2 (D-065), nightly-sim, nightly-crash and nightly-golden with P5.3 (D-066), backup-drill with P5.4 (D-067), rules-check with slice 72 (D-088), rules-show with slice 73 PR 2 (D-095), smoke-extra with slice 72 PR 4 (D-093). Recipes appear with the packages that implement them (decision log D-014).
+# P2.9 (D-043), openapi with P3.1 (D-045), dex-test with P3.2 (D-046), serve with P3.4s (D-050), e2e with P3.6 (D-052), images, images-up, images-down and smoke-images with P5.2 (D-065), nightly-sim, nightly-crash and nightly-golden with P5.3 (D-066), backup-drill with P5.4 (D-067), rules-check with slice 72 (D-088), rules-show with slice 73 PR 2 (D-095), smoke-extra with slice 72 PR 4 (D-093), catalog with slice 73 PR 3 (D-096). Recipes appear with the packages that implement them (decision log D-014).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -153,6 +153,12 @@ rules-check *paths:
 # output takes to pay for each kind. Defaults to rules/main; `--markdown` for a GFM version.
 rules-show *args:
     cargo run -q -p voidforge-rules --locked --bin rules-show -- {{args}}
+
+# The web's /catalog for a rule set, with no universe (slice 73 PR 3, D-096): rules-only on 8080 and
+# the web on 8081 (just serve's ports: one or the other), then the URL. Needs dex (`just up`); touches
+# no database. Defaults to rules/main.
+catalog set="rules/main":
+    .github/scripts/catalog.sh {{set}}
 
 # Bootstraps the dev universe in the local stack's voidforge_dev database, never voidforge
 # (decision log D-043): SEED (20261018) and PLAYERS (100) on rules/main/, or RULES=v0 or RULES=fast. Refuses

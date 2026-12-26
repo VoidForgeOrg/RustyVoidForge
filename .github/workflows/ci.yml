@@ -281,6 +281,10 @@ jobs:
         run: .github/scripts/e2e.sh --extra
         env:
           E2E_LOG_DIR: ${{ github.workspace }}/target/e2e/ci-extra
+      - name: The catalog without a universe, rules-only and /catalog (slice 73 PR 3, D-096)
+        run: .github/scripts/catalog-check.sh
+        env:
+          E2E_LOG_DIR: ${{ github.workspace }}/target/e2e/ci-catalog
       - name: Every telemetry-starting binary exports its build on its resource (P7.1, D-076)
         run: |
           SQLX_OFFLINE=true cargo build --locked -p voidforge-server -p voidforge-web -p voidforge-bots -p voidforge-replay
