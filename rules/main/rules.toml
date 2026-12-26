@@ -4,7 +4,7 @@
 #
 # Quantities are unit strings and convert exactly: masses in g, kg or t; durations in ms, s, min,
 # h or d; rates as "10 t/h"; distances in u (world units) and speeds in u/h. Ids are permanent once
-# a universe uses them. docs/adding-content.md (slice 72 PR 4) will be the recipe for adding content.
+# a universe uses them. docs/adding-content.md is the recipe for adding content.
 
 version = 0
 name = "main"

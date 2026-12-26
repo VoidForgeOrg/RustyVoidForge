@@ -632,6 +632,25 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
         base,
         "a copy edit never changes the hash"
     );
+    // A building's plural is display text too (QA's LOW-2 on #104, RULING-15).
+    let plural = catalog(&edited(
+        "buildings.toml",
+        "name = \"Drill\"",
+        "name = \"Drill\"\nplural = \"Drills\"",
+    ))
+    .unwrap();
+    assert_eq!(
+        plural.buildings[&Id::new("drill").unwrap()]
+            .display
+            .plural
+            .as_deref(),
+        Some("Drills")
+    );
+    assert_eq!(
+        hash::rules_hash(&plural),
+        base,
+        "a plural never changes the hash"
+    );
     let reordered = catalog(&edited("buildings.toml", "order = 30", "order = 5")).unwrap();
     assert_eq!(hash::rules_hash(&reordered), base);
     let faster = catalog(&edited(
@@ -647,9 +666,6 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
     );
     let versioned = catalog(&edited("rules.toml", "version = 0", "version = 7")).unwrap();
     assert_ne!(hash::rules_hash(&versioned), base);
-    // main is v0 under another name: the same gameplay, the same hash.
-    let main = dir::load_catalog(&repo().join("rules/main")).unwrap();
-    assert_eq!(hash::rules_hash(&main), base);
 }
 
 #[test]
@@ -723,7 +739,10 @@ fn every_set_under_rules_is_valid_and_runs_today() {
         }
     }
     seen.sort();
-    assert_eq!(seen, ["main", "v0", "v0-fast"]);
+    assert_eq!(
+        seen,
+        ["main", "test_extra", "test_extra_fast", "v0", "v0-fast"]
+    );
 }
 
 #[test]
@@ -1033,4 +1052,88 @@ fn a_dangling_link_in_a_set_is_refused() {
         "{message}"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// --- rules/test_extra/: docs/adding-content.md's proof (slice 72 PR 4, D-093) ---
+
+#[test]
+fn test_extra_is_v0_plus_one_resource_one_building_and_one_ship() {
+    let mut extra = dir::load_catalog(&repo().join("rules/test_extra")).unwrap();
+    let steel = extra.resources.remove(&Id::new("steel").unwrap()).unwrap();
+    let foundry = extra
+        .buildings
+        .remove(&Id::new("foundry").unwrap())
+        .unwrap();
+    let hauler = extra.ships.remove(&Id::new("hauler").unwrap()).unwrap();
+    let mut v0 = v0_catalog();
+    v0.name = "test_extra".to_owned();
+    assert_eq!(extra, v0, "everything else is v0's, value for value");
+    assert_eq!(steel.display.name, "Steel");
+    assert_eq!(foundry.display.plural.as_deref(), Some("Foundries"));
+    assert!(matches!(
+        foundry.role,
+        catalog::Role::Converter { ref input, ref output, .. }
+            if input.as_str() == "iron_ingot" && output.as_str() == "steel"
+    ));
+    assert_eq!(
+        hauler.cost.keys().map(Id::as_str).collect::<Vec<_>>(),
+        ["iron_ingot", "steel"],
+        "a cost in two resources"
+    );
+    // Both sets run on the engine, the fast one derived exactly.
+    for set in ["rules/test_extra", "rules/test_extra_fast"] {
+        let c = dir::load_catalog(&repo().join(set)).unwrap();
+        engine_rules(&c).unwrap_or_else(|e| panic!("{set}: {e}"));
+    }
+}
+
+/// The ```toml blocks of a section of docs/adding-content.md, the one headed `## {heading}`.
+fn guide_blocks(heading: &str) -> Vec<String> {
+    let guide = std::fs::read_to_string(repo().join("docs/adding-content.md")).unwrap();
+    let section = guide
+        .split("\n## ")
+        .find(|s| s.starts_with(heading))
+        .unwrap_or_else(|| panic!("the guide has a `## {heading}` section"));
+    section
+        .split("```toml\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap().to_owned())
+        .collect()
+}
+
+/// R1-1 on #105: the guide's recipe, done literally to a copy of `rules/v0/`, the set `rules/main/`
+/// started as, gives a set that passes rules-check and runs, with the new kinds in it. The base is
+/// v0, never main: once Tom has added the guide's kinds to main, adding them again would be a
+/// duplicate id (R2 on #105 at 7497079), and no test reads main's content
+/// (`main_is_a_valid_set_that_runs` checks only that it's valid), so `just test` stays green.
+#[test]
+fn the_guides_examples_added_to_the_starting_set_make_a_valid_set() {
+    let dir = scratch("guide");
+    for entry in std::fs::read_dir(repo().join("rules/v0")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+    }
+    for (heading, file) in [
+        ("A ship", "ships.toml"),
+        ("A building", "buildings.toml"),
+        ("A resource", "resources.toml"),
+    ] {
+        let block = guide_blocks(heading).remove(0);
+        let mut text = std::fs::read_to_string(dir.join(file)).unwrap();
+        text.push('\n');
+        text.push_str(&block);
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let loaded = load(&dir).unwrap_or_else(|e| panic!("the guide's examples on v0: {e}"));
+    for id in ["hauler", "foundry", "steel"] {
+        let id = Id::new(id).unwrap();
+        assert!(
+            loaded.catalog.ships.contains_key(&id)
+                || loaded.catalog.buildings.contains_key(&id)
+                || loaded.catalog.resources.contains_key(&id),
+            "{id} is in the set"
+        );
+    }
+    engine_rules(&loaded.catalog).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

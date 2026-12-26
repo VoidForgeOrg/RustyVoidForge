@@ -1,0 +1,35 @@
+# Rules v0's ships. A colonizer founds a colony and is consumed on use, so it carries nothing
+# (D-027); a ship without `cargo_capacity` carries nothing either.
+
+[ships.colony_ship]
+name = "Colony Ship"
+plural = "Colony Ships"
+order = 10
+cost = { iron_ingot = "800 t" }
+build_time = "10 h"
+speed = "10 u/h"
+score = 400
+colonizes = true
+
+[ships.cargo_vessel]
+name = "Cargo Vessel"
+plural = "Cargo Vessels"
+order = 20
+cost = { iron_ingot = "300 t" }
+build_time = "4 h"
+speed = "15 u/h"
+cargo_capacity = "500 t"
+score = 150
+
+# Test-only: a third ship, the Hauler of docs/adding-content.md's worked example, with a cost in
+# two resources.
+[ships.hauler]
+name = "Hauler"
+plural = "Haulers"
+description = "A slow freighter with a deep hold."
+order = 30
+cost = { iron_ingot = "900 t", steel = "100 t" }
+build_time = "8 h"
+speed = "8 u/h"
+cargo_capacity = "2,000 t"
+score = 350

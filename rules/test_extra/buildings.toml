@@ -1,0 +1,42 @@
+# Rules v0's buildings. Each has exactly one role: extractor, converter or shipyard. A cost is
+# drawn evenly over the build time, so it must be an exact whole number of grams per hour.
+
+[buildings.drill]
+name = "Drill"
+order = 10
+cost = { iron_ingot = "150 t" }
+build_time = "3 h"
+demolition_time = "1 h"
+score = 100
+extractor = { extracts = "10 t/h of iron_ore" }
+
+[buildings.refinery]
+name = "Refinery"
+order = 20
+cost = { iron_ingot = "250 t" }
+build_time = "4 h"
+demolition_time = "1 h"
+score = 150
+converter = { recipe = "1 iron_ore -> 2 iron_ingot", speed = "8 t/h of iron_ore" }   # makes 16 t/h
+
+[buildings.shipyard]
+name = "Shipyard"
+order = 30
+cost = { iron_ingot = "1,200 t" }
+build_time = "12 h"
+demolition_time = "2 h"
+score = 500
+shipyard = { parallel_builds = 3 }      # up to 3 ships at once
+
+# Test-only: a second converter, the step after the Refinery. It has a plural, which a homeworld
+# with two of them would show ("2 Foundries turn ingots into steel").
+[buildings.foundry]
+name = "Foundry"
+plural = "Foundries"
+description = "Turns iron ingots into steel."
+order = 25
+cost = { iron_ingot = "200 t" }
+build_time = "4 h"
+demolition_time = "1 h"
+score = 120
+converter = { recipe = "2 iron_ingot -> 1 steel", speed = "10 t/h of iron_ingot" }   # makes 5 t/h

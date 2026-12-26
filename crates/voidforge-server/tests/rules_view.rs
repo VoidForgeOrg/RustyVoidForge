@@ -131,6 +131,44 @@ fn v0_fast_differs_from_v0_only_where_its_files_do() {
     }
 }
 
+/// `rules/test_extra/` (slice 72 PR 4, D-093) is v0's answer with Steel, the Foundry and the
+/// Hauler in their places, by hand. The Foundry's plural is its own (QA's LOW-2 on #104).
+#[test]
+fn test_extra_is_v0_with_its_three_kinds_in_place() {
+    let (got, hash) = answer(&rules_dir().join("test_extra"));
+    let mut want = v0(&hash);
+    want["name"] = json!("test_extra");
+    let with_description = |mut n: Value, d: &str| {
+        n["description"] = json!(d);
+        n
+    };
+    want["resources"].as_array_mut().unwrap().push(json!(
+        {"id": "steel", "names": names("Steel", "Steel", "steel", Some(30)),
+            "cap_g": 2_000_000_000_i64, "score": {"points": 5, "per_g": 10_000_000}}
+    ));
+    want["buildings"].as_array_mut().unwrap().insert(
+        2,
+        json!(
+            {"id": "foundry",
+                "names": with_description(names("Foundry", "Foundries", "Foundry", Some(25)),
+                    "Turns iron ingots into steel."),
+                "cost": {"iron_ingot": 200_000_000}, "build_time_ms": 14_400_000,
+                "demolition_time_ms": 3_600_000, "score": 120,
+                "role": {"kind": "converter", "input": "iron_ingot", "a": 2, "output": "steel",
+                    "b": 1, "intake_g_per_h": 10_000_000, "output_g_per_h": 5_000_000}}
+        ),
+    );
+    want["ships"].as_array_mut().unwrap().push(json!(
+        {"id": "hauler",
+            "names": with_description(names("Hauler", "Haulers", "Hauler", Some(30)),
+                "A slow freighter with a deep hold."),
+            "cost": {"iron_ingot": 900_000_000, "steel": 100_000_000}, "build_time_ms": 28_800_000,
+            "speed_du_per_h": 8_000, "cargo_capacity_g": 2_000_000_000_i64, "colonizes": false,
+            "score": 350}
+    ));
+    equal("test_extra", &got, &want);
+}
+
 #[test]
 fn the_answer_is_the_contracts_rules_view() {
     // The body deserializes as the api-types view, whose fields deny anything unknown.
