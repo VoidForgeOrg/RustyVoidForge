@@ -658,16 +658,18 @@ def forms_walk(web, home, api, issuer, user=USER, password=PASSWORD):
         raise Failed("GET /universe listed no unowned neighbour to colonize")
     colony = target.group(1)
 
-    # Assemble both ships with up to 1 t of ingots; the API shows the fleet and its exact cargo.
+    # Assemble both ships with up to 1 t of ingots; the API shows the fleet and its exact cargo. The
+    # form's cargo fields are `cargo_<resource id>`, and a view's cargo lists positive amounts only
+    # (D-092).
     loaded = load(api, token, here, 1_000_000)
     submit(web, here, "assemble_fleet",
-           [("ship", str(ships["colony_ship"])), ("ship", str(ships["cargo_vessel"])), ("ore", ""),
-            ("ingots", tonnes(loaded))],
+           [("ship", str(ships["colony_ship"])), ("ship", str(ships["cargo_vessel"])), ("cargo_iron_ore", ""),
+            ("cargo_iron_ingot", tonnes(loaded))],
            expect="Done: a fleet of 2 ships was assembled at Planet #%s." % home, to="/fleets")
     fleets = api_get(api, token, "/players/me/fleets")["fleets"]
     fleet = next((f for f in fleets if f["state"] == "stationed" and str(f["at_planet_id"]) == home
                   and {s["ship_id"] for s in f["ships"]} == set(ships.values())), None)
-    check(fleet and fleet["cargo"] == {"iron_ore_g": 0, "iron_ingot_g": loaded},
+    check(fleet and fleet["cargo"] == {"iron_ingot": loaded},
           "assemble: the API shows the fleet of both ships carrying exactly the %s t loaded" % tonnes(loaded),
           repr(fleet))
     if not fleet:
@@ -695,10 +697,10 @@ def forms_walk(web, home, api, issuer, user=USER, password=PASSWORD):
     check(ships["cargo_vessel"] in on_roster, "disband: the Cargo Vessel is on the colony's roster")
     carried = load(api, token, "/planets/" + colony, 500_000)
     submit(web, "/planets/" + colony, "assemble_fleet",
-           [("ship", str(ships["cargo_vessel"])), ("ingots", tonnes(carried))], to="/fleets")
+           [("ship", str(ships["cargo_vessel"])), ("cargo_iron_ingot", tonnes(carried))], to="/fleets")
     fleet = next((f for f in api_get(api, token, "/players/me/fleets")["fleets"]
                   if f["state"] == "stationed" and str(f["at_planet_id"]) == colony), None)
-    check(fleet and fleet["cargo"]["iron_ingot_g"] == carried,
+    check(fleet and fleet["cargo"] == {"iron_ingot": carried},
           "assemble at the colony: the %s t loaded is aboard" % tonnes(carried), repr(fleet))
     if not fleet:
         raise Failed("GET /players/me/fleets showed no stationed fleet at the colony, Planet #%s" % colony)
@@ -708,7 +710,7 @@ def forms_walk(web, home, api, issuer, user=USER, password=PASSWORD):
     back = wait_for("the transport arriving home", lambda: next(
         (f for f in api_get(api, token, "/players/me/fleets")["fleets"]
          if f["fleet_id"] == fid and f["state"] == "stationed" and str(f["at_planet_id"]) == home), None), 60)
-    check(back["cargo"] == {"iron_ore_g": 0, "iron_ingot_g": 0},
+    check(back["cargo"] == {},
           "transport: the fleet arrived home and its cargo was unloaded", repr(back))
 
 
