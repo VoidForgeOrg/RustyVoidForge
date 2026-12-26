@@ -852,3 +852,310 @@ pub fn world_back(w: &now::World) -> Result<World, Unmapped> {
         queue: w.queue().clone(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{WorldBuilder, v0_rules};
+
+    const P: PlayerId = PlayerId(7);
+    const FACTORY: Key = Key::from_static("factory");
+    const COAL: Key = Key::from_static("coal");
+
+    /// Every kind maps forward and back to itself; an id outside the table is refused.
+    #[test]
+    fn every_kind_round_trips_and_an_unknown_id_is_unmapped() {
+        for k in [
+            BuildingKind::Drill,
+            BuildingKind::Refinery,
+            BuildingKind::Shipyard,
+        ] {
+            assert_eq!(building_kind_back(building_kind(k)), Ok(k));
+        }
+        for k in [ShipKind::ColonyShip, ShipKind::CargoVessel] {
+            assert_eq!(ship_kind_back(ship_kind(k)), Ok(k));
+        }
+        assert!(building_kind_back(now::BuildingKind(FACTORY)).is_err());
+        assert!(ship_kind_back(now::ShipKind(FACTORY)).is_err());
+        // A building id is not a ship id, nor the reverse.
+        assert!(ship_kind_back(now::ShipKind(v0::DRILL.0)).is_err());
+        assert!(building_kind_back(now::BuildingKind(v0::COLONY_SHIP.0)).is_err());
+    }
+
+    /// Every action, with every mission, round trips; legacy cargo keeps its sign, so a refused
+    /// command is refused again.
+    #[test]
+    fn every_action_round_trips() {
+        let cargo = Cargo {
+            ore_g: -1,
+            ingots_g: 5,
+        };
+        let mut actions = vec![
+            Action::JoinGame,
+            Action::CancelConstruction {
+                building: BuildingId(2),
+            },
+            Action::DemolishBuilding {
+                building: BuildingId(2),
+            },
+            Action::CancelShipBuild {
+                build: ShipBuildId(3),
+            },
+            Action::AssembleFleet {
+                planet: PlanetId(1),
+                ships: BTreeSet::from([ShipId(4), ShipId(5)]),
+                cargo,
+            },
+            Action::RecallFleet { fleet: FleetId(6) },
+            Action::DisbandFleet { fleet: FleetId(6) },
+            Action::TriggerUnload { fleet: FleetId(6) },
+        ];
+        for kind in [
+            BuildingKind::Drill,
+            BuildingKind::Refinery,
+            BuildingKind::Shipyard,
+        ] {
+            actions.push(Action::BuildBuilding {
+                planet: PlanetId(1),
+                kind,
+            });
+        }
+        for kind in [ShipKind::ColonyShip, ShipKind::CargoVessel] {
+            actions.push(Action::QueueShip {
+                shipyard: BuildingId(2),
+                kind,
+            });
+        }
+        for mission in [Mission::Colonize, Mission::Transport, Mission::Move] {
+            actions.push(Action::SendFleet {
+                fleet: FleetId(6),
+                target: PlanetId(9),
+                mission,
+            });
+        }
+        for action in actions {
+            let c = Command { player: P, action };
+            assert_eq!(command_back(&command(&c)), Ok(c));
+        }
+        assert_eq!(cargo_back(&super::cargo(cargo)), Ok(cargo));
+    }
+
+    /// Every event round trips through the catalog's events; cargo of another resource is
+    /// unmapped.
+    #[test]
+    fn every_event_round_trips() {
+        let events = [
+            DomainEvent::BuildingCompleted {
+                planet: PlanetId(1),
+                building: BuildingId(2),
+                kind: BuildingKind::Refinery,
+            },
+            DomainEvent::ShipCompleted {
+                planet: PlanetId(1),
+                shipyard: BuildingId(2),
+                ship: ShipId(3),
+                kind: ShipKind::CargoVessel,
+            },
+            DomainEvent::DemolitionCompleted {
+                planet: PlanetId(1),
+                building: BuildingId(2),
+                kind: BuildingKind::Shipyard,
+            },
+            DomainEvent::FleetArrived {
+                fleet: FleetId(4),
+                planet: PlanetId(1),
+                mission: Mission::Transport,
+            },
+            DomainEvent::PlanetColonized {
+                planet: PlanetId(1),
+                owner: P,
+                fleet: FleetId(4),
+                ship: ShipId(3),
+            },
+            DomainEvent::ColonizationFailed {
+                planet: PlanetId(1),
+                fleet: FleetId(4),
+            },
+            DomainEvent::CargoUnloaded {
+                planet: PlanetId(1),
+                fleet: FleetId(4),
+                cargo: Cargo {
+                    ore_g: 3,
+                    ingots_g: 0,
+                },
+            },
+            DomainEvent::FleetRemoved {
+                fleet: FleetId(4),
+                planet: PlanetId(1),
+            },
+            DomainEvent::FleetReturned {
+                fleet: FleetId(4),
+                planet: PlanetId(1),
+            },
+        ];
+        for e in events {
+            // Forward through the frozen JSON, as the recording holds it, and back.
+            let now: now::DomainEvent = forward_event(&e);
+            assert_eq!(event_back(&now), Ok(e));
+        }
+        let coal = now::DomainEvent::CargoUnloaded {
+            planet: PlanetId(1),
+            fleet: FleetId(4),
+            cargo: now::Cargo::new([(COAL, 1)]),
+        };
+        assert!(event_back(&coal).is_err());
+    }
+
+    /// The catalog's event for a frozen one (the engine makes these; the test builds them).
+    fn forward_event(e: &DomainEvent) -> now::DomainEvent {
+        use now::DomainEvent as E;
+        match *e {
+            DomainEvent::BuildingCompleted {
+                planet,
+                building,
+                kind,
+            } => E::BuildingCompleted {
+                planet,
+                building,
+                kind: building_kind(kind),
+            },
+            DomainEvent::ShipCompleted {
+                planet,
+                shipyard,
+                ship,
+                kind,
+            } => E::ShipCompleted {
+                planet,
+                shipyard,
+                ship,
+                kind: ship_kind(kind),
+            },
+            DomainEvent::DemolitionCompleted {
+                planet,
+                building,
+                kind,
+            } => E::DemolitionCompleted {
+                planet,
+                building,
+                kind: building_kind(kind),
+            },
+            DomainEvent::FleetArrived {
+                fleet,
+                planet,
+                mission,
+            } => E::FleetArrived {
+                fleet,
+                planet,
+                mission,
+            },
+            DomainEvent::PlanetColonized {
+                planet,
+                owner,
+                fleet,
+                ship,
+            } => E::PlanetColonized {
+                planet,
+                owner,
+                fleet,
+                ship,
+            },
+            DomainEvent::ColonizationFailed { planet, fleet } => {
+                E::ColonizationFailed { planet, fleet }
+            }
+            DomainEvent::CargoUnloaded {
+                planet,
+                fleet,
+                cargo: c,
+            } => E::CargoUnloaded {
+                planet,
+                fleet,
+                cargo: cargo(c),
+            },
+            DomainEvent::FleetRemoved { fleet, planet } => E::FleetRemoved { fleet, planet },
+            DomainEvent::FleetReturned { fleet, planet } => E::FleetReturned { fleet, planet },
+        }
+    }
+
+    /// The 31 pre-catalog codes map back by name; the catalog's `unknown_kind` is unmapped.
+    #[test]
+    fn rejections_map_by_code_and_unknown_kind_is_unmapped() {
+        assert_eq!(
+            rejection_back(now_command::Rejection::NotAShipyard),
+            Ok(Rejection::NotAShipyard)
+        );
+        assert_eq!(
+            rejection_back(now_command::Rejection::PlanetNotOwned),
+            Ok(Rejection::PlanetNotOwned)
+        );
+        assert!(rejection_back(now_command::Rejection::UnknownKind).is_err());
+    }
+
+    /// The frozen types read only the legacy shapes: catalog-shaped cargo or kinds in a
+    /// recorded command, event or World are refused, never coerced.
+    #[test]
+    fn the_frozen_types_refuse_the_catalogs_shapes() {
+        let legacy = r#"{"player":7,"action":{"assemble_fleet":{"planet":1,"ships":[4],"cargo":{"ore_g":0,"ingots_g":5}}}}"#;
+        assert!(serde_json::from_str::<Command>(legacy).is_ok());
+        let catalog = r#"{"player":7,"action":{"assemble_fleet":{"planet":1,"ships":[4],"cargo":{"iron_ingot":5}}}}"#;
+        assert!(serde_json::from_str::<Command>(catalog).is_err());
+        let kind = r#"{"player":7,"action":{"build_building":{"planet":1,"kind":"drill"}}}"#;
+        assert!(serde_json::from_str::<Command>(kind).is_err());
+        let event = r#"{"CargoUnloaded":{"planet":1,"fleet":4,"cargo":{"iron_ore":3}}}"#;
+        assert!(serde_json::from_str::<DomainEvent>(event).is_err());
+        let fleet = r#"{"id":4,"owner":7,"ships":[3],"cargo":{"iron_ore":3},"version":0,"state":{"Stationed":{"at":1}}}"#;
+        assert!(serde_json::from_str::<Fleet>(fleet).is_err());
+    }
+
+    /// A World built by the catalog engine maps back and forward to itself; one holding anything
+    /// v0 lacks is unmapped, at the field that holds it.
+    #[test]
+    fn a_world_round_trips_and_anything_beyond_v0_is_unmapped() {
+        let mut b = WorldBuilder::with_rules(v0_rules());
+        let home = b.player(P);
+        b.construction(home, v0::DRILL, 0);
+        let yard = b.building(home, v0::SHIPYARD, now::BuildingState::Operational);
+        b.ship_build(yard, v0::COLONY_SHIP, ShipBuildStatus::Active);
+        b.demolition(home, v0::REFINERY);
+        let w = b.build();
+        let frozen = world_back(&w).unwrap();
+        assert_eq!(world(&frozen).as_ref(), Ok(&w));
+
+        let mut extra = w.clone();
+        let planet = extra.planets.get_mut(&home).unwrap();
+        planet.caps.insert(COAL, 10);
+        assert!(world_back(&extra).unwrap_err().0.contains("caps"));
+        let mut extra = w.clone();
+        let planet = extra.planets.get_mut(&home).unwrap();
+        planet.stocks.insert(COAL, Quantity::new(0, 0, 0));
+        assert!(world_back(&extra).unwrap_err().0.contains("stocks"));
+        let mut missing = w.clone();
+        missing
+            .planets
+            .get_mut(&home)
+            .unwrap()
+            .stocks
+            .remove(&v0::ORE);
+        assert!(world_back(&missing).unwrap_err().0.contains("stocks"));
+        let mut foreign = w.clone();
+        let ship = foreign.ships.values_mut().next();
+        assert!(ship.is_none(), "the builder's world has no ships to rename");
+        foreign.buildings.values_mut().next().unwrap().kind = now::BuildingKind(FACTORY);
+        assert!(world_back(&foreign).unwrap_err().0.contains("factory"));
+
+        let mut two_parts = w.clone();
+        let site = two_parts
+            .buildings
+            .values_mut()
+            .find(|b| matches!(b.state, now::BuildingState::UnderConstruction { .. }))
+            .unwrap();
+        if let now::BuildingState::UnderConstruction { parts } = &mut site.state {
+            parts.insert(v0::ORE, parts[&v0::INGOT]);
+        }
+        assert!(
+            world_back(&two_parts)
+                .unwrap_err()
+                .0
+                .contains("not ingots alone")
+        );
+    }
+}

@@ -800,3 +800,110 @@ fn the_golden_runs_match_their_blessed_manifests() {
             .unwrap_or_else(|e| panic!("{}: {e}", s.name));
     }
 }
+
+/// The step check (§2.7's negative tests): one field of each kind changed in the engine's World
+/// just before a step (a stock's remainder, a timer, a counter, an id order) fails the check at
+/// that step. A dropped field would fail the frozen types; an altered one fails the bytes.
+#[test]
+fn a_change_to_the_engines_world_fails_at_its_step() {
+    let rules = frozen_rules();
+    let want = read("economy-03");
+    let k = want.1.len() / 2;
+    type Tamper = (&'static str, fn(&mut World));
+    let tampers: [Tamper; 4] = [
+        ("a remainder", |w| {
+            let p = w.planets.values_mut().next().unwrap();
+            let q = p.stocks[&voidforge_testkit::v0::ORE];
+            let r = (q.remainder() + 1) % voidforge_core::quantity::MS_PER_HOUR;
+            let q = voidforge_core::quantity::Quantity::from_parts(
+                q.value_g(),
+                q.rate_g_per_h(),
+                r,
+                q.checkpoint_ms(),
+            )
+            .unwrap();
+            p.stocks.insert(voidforge_testkit::v0::ORE, q);
+        }),
+        ("a timer", |w| {
+            let f = w.fleets.values_mut().find_map(|f| match &mut f.state {
+                FleetState::InTransit { arrives_at_ms, .. } => Some(arrives_at_ms),
+                _ => None,
+            });
+            *f.expect("economy-03 has a fleet flying at its middle step") += 1;
+        }),
+        ("a counter", |w| w.next_id += 1),
+        ("an id order", |w| w.homeworld_candidates.reverse()),
+    ];
+    for (what, tamper) in tampers {
+        let got = replay_with(&want.0, &want.1, &rules, |i, w| {
+            if i == k {
+                tamper(w);
+            }
+        });
+        let message = match got {
+            Ok(got) => compare(&want.0.run, &(want.0.clone(), got), &want, want.1.len() - 1)
+                .expect_err(&format!("{what} must be caught")),
+            Err((_, refused)) => refused,
+        };
+        assert!(
+            message.contains(&format!("economy-03 step {k}")),
+            "{what}: {message}"
+        );
+    }
+}
+
+/// A truncated file, or one whose dumps are not the recorded bytes, fails: never read as a
+/// shorter or an equal recording.
+#[test]
+fn a_truncated_or_noncanonical_oracle_file_fails() {
+    let rules = frozen_rules();
+    let text = std::fs::read_to_string(file_for("start-and-build")).unwrap();
+    // Cut inside the last line: that line is not a step.
+    let cut = &text[..text.len() - 20];
+    let last = cut.lines().last().unwrap();
+    assert!(serde_json::from_str::<Recorded>(last).is_err());
+    // The start dump re-serialized with other whitespace: the same World, other bytes.
+    let mut want = read("start-and-build");
+    let value: serde_json::Value = serde_json::from_str(&want.0.start).unwrap();
+    want.0.start = serde_json::to_string_pretty(&value).unwrap();
+    assert!(
+        check(&want, &rules)
+            .unwrap_err()
+            .contains("not its recorded hash")
+    );
+    // A checkpoint dump with its keys in another order.
+    let mut want = read("start-and-build");
+    let d = want.1[0].dump.clone().unwrap();
+    let mut value: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&d).unwrap();
+    let first = value.keys().next().unwrap().clone();
+    let moved = value.remove(&first).unwrap();
+    value.insert(first, moved);
+    want.1[0].dump = Some(serde_json::to_string(&value).unwrap());
+    assert!(check(&want, &rules).unwrap_err().contains("step 0"));
+}
+
+/// Every building state and fleet state passes through the mapping in the recording's own
+/// checkpoint dumps, each compared byte for byte.
+#[test]
+fn the_dumps_hold_every_building_and_fleet_state() {
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..SEEDS {
+        let (header, steps) = read(&format!("economy-{n:02}"));
+        for d in std::iter::once(&header.start).chain(steps.iter().filter_map(|s| s.dump.as_ref()))
+        {
+            for state in [
+                "\"UnderConstruction\"",
+                "\"Operational\"",
+                "\"Demolishing\"",
+                "\"Stationed\"",
+                "\"InTransit\"",
+                "\"Returning\"",
+            ] {
+                if d.contains(state) {
+                    seen.insert(state);
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), 6, "{seen:?}");
+}
