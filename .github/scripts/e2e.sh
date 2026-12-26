@@ -27,9 +27,14 @@
 # `docker run --rm -i` by image ID. Step 6 is then `docker compose stop`, which must end in exit 0.
 # Both images' IDs are printed, and the serve container is checked to run the server image's ID.
 #
+# With --extra (`just smoke-extra`, slice 72 PR 4, D-093) it is the smoke test on
+# rules/test_extra_fast, v0 plus Steel, a Foundry and a Hauler, and the web walk adds step 5d: the
+# new kinds built, carried and shown through the web's forms (web-login.py --extra). It's the
+# proof that docs/adding-content.md's recipe needs no code. Not with --images.
+#
 # E2E_ISSUER (default http://localhost:5556/dex) names the dex to use. Logs go to E2E_LOG_DIR (default target/e2e/<run>): serve.log, bots.log, seed.log,
 # device-login.log, web-login.log and web.log.
-# Usage: e2e.sh [--smoke] [--images]
+# Usage: e2e.sh [--smoke] [--images] [--extra]
 # Exit codes: 0 passed; 1 the scenario failed, or serve didn't stop cleanly; 2 usage;
 # 3 the stack isn't ready (dex without the password grant, Postgres unreachable, serve not ready).
 set -euo pipefail
@@ -52,13 +57,21 @@ sql() { "${psql[@]}" -c "$1" < /dev/null; }
 say() { echo "e2e: $*" >&2; }
 smoke=0
 images=0
+extra=0
 for arg in "$@"; do
     case "$arg" in
         --smoke) smoke=1 ;;
         --images) images=1 ;;
-        *) say "usage: e2e.sh [--smoke] [--images]"; exit 2 ;;
+        --extra) extra=1 smoke=1 rules=rules/test_extra_fast ;;
+        *) say "usage: e2e.sh [--smoke] [--images] [--extra]"; exit 2 ;;
     esac
 done
+if [ "$extra" = 1 ] && [ "$images" = 1 ]; then
+    say "usage: --extra runs the cargo builds, not the images"
+    exit 2
+fi
+extra_args=()
+[ "$extra" = 0 ] || extra_args=(--extra)
 # The images' compose project for this run: never the owner's `voidforge` (D-065).
 images_compose=(docker compose -f deploy/compose.images.yaml -p "voidforge-images-e2e-$$")
 web_secret=voidforge-web-local-test-secret  # TEST-ONLY, from deploy/dex/config*.yaml
@@ -274,7 +287,7 @@ else
     web_args=(--web "$web")
 fi
 if [ "$bots_code" = 0 ]; then
-    python3 .github/scripts/web-login.py "${web_args[@]}" --api "http://$addr" --issuer "$issuer" \
+    python3 .github/scripts/web-login.py "${web_args[@]}" "${extra_args[@]}" --api "http://$addr" --issuer "$issuer" \
         --invite "$VOIDFORGE_REGISTER_INVITE" --log "$log_dir/web.log" 2>&1 | tee "$log_dir/web-login.log"
     web_code=${PIPESTATUS[0]}
 fi
@@ -339,6 +352,12 @@ if [ "$bots_code" = 0 ] && [ "$web_code" = 0 ] \
     say "FAILED: the web walk didn't run to its end (no timing line in $log_dir/web-login.log)"
     exit 1
 fi
+# With --extra, step 5d too: its own timing line, printed only when every check passed.
+if [ "$extra" = 1 ] && [ "$web_code" = 0 ] \
+    && ! grep -q '^ok: the new-kinds walk took ' "$log_dir/web-login.log" 2> /dev/null; then
+    say "FAILED (extra): the new-kinds walk didn't run to its end (no timing line in $log_dir/web-login.log)"
+    exit 1
+fi
 if [ "$bots_code" = 0 ] && [ "$web_code" != 0 ]; then
     if [ "$smoke" = 1 ]; then
         say "FAILED (smoke): the web walk exited $web_code; its log is $log_dir/web-login.log, the web app's $log_dir/web.log"
@@ -368,7 +387,9 @@ if [ "$serve_code" != 0 ]; then
     tail -n 40 "$log_dir/serve.log" >&2
     exit 1
 fi
-if [ "$smoke" = 1 ]; then
+if [ "$extra" = 1 ]; then
+    say "PASSED (extra): the web walk and its new kinds passed on $rules, and serve stopped cleanly; $(grep '^ok: the new-kinds walk took ' "$log_dir/web-login.log")"
+elif [ "$smoke" = 1 ]; then
     say "PASSED (smoke): the web walk passed, and serve stopped cleanly; $(grep '^ok: the smoke walk took ' "$log_dir/web-login.log")"
 else
     say "PASSED: the scenario, the terminal login and the web login passed, and serve stopped cleanly"

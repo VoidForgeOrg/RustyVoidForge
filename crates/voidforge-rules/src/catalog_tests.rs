@@ -632,6 +632,25 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
         base,
         "a copy edit never changes the hash"
     );
+    // A building's plural is display text too (QA's LOW-2 on #104, RULING-15).
+    let plural = catalog(&edited(
+        "buildings.toml",
+        "name = \"Drill\"",
+        "name = \"Drill\"\nplural = \"Drills\"",
+    ))
+    .unwrap();
+    assert_eq!(
+        plural.buildings[&Id::new("drill").unwrap()]
+            .display
+            .plural
+            .as_deref(),
+        Some("Drills")
+    );
+    assert_eq!(
+        hash::rules_hash(&plural),
+        base,
+        "a plural never changes the hash"
+    );
     let reordered = catalog(&edited("buildings.toml", "order = 30", "order = 5")).unwrap();
     assert_eq!(hash::rules_hash(&reordered), base);
     let faster = catalog(&edited(
@@ -723,7 +742,10 @@ fn every_set_under_rules_is_valid_and_runs_today() {
         }
     }
     seen.sort();
-    assert_eq!(seen, ["main", "v0", "v0-fast"]);
+    assert_eq!(
+        seen,
+        ["main", "test_extra", "test_extra_fast", "v0", "v0-fast"]
+    );
 }
 
 #[test]
@@ -1033,4 +1055,37 @@ fn a_dangling_link_in_a_set_is_refused() {
         "{message}"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// --- rules/test_extra/: docs/adding-content.md's proof (slice 72 PR 4, D-093) ---
+
+#[test]
+fn test_extra_is_v0_plus_one_resource_one_building_and_one_ship() {
+    let mut extra = dir::load_catalog(&repo().join("rules/test_extra")).unwrap();
+    let steel = extra.resources.remove(&Id::new("steel").unwrap()).unwrap();
+    let foundry = extra
+        .buildings
+        .remove(&Id::new("foundry").unwrap())
+        .unwrap();
+    let hauler = extra.ships.remove(&Id::new("hauler").unwrap()).unwrap();
+    let mut v0 = v0_catalog();
+    v0.name = "test_extra".to_owned();
+    assert_eq!(extra, v0, "everything else is v0's, value for value");
+    assert_eq!(steel.display.name, "Steel");
+    assert_eq!(foundry.display.plural.as_deref(), Some("Foundries"));
+    assert!(matches!(
+        foundry.role,
+        catalog::Role::Converter { ref input, ref output, .. }
+            if input.as_str() == "iron_ingot" && output.as_str() == "steel"
+    ));
+    assert_eq!(
+        hauler.cost.keys().map(Id::as_str).collect::<Vec<_>>(),
+        ["iron_ingot", "steel"],
+        "a cost in two resources"
+    );
+    // Both sets run on the engine, the fast one derived exactly.
+    for set in ["rules/test_extra", "rules/test_extra_fast"] {
+        let c = dir::load_catalog(&repo().join(set)).unwrap();
+        engine_rules(&c).unwrap_or_else(|e| panic!("{set}: {e}"));
+    }
 }

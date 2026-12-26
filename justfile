@@ -1,7 +1,7 @@
 # Voidforge task runner (Technical Plan, Tech stack and CI/CD). The lint, supply-chain and test
 # recipes run the same commands as the CI jobs of the same name, so a red check reproduces here.
 # db-test and migrate arrived with P2.1 (D-034), bless with P2.6 (D-040), replay with P2.7 (D-041), seed and seed-reset with
-# P2.9 (D-043), openapi with P3.1 (D-045), dex-test with P3.2 (D-046), serve with P3.4s (D-050), e2e with P3.6 (D-052), images, images-up, images-down and smoke-images with P5.2 (D-065), nightly-sim, nightly-crash and nightly-golden with P5.3 (D-066), backup-drill with P5.4 (D-067). Recipes appear with the packages that implement them (decision log D-014).
+# P2.9 (D-043), openapi with P3.1 (D-045), dex-test with P3.2 (D-046), serve with P3.4s (D-050), e2e with P3.6 (D-052), images, images-up, images-down and smoke-images with P5.2 (D-065), nightly-sim, nightly-crash and nightly-golden with P5.3 (D-066), backup-drill with P5.4 (D-067), rules-check with slice 72 (D-088), smoke-extra with slice 72 PR 4 (D-093). Recipes appear with the packages that implement them (decision log D-014).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -233,6 +233,13 @@ smoke-images: images
 # whose CI run includes this walk.
 smoke:
     .github/scripts/e2e.sh --smoke
+
+# The smoke test on rules/test_extra_fast (slice 72 PR 4, D-093): v0 plus Steel, a Foundry and a
+# Hauler, which the web walk also builds, loads, flies and finds on its pages. It proves
+# docs/adding-content.md's recipe end to end with no code. The same needs and owner safety as
+# `smoke`; the CI e2e job runs it after the scenario.
+smoke-extra:
+    .github/scripts/e2e.sh --extra
 
 # The token checks (decision log D-046) and the dex client (P6.2, D-072) against the real dex.
 # Needs the CI dex config, which has the password grant: DEX_CONFIG=config.ci.yaml just up. The

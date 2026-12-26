@@ -26,6 +26,11 @@ does.
                    assemble them with 1 t of ingots, colonize an unowned neighbour, disband
                    there, assemble the Cargo Vessel with 0.5 t, and Transport it home (each load
                    waits until the planet holds twice it, since ship builds drain the ingots)
+  5d new kinds:    with --extra, on rules/test_extra_fast (slice 72 PR 4, D-093): the kinds that
+                   set adds to v0, through the same forms and checked the same way: build a
+                   Foundry, which turns ingots into steel; queue a Hauler, whose cost is ingots
+                   and steel; load it with steel and Transport it to the colony 5c founded. Each
+                   page names them as /rules does (Storage's Steel row, Foundry #n, Hauler #n)
   6  replay:       the same callback again is refused (400), with or without the cookie
   7  tampered:     a callback whose state was changed is refused (400) and logs nobody in
   8  logout:       a GET can't log out; the POST does and says so, and the old cookie is logged
@@ -46,7 +51,7 @@ does.
   12 unreachable:  the web app started against a closed port: a logged-in Home is the retry
                    page at 502 with "Can't reach the game server", never a trace (P4.2)
 
-Usage: web-login.py (--web <voidforge-web> | --web-cmd <command>) --api <url> --issuer <dex issuer> --log <file>
+Usage: web-login.py (--web <voidforge-web> | --web-cmd <command>) --api <url> --issuer <dex issuer> --log <file> [--extra]
   --web-cmd runs the web app through a command prefix, split as a shell would, for example the image
   (P5.2, D-065): --web-cmd 'docker run --rm -i --network host -e VOIDFORGE_WEB_CLIENT_SECRET
   voidforge-web:local'. Only `docker run` attached relays the stop's SIGTERM and returns the
@@ -381,7 +386,10 @@ def run(args):
         # failed check naming its request; the steps after the walk still run (P4.5).
         if homeworld:
             try:
-                forms_walk(web, homeworld.group(1), args.api.rstrip("/"), issuer)
+                yard, colony = forms_walk(web, homeworld.group(1), args.api.rstrip("/"), issuer)
+                # 5d. The new kinds (--extra), from where 5c left off.
+                if args.extra:
+                    extra_walk(web, homeworld.group(1), args.api.rstrip("/"), issuer, yard, colony)
             except Failed as e:
                 fail("the form walk stopped: %s" % e)
 
@@ -597,11 +605,16 @@ def tonnes(g):
     return "%d.%06d" % (g // 1_000_000, g % 1_000_000)
 
 
-def load(api, token, planet, grams):
+def amount(planet, resource):
+    """A planet view's stock of `resource` in grams: none when it isn't listed."""
+    return planet["stocks"].get(resource, {}).get("amount_g", 0)
+
+
+def load(api, token, planet, grams, resource="iron_ingot"):
     """`grams`, once the planet holds twice that, as the API shows it: ship builds drain the
     ingots, and a load of 0 would test nothing (run 2 of P4.4's e2e did exactly that)."""
-    wait_for("%s t of ingots on %s" % (tonnes(2 * grams), planet), lambda:
-             api_get(api, token, planet)["stocks"]["iron_ingot"]["amount_g"] >= 2 * grams, 60)
+    wait_for("%s t of %s on %s" % (tonnes(2 * grams), resource, planet), lambda:
+             amount(api_get(api, token, planet), resource) >= 2 * grams, 60)
     return grams
 
 
@@ -712,6 +725,79 @@ def forms_walk(web, home, api, issuer, user=USER, password=PASSWORD):
          if f["fleet_id"] == fid and f["state"] == "stationed" and str(f["at_planet_id"]) == home), None), 60)
     check(back["cargo"] == {},
           "transport: the fleet arrived home and its cargo was unloaded", repr(back))
+    return yard, colony
+
+
+def extra_walk(web, home, api, issuer, yard, colony):
+    """Step 5d (--extra): rules/test_extra_fast's Steel, Foundry and Hauler through the web's forms,
+    each step checked against the API's JSON as 5c's are, and each page naming them as /rules does
+    (slice 72 PR 4, D-093): the proof that docs/adding-content.md's recipe needs no code."""
+    started = time.monotonic()
+    token = api_token(issuer)
+    me = api_get(api, token, "/players/me")
+    rules = api_get(api, token, "/rules")
+    have = {(key, e["id"]) for key in ("resources", "buildings", "ships") for e in rules[key]}
+    if not {("resources", "steel"), ("buildings", "foundry"), ("ships", "hauler")} <= have:
+        raise Failed("GET /rules has no steel, foundry or hauler: serve isn't on rules/test_extra_fast")
+    here = "/planets/" + home
+
+    # Build a Foundry: the planet page offers it with its cost and what it makes.
+    _, _, body = web.request(WEB + here)
+    check(re.search(r'value="foundry"> Foundry: 200\.0 t[^<]* · turns ([\d,.]+) t of ingots into ([\d,.]+) t of steel per hour',
+                    body),
+          "the planet page offers the Foundry, with its cost and recipe from /rules",
+          body[body.find('value="foundry"'):][:300])
+    submit(web, here, "build_building", [("building_type", "foundry")])
+    foundry = wait_for("the Foundry becoming operational", lambda: next(
+        (b["id"] for b in buildings_of(api_get(api, token, here), "foundry") if b["state"] == "operational"), None))
+    _, _, body = web.request(WEB + here)
+    check('<th scope="row">Foundry #%s</th>' % foundry in body, "the planet page lists Foundry #%s" % foundry)
+
+    # The Foundry makes steel, which Storage shows in its own row.
+    wait_for("steel on the homeworld", lambda: amount(api_get(api, token, here), "steel") > 0, 30)
+    _, _, body = web.request(WEB + here)
+    check(re.search(r'<th scope="row">Steel</th><td>[\d,.]+ t of 2,000\.0 t', body),
+          "the planet page's Storage has a Steel row, capped as /rules says")
+
+    # Queue a Hauler, whose cost is ingots and steel; wait until it's on the roster.
+    check('value="hauler"> Hauler: 900.0 t of ingots and 100.0 t of steel over 8 s' in body,
+          "the Shipyard offers the Hauler, with its two-resource cost")
+    submit(web, here, "queue_ship", [("ship_type", "hauler")], {"shipyard_id": yard})
+
+    def hauler():
+        return next((s["ship_id"] for s in api_get(api, token, here)["roster"]
+                     if s["owner"] == me["player_id"] and s["ship_type"] == "hauler"), None)
+    ship = wait_for("the Hauler on the homeworld's roster", hauler, 150)
+    _, _, body = web.request(WEB + here)
+    check("Hauler #%s (carries 2,000.0 t" % ship in body, "the planet page offers Hauler #%s for a fleet" % ship)
+
+    # Assemble it with steel and Transport it to the colony.
+    carried = load(api, token, here, 10_000_000, "steel")
+    submit(web, here, "assemble_fleet", [("ship", str(ship)), ("cargo_steel", tonnes(carried))], to="/fleets")
+    fleet = next((f for f in api_get(api, token, "/players/me/fleets")["fleets"]
+                  if f["state"] == "stationed" and [s["ship_id"] for s in f["ships"]] == [ship]), None)
+    check(fleet and fleet["cargo"] == {"steel": carried},
+          "assemble: the Hauler carries exactly the %s t of steel loaded" % tonnes(carried), repr(fleet))
+    if not fleet:
+        raise Failed("GET /players/me/fleets showed no stationed fleet of Hauler #%s" % ship)
+    fid = fleet["fleet_id"]
+    _, _, body = web.request(WEB + "/fleets")
+    check(re.search(r"<p>Ships: 1 Hauler \(#%s\)</p>\s*<p>Cargo: %s t of steel \(%s t of 2,000\.0 t capacity\)" % (
+              ship, re.escape("%.1f" % (carried / 1e6)), re.escape("%.1f" % (carried / 1e6))), body),
+          "the Fleets page says the fleet is 1 Hauler carrying the steel",
+          re.sub(r"\s+", " ", body[body.find("Fleet #%s" % fid):])[:400])
+    before = amount(api_get(api, token, "/planets/" + colony), "steel")
+    submit(web, "/fleets", "send_fleet", [("target_planet_id", colony), ("mission", "transport")], {"fleet_id": fid},
+           expect="Done: Fleet #%s left for Planet #%s (Transport)." % (fid, colony), to="/fleets")
+    there = wait_for("the Hauler arriving at the colony", lambda: next(
+        (f for f in api_get(api, token, "/players/me/fleets")["fleets"]
+         if f["fleet_id"] == fid and f["state"] == "stationed" and str(f["at_planet_id"]) == colony), None), 60)
+    check(there["cargo"] == {} and amount(api_get(api, token, "/planets/" + colony), "steel") == before + carried,
+          "transport: the Hauler arrived at the colony and unloaded its steel", repr(there))
+    _, _, body = web.request(WEB + "/planets/" + colony)
+    check('<th scope="row">Steel</th>' in body, "the colony's page has a Steel row")
+    if not failures:
+        ok("the new-kinds walk took %d s (a Foundry, steel, a Hauler and its Transport)" % (time.monotonic() - started))
 
 
 def unreachable(args, issuer, origin, env, secrets_seen):
@@ -851,6 +937,8 @@ def main():
     parser.add_argument("--issuer", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--invite", help="the run's TEST-ONLY registration invite, for step R (P6.4)")
+    parser.add_argument("--extra", action="store_true",
+                        help="step 5d, the new kinds: serve must be on rules/test_extra_fast (slice 72 PR 4)")
     args = parser.parse_args()
     try:
         run(args)

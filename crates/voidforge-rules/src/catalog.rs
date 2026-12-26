@@ -272,6 +272,7 @@ struct ShipyardT {
 #[serde(deny_unknown_fields)]
 struct BuildingT {
     name: String,
+    plural: Option<String>,
     order: Option<i64>,
     description: Option<String>,
     cost: BTreeMap<String, String>,
@@ -631,7 +632,7 @@ fn convert_buildings(
             unreachable!("exactly one role was checked above")
         };
         let building = Building {
-            display: display(b.name, None, None, b.order, b.description),
+            display: display(b.name, None, b.plural, b.order, b.description),
             cost: cost(&file, &format!("{p}.cost"), b.cost)?,
             build_time_ms: field(
                 &file,

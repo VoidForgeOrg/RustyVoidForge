@@ -1,0 +1,6 @@
+# Test-only (slice 72 PR 4, D-093): rules/test_extra/ with an hour of play in a second, as
+# rules/v0-fast/ is to rules/v0/. The e2e's new-kinds walk (`just smoke-extra`) serves it.
+
+version = 1
+name = "test_extra_fast"
+derive = { from = "test_extra", time_scale = 3_600 }
