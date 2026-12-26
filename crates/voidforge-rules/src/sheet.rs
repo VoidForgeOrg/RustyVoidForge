@@ -85,16 +85,13 @@ fn duration(ms: i64) -> String {
     }
 }
 
-/// What a cost of `g` grams over `build_ms` draws each hour (D-022); validation made it exact.
+/// What a cost of `g` grams over `build_ms` draws each hour (D-022): the engine's own rate, which
+/// validation already refused unless it is exact and fits.
 fn draw_g_per_h(g: i64, build_ms: i64) -> i64 {
-    i128::from(g)
-        .checked_mul(i128::from(MS_PER_HOUR))
-        .and_then(|x| x.checked_div(i128::from(build_ms)))
-        .and_then(|x| i64::try_from(x).ok())
-        .unwrap_or(0)
+    voidforge_core::rules::build_rate_g_per_h(g, build_ms).unwrap_or(0)
 }
 
-/// A converter's output per hour from its intake.
+/// A converter's output per hour from its intake; validation refused one beyond 64 bits.
 fn output_g_per_h(intake: i64, a: i64, b: i64) -> i64 {
     crate::catalog::converter_output_g_per_h(intake, a, b).unwrap_or(0)
 }
@@ -353,45 +350,74 @@ fn div(a: u128, b: u128) -> u128 {
     a.checked_div(b).unwrap_or(0)
 }
 
-/// The fewest whole buildings of each step that leave nothing over between steps; when one would
-/// pass 99, the ratios to the first step instead, in hundredths, rounded to nearest.
-pub(crate) fn balanced(steps: &[(i64, i64)]) -> Result<Vec<u128>, Vec<u128>> {
-    // steps: (intake, output) per building; the extractor's intake is 0.
-    // n_k / n_0 = Π out_j / in_(j+1): fractions num/den, kept in lowest terms.
+/// A chain's balance (DESIGN §1.3), computed exactly: never clamped (R2 HIGH on #107).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Balance {
+    /// The fewest whole buildings of each step that leave nothing over between steps.
+    Counts(Vec<u128>),
+    /// A count would pass 99: each step's ratio to the first, in hundredths, rounded to nearest.
+    Ratios(Vec<u128>),
+    /// The exact numbers don't fit 128 bits.
+    TooLarge,
+}
+
+/// The balance of a chain whose steps are `(intake, output)` per building, the extractor's
+/// intake being 0. Every product and quotient is checked; fractions are cross-reduced before
+/// each multiplication, so only a truly huge exact answer is [`Balance::TooLarge`].
+pub(crate) fn balanced(steps: &[(i64, i64)]) -> Balance {
+    exact(steps).unwrap_or(Balance::TooLarge)
+}
+
+fn exact(steps: &[(i64, i64)]) -> Option<Balance> {
+    // n_k / n_0 = Π out_j / in_(j+1), as num/den in lowest terms.
     let mut fracs: Vec<(u128, u128)> = vec![(1, 1)];
     for w in steps.windows(2) {
         let (Some(&(_, out)), Some(&(intake, _))) = (w.first(), w.get(1)) else {
             break;
         };
-        let (n, d) = fracs.last().copied().unwrap_or((1, 1));
-        let num = n.saturating_mul(u128::from(out.unsigned_abs()));
-        let den = d.saturating_mul(u128::from(intake.unsigned_abs().max(1)));
-        let g = gcd(num, den).max(1);
-        fracs.push((div(num, g), div(den, g)));
+        let (n, d) = fracs.last().copied()?;
+        let (mut out, mut intake) = (
+            u128::from(out.unsigned_abs()),
+            u128::from(intake.unsigned_abs()),
+        );
+        if out == 0 || intake == 0 {
+            return None;
+        }
+        // (n·out)/(d·intake), reduced across before multiplying.
+        let g1 = gcd(n, intake);
+        let g2 = gcd(out, d);
+        let (n, d) = (n.checked_div(g1)?, d.checked_div(g2)?);
+        out = out.checked_div(g2)?;
+        intake = intake.checked_div(g1)?;
+        fracs.push((n.checked_mul(out)?, d.checked_mul(intake)?));
     }
-    let lcm = fracs.iter().fold(1_u128, |l, (_, d)| {
-        let g = gcd(l, *d).max(1);
-        div(l, g).saturating_mul(*d)
-    });
-    let counts: Vec<u128> = fracs
+    // The counts: each fraction times the denominators' lcm, then divided by their gcd.
+    let mut lcm: u128 = 1;
+    for (_, d) in &fracs {
+        lcm = lcm.checked_div(gcd(lcm, *d))?.checked_mul(*d)?;
+    }
+    let mut counts = Vec::with_capacity(fracs.len());
+    for (n, d) in &fracs {
+        counts.push(n.checked_mul(lcm.checked_div(*d)?)?);
+    }
+    let g = counts.iter().fold(0, |g, n| gcd(g, *n));
+    let counts: Vec<u128> = counts
         .iter()
-        .map(|(n, d)| n.saturating_mul(div(lcm, *d)))
-        .collect();
-    let g = counts.iter().fold(0, |g, n| gcd(g, *n)).max(1);
-    let counts: Vec<u128> = counts.iter().map(|n| div(*n, g)).collect();
+        .map(|n| n.checked_div(g))
+        .collect::<Option<_>>()?;
     if counts.iter().all(|n| *n <= 99) {
-        Ok(counts)
-    } else {
-        Err(fracs
-            .iter()
-            .map(|(n, d)| {
-                div(
-                    n.saturating_mul(200).saturating_add(*d),
-                    d.saturating_mul(2),
-                )
-            })
-            .collect())
+        return Some(Balance::Counts(counts));
     }
+    // Hundredths of n/d, rounded to nearest: (200·n + d) / 2d.
+    let mut ratios = Vec::with_capacity(fracs.len());
+    for (n, d) in &fracs {
+        ratios.push(
+            n.checked_mul(200)?
+                .checked_add(*d)?
+                .checked_div(d.checked_mul(2)?)?,
+        );
+    }
+    Some(Balance::Ratios(ratios))
 }
 
 /// Hundredths as a decimal, trailing zeros dropped: `98` is `0.98`, `100` is `1`.
@@ -487,8 +513,8 @@ fn homeworld_makes(c: &Catalog) -> BTreeMap<&Id, bool> {
 }
 
 /// How long the homeworld's net output takes to pay `cost`: the slowest resource decides. An hour
-/// or more in tenths of an hour, rounded to nearest; under an hour in whole minutes, or seconds
-/// under a minute, rounded up, so never `0` (dev-design on #107: v0-fast's times are seconds).
+/// or more in tenths of an hour, rounded to nearest; under an hour in minutes and seconds, rounded
+/// up to the second, so never `0` (dev-design on #107: v0-fast's times are seconds).
 fn homeworld_hours(
     names: &Names<'_>,
     cost: &BTreeMap<Id, i64>,
@@ -530,10 +556,10 @@ fn homeworld_hours(
         } else {
             format!("{}.{tenth} h", grouped(whole))
         }
-    } else if g.saturating_mul(60) >= n {
-        format!("{} min", ceil(60))
     } else {
-        format!("{} s", ceil(3_600).max(1))
+        // Whole seconds, rounded up, in the Build column's style: `1 min 15 s`.
+        let secs = i64::try_from(ceil(3_600).max(1)).unwrap_or(i64::MAX);
+        duration(secs.saturating_mul(1_000))
     }
 }
 
@@ -773,7 +799,7 @@ pub fn sheet(c: &Catalog, dir: &str, hash: &str, markdown: bool) -> String {
             }
         }
         let balance = match balanced(&flows) {
-            Ok(counts) => {
+            Balance::Counts(counts) => {
                 let parts: Vec<String> = kinds
                     .iter()
                     .zip(&counts)
@@ -781,9 +807,12 @@ pub fn sheet(c: &Catalog, dir: &str, hash: &str, markdown: bool) -> String {
                     .collect();
                 format!("balanced: {}", parts.join(" : "))
             }
-            Err(ratios) => {
+            Balance::Ratios(ratios) => {
                 let parts: Vec<String> = ratios.iter().map(|r| hundredths(*r)).collect();
                 format!("balanced (ratios to the first step): {}", parts.join(" : "))
+            }
+            Balance::TooLarge => {
+                "balanced: too large to show exactly (the counts pass 128 bits)".to_owned()
             }
         };
         if markdown {

@@ -183,10 +183,13 @@ fn durations_and_masses_are_exact_in_the_authoring_units() {
 fn a_chain_past_99_buildings_shows_ratios_instead() {
     assert_eq!(
         sheet::balanced(&[(0, 10), (8, 16), (10, 5)]),
-        Ok(vec![4, 5, 8])
+        sheet::Balance::Counts(vec![4, 5, 8])
     );
     // 101 t/h mined, 103 t/h taken: 103 : 101 would pass 99.
-    assert_eq!(sheet::balanced(&[(0, 101), (103, 1)]), Err(vec![100, 98]));
+    assert_eq!(
+        sheet::balanced(&[(0, 101), (103, 1)]),
+        sheet::Balance::Ratios(vec![100, 98])
+    );
 }
 
 #[test]
@@ -200,11 +203,37 @@ fn a_fast_sets_homeworld_time_is_never_zero() {
     assert!(drill.ends_with("150 t ingots    10 s"), "{drill}");
     let yard = s.lines().rfind(|l| l.starts_with("Shipyard ")).unwrap();
     assert!(
-        yard.ends_with(" 75 s") || yard.ends_with(" 2 min"),
-        "{yard}"
+        yard.ends_with(" 1 min 15 s"),
+        "75 s, in the Build column's style: {yard}"
     );
     assert!(
         !s.contains(" 0 h") && !s.contains(" 0 s") && !s.contains(" 0 min"),
         "{s}"
     );
+}
+
+/// R2 HIGH on #107: a long chain of near-prime rates once printed a wrong last ratio, because
+/// saturating arithmetic clamped the fraction. Exact or nothing: it now says it can't be shown.
+#[test]
+fn a_balance_beyond_128_bits_is_never_clamped() {
+    let p = [
+        (1_000_000_007, 1_000_000_009),
+        (1_000_000_033, 1_000_000_087),
+        (1_000_000_093, 1_000_000_097),
+        (1_000_000_103, 1_000_000_123),
+        (1_000_000_181, 1_000_000_207),
+    ];
+    let mut steps = vec![
+        (0, 10_000_000),
+        (8_000_000, 16_000_000),
+        (10_000_000, 5_000_000),
+    ];
+    steps.extend(p);
+    assert_eq!(sheet::balanced(&steps), sheet::Balance::TooLarge);
+    // Two of them still fit, and are exact: 5 t/h of steel into C0 at 1,000,000,007 g/h.
+    let short: Vec<(i64, i64)> = steps.iter().copied().take(5).collect();
+    match sheet::balanced(&short) {
+        sheet::Balance::Ratios(r) => assert_eq!(r, vec![100, 125, 200, 1, 1]),
+        other => panic!("{other:?}"),
+    }
 }
