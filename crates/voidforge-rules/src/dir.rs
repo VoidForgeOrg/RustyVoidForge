@@ -108,6 +108,19 @@ pub fn line_in(file: &Path, path: &str) -> Option<usize> {
     crate::locate::line_of(&text, path)
 }
 
+/// Places a catalog error in the files of the set in `dir`, read again: for a refusal found after
+/// parsing, such as a derivation's. When the files no longer read, the error as it was.
+fn placed_in(dir: &Path, e: catalog::CatalogError) -> catalog::CatalogError {
+    let Ok(files) = read_set_files(dir) else {
+        return e;
+    };
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    catalog::placed(e, &borrowed)
+}
+
 /// Names the set's directory, or the file in it, in a catalog error.
 fn located(dir: &Path, mut e: catalog::CatalogError) -> catalog::CatalogError {
     e.file = Some(match e.file.take() {
@@ -144,21 +157,53 @@ pub fn load_catalog_sourced(dir: &Path) -> Result<(Catalog, BTreeMap<String, Pat
                 .parent()
                 .map(|p| p.join(&d.from))
                 .ok_or_else(|| io(dir, "a derived set needs a parent directory"))?;
+            if !base_dir.is_dir() {
+                // Named at the line that names it (QA on #106).
+                let e = catalog::CatalogError {
+                    problem: format!(
+                        "derive.from: there is no set \"{}\" beside this one ({} is not a directory)",
+                        d.from,
+                        base_dir.display()
+                    ),
+                    ..catalog::CatalogError::default()
+                };
+                return Err(Error::Catalog(located(dir, placed_in(dir, e))));
+            }
             let (base, sources) = match parse_dir(&base_dir)? {
                 (Set::Full(c), sources) => (c, sources),
                 (Set::Derived(_), _) => {
-                    return Err(Error::Catalog(catalog::CatalogError {
-                        file: Some(dir.display().to_string()),
+                    let e = catalog::CatalogError {
                         problem: format!(
-                            "derive.from = \"{}\" is itself derived; derive from a full set",
+                            "derive.from: \"{}\" is itself derived; derive from a full set",
                             d.from
                         ),
                         ..catalog::CatalogError::default()
-                    }));
+                    };
+                    return Err(Error::Catalog(located(dir, placed_in(dir, e))));
                 }
             };
-            let derived =
-                catalog::derive(&base, &d).map_err(|e| Error::Catalog(located(dir, e)))?;
+            // A scaling refusal names the base set's field, and the time scale as a second entry
+            // (QA MED-1 on #106).
+            let derived = catalog::derive(&base, &d).map_err(|e| {
+                let e = located(&base_dir, placed_in(&base_dir, e));
+                let mut scale = located(
+                    dir,
+                    placed_in(
+                        dir,
+                        catalog::CatalogError {
+                            problem: "derive.time_scale".into(),
+                            ..catalog::CatalogError::default()
+                        },
+                    ),
+                );
+                let mut e = e;
+                e.entries.push(catalog::Entry {
+                    path: "derive.time_scale".into(),
+                    file: scale.file.take(),
+                    line: scale.line,
+                });
+                Error::Catalog(e)
+            })?;
             Ok((derived, at(&base_dir, sources)))
         }
     }

@@ -425,8 +425,15 @@ pub fn parse_set_sourced(files: &[(&str, &str)]) -> Result<(Set, Sources), Catal
 
 /// Gives a problem, and each entry it lists, its file and line, from the field path it names
 /// (`ships.hauler.cost.steel: …`). A path no file holds keeps what it had.
-fn placed(mut e: CatalogError, files: &[(&str, &str)]) -> CatalogError {
-    let path = e.problem.split([':', ' ']).next().unwrap_or("").to_owned();
+pub(crate) fn placed(mut e: CatalogError, files: &[(&str, &str)]) -> CatalogError {
+    // The leading path, bare or in backticks: `buildings.drill.cost: …`, `` `name` must … ``.
+    let path = e
+        .problem
+        .trim_start_matches('`')
+        .split([':', ' ', '`'])
+        .next()
+        .unwrap_or("")
+        .to_owned();
     match e.file.as_deref() {
         Some(file) if e.line.is_none() => {
             if let Some((_, text)) = files.iter().find(|(n, _)| *n == file) {
@@ -500,10 +507,26 @@ fn parse_unplaced(files: &[(&str, &str)]) -> Result<(Set, Sources), CatalogError
             && buildings.is_empty()
             && ships.is_empty();
         if !only {
-            return Err(err(
-                Some(&derive.file),
-                "a derived set has only `version`, `name` and `derive`; its values come from `derive.from`",
-            ));
+            // Each table it shouldn't have, where it is (QA LOW-1 on #106).
+            let extra = [
+                ("planet", planet.is_some()),
+                ("homeworld", homeworld.is_some()),
+                ("scoring", scoring.is_some()),
+                ("worldgen", worldgen.is_some()),
+                ("resources", !resources.is_empty()),
+                ("buildings", !buildings.is_empty()),
+                ("ships", !ships.is_empty()),
+            ]
+            .into_iter()
+            .filter(|(_, present)| *present)
+            .map(|(table, _)| table.to_owned());
+            return Err(CatalogError {
+                file: Some(derive.file.clone()),
+                ..err_across(
+                    "a derived set has only `version`, `name` and `derive`; its values come from `derive.from`",
+                    extra,
+                )
+            });
         }
         if derive.value.time_scale <= 0 {
             return Err(err(

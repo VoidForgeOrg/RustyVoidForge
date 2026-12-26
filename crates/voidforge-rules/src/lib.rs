@@ -100,7 +100,9 @@ pub fn catalog_from_files(
                 ))
             })?;
             match catalog::parse_set(base).map_err(Error::Catalog)? {
-                catalog::Set::Full(b) => catalog::derive(&b, &d).map_err(Error::Catalog),
+                catalog::Set::Full(b) => {
+                    catalog::derive(&b, &d).map_err(|e| Error::Catalog(catalog::placed(e, base)))
+                }
                 catalog::Set::Derived(_) => Err(Error::Catalog(CatalogError {
                     file: None,
                     problem: format!("derive.from = \"{}\" is itself derived", d.from),

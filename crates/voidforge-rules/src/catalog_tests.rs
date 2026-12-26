@@ -1208,3 +1208,93 @@ fn the_locator_finds_a_key_in_a_dotted_header_and_an_inline_table() {
     );
     assert_eq!(locate::line_of(text, "buildings.x"), None);
 }
+
+/// QA MED-1 on #106: a derivation's refusal names the base set's field, where Tom edits it, and
+/// the time scale as a second entry.
+#[test]
+fn a_derived_sets_scaling_refusal_names_the_base_field_and_the_time_scale() {
+    let dir = legacy_copy("derive-place");
+    let file = dir.join("v0/buildings.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replacen("build_time = \"3 h\"", "build_time = \"100 s\"", 1),
+    )
+    .unwrap();
+    assert!(load(&dir.join("v0")).is_ok(), "100 s is fine at the base");
+    let message = load(&dir.join("v0-fast")).unwrap_err().to_string();
+    assert_eq!(
+        message,
+        format!(
+            "invalid rules: {}:8: buildings.drill.build_time: 100000 ms does not divide exactly by the time scale 3600\n  {}:7: derive.time_scale",
+            file.display(),
+            dir.join("v0-fast/rules.toml").display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// QA LOW-1 on #106: the set-level refusals are at their line too.
+#[test]
+fn the_set_level_refusals_are_at_their_line() {
+    let dir = legacy_copy("set-level");
+    let fast = dir.join("v0-fast/rules.toml");
+    let text = std::fs::read_to_string(&fast).unwrap();
+    let refused = |edited: String| {
+        std::fs::write(&fast, edited).unwrap();
+        load(&dir.join("v0-fast")).unwrap_err().to_string()
+    };
+    let f = fast.display();
+    assert_eq!(
+        refused(text.replacen("time_scale = 3_600", "time_scale = 0", 1)),
+        format!("invalid rules: {f}:7: `derive.time_scale` must be a positive whole number")
+    );
+    assert_eq!(
+        refused(text.replacen("from = \"v0\"", "from = \"mian\"", 1)),
+        format!(
+            "invalid rules: {f}:7: derive.from: there is no set \"mian\" beside this one ({} is not a directory)",
+            dir.join("mian").display()
+        )
+    );
+    assert_eq!(
+        refused(format!("{text}\n[planet]\nslots = 9\n")),
+        format!(
+            "invalid rules: {f}: a derived set has only `version`, `name` and `derive`; its values come from `derive.from`\n  {f}:{}: planet",
+            text.lines().count().saturating_add(2)
+        )
+    );
+    // Derived from a derived set: at the line that names it.
+    for (set, from) in [("fast_one", "v0"), ("faster", "fast_one")] {
+        std::fs::create_dir_all(dir.join(set)).unwrap();
+        std::fs::write(
+            dir.join(set).join("rules.toml"),
+            format!(
+                "version = 0\nname = \"{set}\"\nderive = {{ from = \"{from}\", time_scale = 2 }}\n"
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(&fast, &text).unwrap();
+    assert_eq!(
+        load(&dir.join("faster")).unwrap_err().to_string(),
+        format!(
+            "invalid rules: {}:3: derive.from: \"fast_one\" is itself derived; derive from a full set",
+            dir.join("faster/rules.toml").display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_empty_name_is_at_its_line() {
+    let message = refused(&edited("rules.toml", "name = \"v0\"", "name = \"\""));
+    assert!(
+        message.starts_with("invalid rules: rules.toml:")
+            && message.ends_with(": `name` must not be empty"),
+        "{message}"
+    );
+    assert!(
+        !message.starts_with("invalid rules: rules.toml: "),
+        "a line: {message}"
+    );
+}
