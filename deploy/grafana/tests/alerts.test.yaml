@@ -1,0 +1,72 @@
+# Slice 75's Prometheus queries (D-097), tested offline with promtool against the committed rules.
+# check-grafana.py --promtool records vf-dex-down's A as `dex_a` and vf-serve-restarts's A as
+# `restarts_a`. An empty result is Grafana's NoData; the rule fires on dex_a > 0 and on
+# restarts_a >= 3 (or its Loki B >= 3).
+rule_files: [rules.yaml]
+evaluation_interval: 10s
+tests:
+  - name: dex answering is 0; failing with no answer for 30 s counts the failures
+    interval: 5s
+    input_series:
+      # Answers for 60 s, then fails from 65 s on (no 2xx status, an error every 5 s).
+      - series: 'httpcheck_status{job="dex", http_status_class="2xx"}'
+        values: '1x12 _x24'
+      - series: 'httpcheck_error{job="dex", reason="unreachable"}'
+        values: '_x12 1x24'
+    promql_expr_test:
+      - expr: dex_a
+        eval_time: 50s
+        exp_samples: [{labels: 'dex_a', value: 0}]
+      # Failing, but an answer is still within 30 s: not yet.
+      - expr: dex_a
+        eval_time: 80s
+        exp_samples: [{labels: 'dex_a', value: 0}]
+      - expr: dex_a
+        eval_time: 100s
+        exp_samples: [{labels: 'dex_a', value: 1}]
+
+  - name: no probe at all (the stack's collector stopped) is empty, never firing or 0
+    interval: 5s
+    input_series:
+      - series: 'httpcheck_status{job="dex", http_status_class="2xx"}'
+        values: '1x6'
+    promql_expr_test:
+      - expr: dex_a
+        eval_time: 20s
+        exp_samples: [{labels: 'dex_a', value: 0}]
+      - expr: dex_a
+        eval_time: 2m
+        exp_samples: []
+
+  - name: serve processes in 15 minutes, counted by instance; none is 0 while the pipeline reports
+    interval: 10s
+    input_series:
+      - series: 'otelcol_process_uptime_total{instance="c"}'
+        values: '0+10x180'
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="s1"}'
+        values: '1x3'
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="s2"}'
+        values: '_x6 7x3'
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="s3"}'
+        values: '_x12 13x3'
+    promql_expr_test:
+      - expr: restarts_a
+        eval_time: 10s
+        exp_samples: [{labels: 'restarts_a', value: 1}]
+      - expr: restarts_a
+        eval_time: 2m30s
+        exp_samples: [{labels: 'restarts_a', value: 3}]
+      # 15 minutes after the last, the window holds none: 0, the pipeline still reporting.
+      - expr: restarts_a
+        eval_time: 29m
+        exp_samples: [{labels: 'restarts_a', value: 0}]
+
+  - name: the pipeline gone reads empty (NoData), not 0
+    interval: 10s
+    input_series:
+      - series: 'voidforge_process_start_time_seconds{job="voidforge-server", instance="s1"}'
+        values: '1x3'
+    promql_expr_test:
+      - expr: restarts_a
+        eval_time: 20m
+        exp_samples: []

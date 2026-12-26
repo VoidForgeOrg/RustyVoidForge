@@ -1,5 +1,6 @@
 # Voidforge's local alert rules: absence (P7.5, D-080), serve's 5xx (P7.6a, D-081), the world
-# behind (P7.6b, D-082), the replay verdict (P7.6e, D-085) and Postgres's disk (D-086). They fire
+# behind (P7.6b, D-082), the replay verdict (P7.6e, D-085), Postgres's disk (D-086), and dex,
+# serve's restarts and a corruption at serve's start (slice 75, D-097). They fire
 # in Grafana and notify no one: no contact point or policy is provisioned here, and otel-lgtm's
 # default policy routes to its `empty` receiver. The deployment plan routes them by adding a
 # contact point and a policy beside this file. Rules are read when Grafana starts: after a change,
@@ -7,7 +8,8 @@
 #
 # The absence rules' queries turn absence into an explicit 0 (`or vector(0)`), so absence fires
 # through the condition, not through no-data handling. Every other rule is the opposite: no
-# `or vector(0)`, and no data reads NoData, neither healthy nor firing. A query that fails is
+# `or vector(0)`, and no data reads NoData, neither healthy nor firing. The two exceptions count
+# serve's log lines, where no line is a real 0 (D-097; check-grafana names them). A query that fails is
 # Grafana's Error state in every rule, never "absent" (R2-4).
 apiVersion: 1
 groups:
@@ -324,3 +326,154 @@ groups:
             down: the threshold is the last hour's.
         labels:
           voidforge: disk
+  # The gaps D-086 left on panels only (slice 75, D-097): dex not answering, serve restarting, and
+  # a corruption found at serve's start. They notify no one, like the rest.
+  #
+  # dex (D-086's probe, every 5 s, 2 s timeout): A counts the failed probes of the last 30 s when
+  # none answered, and is 0 while one did. A stopped collector (no probe at all) is empty, so
+  # NoData, never "dex is down"; vf-pipeline-absent covers the pipeline itself. Grafana reads an
+  # empty query as NoData, so the answered case falls back to 0 (`or on() (... * 0)`, as
+  # vf-api-5xx does), never through vector(0).
+  - orgId: 1
+    name: voidforge-dex
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-dex-down
+        title: dex isn't answering its discovery URL
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 60, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                (count(last_over_time(httpcheck_error{job="dex"}[30s])) unless on()
+                max(last_over_time(httpcheck_status{job="dex", http_status_class="2xx"}[30s])))
+                or on() (max(last_over_time(httpcheck_status{job="dex", http_status_class="2xx"}[30s])) * 0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: NoData
+        execErrState: Error
+        for: 30s
+        dashboardUid: vf-stack
+        panelId: 8
+        annotations:
+          summary: >-
+            {{ (index $values "A").Value }} failed probe(s) in 30 s and none answered: dex hasn't answered its discovery URL for over 30 s: logins, registrations and every
+            token check that needs dex's keys fail
+          description: >-
+            The stack's collector probes dex's discovery URL every 5 s; every probe for 30 s or
+            more has failed (timeout: dex is paused or overloaded; unreachable: it is stopped).
+            vf-stack's "dex answers its discovery URL" panel shows the reason. A stopped collector
+            reads NoData here, never firing. It notifies no one until the deployment plan routes
+            it (D-097).
+        labels:
+          voidforge: dex
+  # serve restarting (dev-qa's gaps 2 and 3): nothing restarts serve locally, so three starts or
+  # three stops in 15 minutes is a person, a script or a supervisor starting it again and again.
+  # A counts processes by their start-time gauge (every export, and the last flush); B counts
+  # the logged ends, which a process killed outright doesn't write. A is 0 while the collector
+  # reports and no serve exported (empty, so NoData, only with the pipeline gone, as vf-api-5xx's
+  # fallback). B is a count of log lines:
+  # none is a real 0, so it ends in `or vector(0)`, the one non-absence query that may
+  # (check-grafana's named exception); Loki gone is vf-pipeline-absent's.
+  - orgId: 1
+    name: voidforge-restarts
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-serve-restarts
+        title: serve keeps restarting
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                count(count by (instance) (count_over_time(voidforge_process_start_time_seconds{job="voidforge-server"}[15m])))
+                or on() (max(last_over_time(otelcol_process_uptime_total[45s])) * 0)
+          - refId: B
+            datasourceUid: loki
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: B
+              queryType: instant
+              expr: sum(count_over_time({service_name="voidforge-server"} |~ "serve stopped|stopped cleanly; the final snapshot is at the log head" [15m])) or vector(0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: math
+              expression: $A >= 3 || $B >= 3
+        noDataState: NoData
+        execErrState: Error
+        for: 0s
+        dashboardUid: vf-pipeline
+        panelId: 7
+        annotations:
+          summary: >-
+            serve started or stopped 3 or more times in 15 minutes
+          description: >-
+            A loop of starts and stops: vf-pipeline's "serve stops" panel shows each stop's cause
+            and exit, and its log panel the order. A start that fails the same way each time is
+            the loop's cause; fix it before starting again. It clears 15 minutes after the last
+            start or stop, and notifies no one until the deployment plan routes it (D-097).
+        labels:
+          voidforge: restarts
+  # A corruption found at serve's start (dev-qa's gap 1): recovery stopped on a record or a
+  # snapshot it can't use (`cause=recovery_failed`; the line names the seq, never the stored
+  # text, D-086). A refusal for other rules or no snapshot (`recovery_refused`) is a setting,
+  # left out on purpose. No such line in 15 minutes is a real 0, so the count ends in
+  # `or vector(0)` (check-grafana's second named exception); Loki gone is vf-pipeline-absent's.
+  - orgId: 1
+    name: voidforge-corruption
+    folder: Voidforge
+    interval: 10s
+    rules:
+      - uid: vf-serve-start-corrupt
+        title: serve found the universe unusable at its start
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: A
+              queryType: instant
+              expr: sum(count_over_time({service_name="voidforge-server"} |= "serve stopped" | cause="recovery_failed" [15m])) or vector(0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: NoData
+        execErrState: Error
+        for: 0s
+        dashboardUid: vf-pipeline
+        panelId: 7
+        annotations:
+          summary: >-
+            serve stopped at its start on a record or snapshot it can't use ({{ (index $values "A").Value }}
+            time(s) in 15 minutes)
+          description: >-
+            Recovery found stored data it can't use; serve refuses to run on it. The `serve
+            stopped` line names the seq. The RUNBOOK's corruption section: `voidforge-replay
+            inspect` shows the record, offline. It clears 15 minutes after the last such stop, and
+            notifies no one until the deployment plan routes it (D-097).
+        labels:
+          voidforge: corruption

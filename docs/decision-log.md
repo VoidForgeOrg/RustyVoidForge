@@ -2753,7 +2753,7 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **G-5:** a panic on serve's control thread itself isn't inside the 3 s exit bound.
   - **G-6:** the `serve` span can be lost when a long recovery or start is interrupted; the exit stays prompt.
   - **The knob:** a `VOIDFORGE_PG_MIN_FREE_MB` holding a quote breaks the collector's query (an error each scrape, in `just logs collector`): the disk rule reads NoData, and the other Postgres series keep flowing. Any invalid value reads NoData, not firing; the healthcheck refuses it at the same time. The query accepts at most 9 digits (999,999,999 MiB) while the healthcheck takes longer values, so a 10-digit knob reads NoData with a working healthcheck (R1's N3; no disk is that big).
-  - **dex's outage is visible, not alerted:** the panel, not a rule. An alert belongs with the routing.
+  - **dex's outage is visible, not alerted:** the panel, not a rule. An alert belongs with the routing. *(Since slice 75, D-097, a rule fires on it too; routing it is still the deployment's.)*
   - **The panic's message is withheld everywhere in serve, stderr included:** the location is the clue, and reproducing it locally gives the message.
   - **The CLI keeps the stored detail** (above): the owner's offline surface.
   - **The guard checks database.sh's filter, not database.sh's call of it:** deleting the check's line from the script would pass, and only review sees it.
