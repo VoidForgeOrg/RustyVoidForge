@@ -134,17 +134,16 @@ impl Names<'_> {
             .map_or_else(|| b.as_str().to_owned(), |b| b.display.name.clone())
     }
 
-    /// `1 Drill`, `2 Foundries`; a kind with no plural keeps its name, as the server does.
+    /// `1 Drill`, `2 Foundries`; a kind with no plural reads `Refinery × 2`, never `2 Refinery`
+    /// (its plural defaults to its name, and the sheet is a document: dev-design on #107).
     fn building_count(&self, b: &Id, n: u32) -> String {
-        let name = match self.0.buildings.get(b) {
-            Some(k) if n != 1 => k
-                .display
-                .plural
-                .clone()
-                .unwrap_or_else(|| k.display.name.clone()),
-            _ => self.building(b),
-        };
-        format!("{n} {name}")
+        match self.0.buildings.get(b) {
+            Some(k) if n != 1 => match &k.display.plural {
+                Some(plural) => format!("{n} {plural}"),
+                None => format!("{} × {n}", k.display.name),
+            },
+            _ => format!("{n} {}", self.building(b)),
+        }
     }
 
     /// Resources in §10.1's order, so a cell lists them as every other cell does.
@@ -759,7 +758,7 @@ pub fn sheet(c: &Catalog, dir: &str, hash: &str, markdown: bool) -> String {
                 let parts: Vec<String> = kinds
                     .iter()
                     .zip(&counts)
-                    .map(|(k, n)| names.building_count(k, u32::try_from(*n).unwrap_or(u32::MAX)))
+                    .map(|(k, n)| format!("{} {n}", names.building(k)))
                     .collect();
                 format!("balanced: {}", parts.join(" : "))
             }

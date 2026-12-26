@@ -2969,9 +2969,9 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **A set that doesn't load** prints rules-check's error and no sheet, and exits 1.
   - Two small differences from the design:
     - A cell with several resources lists them in §10.1 order, because the catalog keeps a cost as a map and not in the order it was typed.
-    - A kind with no `plural` keeps its name in a count (`4 Drill`), as the game does (docs/adding-content.md). The sheet shows what a player would read.
+    - A count needs no plural: chains read name then count (`balanced: Drill 4 : Refinery 5 : Foundry 8`, DESIGN §1.3 as amended by dev-design on #107). The start line uses a kind's `plural` when it has one, and `Refinery × 2` when it has none, never `2 Refinery`.
 - Tested by effect:
-  - test_extra's whole sheet equals DESIGN §1.1 (with the plural point above);
+  - test_extra's whole sheet equals DESIGN §1.1 as amended;
   - the markdown form;
   - a set where nothing is mined;
   - a homeworld that consumes ore faster than it mines it (the solver's net, and `makes no net`);

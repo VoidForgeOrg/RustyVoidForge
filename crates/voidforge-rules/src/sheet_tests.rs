@@ -62,7 +62,7 @@ Hauler        hauler        900 t ingots + 100 t steel    8 h  112.5 + 12.5 t/h 
 CHAINS (one building each; balanced = the fewest whole buildings that leave nothing over)
 ore → ingots → steel
   Drill 10 t/h ore → Refinery 8 t/h ore into 16 t/h ingots → Foundry 10 t/h ingots into 5 t/h steel
-  balanced: 4 Drill : 5 Refinery : 8 Foundries
+  balanced: Drill 4 : Refinery 5 : Foundry 8
 
 HOMEWORLD
 Starts with 1 Drill, 1 Refinery · 2,000 t ore, 1,500 t ingots · 2 of 8 slots used
@@ -98,7 +98,7 @@ fn the_markdown_sheet_has_the_same_values_as_gfm_tables() {
     }
     assert!(md.contains("| Building | Id | Cost | Build | Draw | Demolish | Score | Role |\n| --- | --- | --- | ---: | ---: | ---: | ---: | --- |\n"), "{md}");
     assert!(md.contains("| Hauler | hauler | 900 t ingots + 100 t steel | 8 h | 112.5 + 12.5 t/h | 8 u/h | 2,000 t | 350 | - |"), "{md}");
-    assert!(md.contains("- ore → ingots → steel: Drill 10 t/h ore → Refinery 8 t/h ore into 16 t/h ingots → Foundry 10 t/h ingots into 5 t/h steel\n  - balanced: 4 Drill : 5 Refinery : 8 Foundries\n"), "{md}");
+    assert!(md.contains("- ore → ingots → steel: Drill 10 t/h ore → Refinery 8 t/h ore into 16 t/h ingots → Foundry 10 t/h ingots into 5 t/h steel\n  - balanced: Drill 4 : Refinery 5 : Foundry 8\n"), "{md}");
     assert!(
         md.contains(
             "| Hauler | 900 t ingots + 100 t steel | never: the homeworld makes no steel |"
@@ -158,8 +158,8 @@ fn a_resource_the_homeworld_consumes_faster_than_it_makes_is_no_net() {
     );
     assert!(s.contains("never: the homeworld makes no net ore"), "{s}");
     assert!(
-        s.contains("Starts with 1 Drill, 2 Refinery"),
-        "no plural: the name, as the game says: {s}"
+        s.contains("Starts with 1 Drill, Refinery × 2"),
+        "no plural: name then count, never `2 Refinery`: {s}"
     );
 }
 
