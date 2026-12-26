@@ -5,15 +5,15 @@
 //! and the engine's flows must be the forest's on it. The network below is written from v0's
 //! rules by hand, sharing no code with the engine's builder. Rules v0 and v0-fast both.
 
+use std::collections::BTreeMap;
+
 use proptest::prelude::*;
 use voidforge_core::forest::{self, Class, Converter, Draw, Extractor, Network};
 use voidforge_core::key::Key;
 use voidforge_core::quantity::Quantity;
 use voidforge_core::rules::Rules;
-use voidforge_core::solver::{planet_flows, planet_network};
-use voidforge_core::state::{
-    BuildingId, BuildingState, PlanetId, ShipBuildId, ShipBuildStatus, World,
-};
+use voidforge_core::solver::{Flow, FlowLabel, planet_flows, planet_network};
+use voidforge_core::state::{BuildingState, PlanetId, ShipBuildStatus, World};
 use voidforge_testkit::{WorldBuilder, v0, v0_fast_rules, v0_rules};
 
 const ORE: Key = v0::ORE;
@@ -172,6 +172,22 @@ fn world(m: &Mix) -> (World, PlanetId, Rules) {
     (b.build(), p, rules)
 }
 
+/// A flow as v0 labels it: halted at zero, throttled below its rated rate, otherwise running.
+fn expect(rate_g_per_h: i64, rated_g_per_h: i64) -> Flow {
+    let label = if rate_g_per_h <= 0 {
+        FlowLabel::Halted
+    } else if rate_g_per_h < rated_g_per_h {
+        FlowLabel::Throttled
+    } else {
+        FlowLabel::Running
+    };
+    Flow {
+        rate_g_per_h,
+        rated_g_per_h,
+        label,
+    }
+}
+
 /// The engine's network is v0's, and its flows are the forest's on it.
 fn agrees(m: &Mix) -> Result<(), TestCaseError> {
     let (w, p, rules) = world(m);
@@ -186,34 +202,76 @@ fn agrees(m: &Mix) -> Result<(), TestCaseError> {
     prop_assert_eq!(&engine.stocks, &f.stocks, "stocks");
     // On v0 a build's rate divides by ingots per ore (D-025), so nothing is ever discarded.
     prop_assert_eq!((f.stocks[&ORE].discard, f.stocks[&INGOTS].discard), (0, 0));
-    for e in &n.extractors {
-        prop_assert_eq!(
-            engine.buildings[&BuildingId(e.id)].rate_g_per_h,
-            f.extractors[&e.id]
-        );
-    }
-    for c in &n.converters {
-        prop_assert_eq!(
-            engine.buildings[&BuildingId(c.id)].rate_g_per_h,
-            f.converters[&c.id].intake
-        );
-    }
-    for d in &n.draws {
-        let got = f.draws[&(d.id, INGOTS)];
-        let want = engine
-            .buildings
-            .get(&BuildingId(d.id))
-            .map(|x| x.rate_g_per_h)
-            .or_else(|| {
-                engine
+    // Every building's and build's flow, by hand from v0's rules and the forest's rates: its
+    // rate, its rated rate and its label. The entries are exactly these (QA on #102): no
+    // demolition, no Shipyard without its row, nothing else.
+    let mut want_buildings = BTreeMap::new();
+    let mut want_builds = BTreeMap::new();
+    let planet = &w.planets[&p];
+    for id in &planet.buildings {
+        let b = &w.buildings[id];
+        let flow = match (&b.state, b.kind) {
+            (BuildingState::Operational, v0::DRILL) => Some(expect(
+                f.extractors[&id.0],
+                v0::drill_output_g_per_h(&rules),
+            )),
+            (BuildingState::Operational, v0::REFINERY) => Some(expect(
+                f.converters[&id.0].intake,
+                v0::refinery_intake_g_per_h(&rules),
+            )),
+            (BuildingState::Operational, v0::SHIPYARD) => {
+                // The yard: its active builds' deliveries and rated rates, summed.
+                let active: Vec<_> = w
                     .ship_builds
-                    .get(&ShipBuildId(d.id))
-                    .map(|x| x.rate_g_per_h)
-            })
-            .unwrap();
-        prop_assert_eq!(want, got, "draw {}", d.id);
-        prop_assert_eq!(engine.deliveries[&(d.id, INGOTS)], got, "delivery {}", d.id);
+                    .values()
+                    .filter(|s| s.shipyard == *id && s.status == ShipBuildStatus::Active)
+                    .collect();
+                for s in &active {
+                    let rated = v0::delivery(&s.parts).rated_g_per_h;
+                    want_builds.insert(s.id, expect(f.draws[&(s.id.0, INGOTS)], rated));
+                }
+                Some(expect(
+                    active.iter().map(|s| f.draws[&(s.id.0, INGOTS)]).sum(),
+                    active
+                        .iter()
+                        .map(|s| v0::delivery(&s.parts).rated_g_per_h)
+                        .sum(),
+                ))
+            }
+            (state @ BuildingState::UnderConstruction { .. }, _) => Some(expect(
+                f.draws[&(id.0, INGOTS)],
+                v0::construction(state).unwrap().rated_g_per_h,
+            )),
+            (BuildingState::Demolishing { .. }, _) => None,
+            (BuildingState::Operational, other) => panic!("not a v0 building: {other:?}"),
+        };
+        if let Some(flow) = flow {
+            want_buildings.insert(*id, flow);
+        }
     }
+    prop_assert_eq!(&engine.buildings, &want_buildings, "every building's flow");
+    prop_assert_eq!(&engine.ship_builds, &want_builds, "every build's flow");
+    for d in &n.draws {
+        prop_assert_eq!(
+            engine.deliveries[&(d.id, INGOTS)],
+            f.draws[&(d.id, INGOTS)],
+            "delivery {}",
+            d.id
+        );
+    }
+    // The planet's totals in v0's terms, through the engine's own network.
+    let totals = v0::flows(&w, p, &rules).unwrap();
+    let refineries = n.converters.len() as i64;
+    prop_assert_eq!(
+        totals.refinery_demand,
+        refineries * v0::refinery_intake_g_per_h(&rules),
+        "refinery demand"
+    );
+    prop_assert_eq!(
+        totals.drill_output,
+        n.extractors.len() as i64 * v0::drill_output_g_per_h(&rules),
+        "drill output"
+    );
     Ok(())
 }
 

@@ -246,3 +246,63 @@ fn loop_guard_same_instant_resolves_past_the_cap_stop_the_engine() {
     w.count_solve(p).unwrap();
     w.set_advancing(false);
 }
+
+/// QA on #102: two extractors on one resource, of different kinds and rates. Below the cap
+/// both run at their rated rates and production is the sum. At a full stock the extractors
+/// together make exactly what is drawn (the least sufficient input), so the stock stays at its
+/// cap, and the cut is the forest's: max-min fair, ties to the lower id.
+#[test]
+fn two_extractors_on_one_resource() {
+    const DEEP_DRILL: crate::state::BuildingKind =
+        crate::state::BuildingKind(Key::from_static("deep_drill"));
+    let mut rules = test_rules();
+    let mut deep = rules.buildings[&DRILL].clone();
+    deep.role = Role::Extractor {
+        resource: ORE,
+        rate_g_per_h: 4 * T,
+    };
+    rules.buildings.insert(DEEP_DRILL, deep);
+    rules.validate().unwrap();
+    let (mut w, p) = two_round_world();
+    w.ship_builds.clear();
+    w.buildings.clear();
+    let planet = w.planets.get_mut(&p).unwrap();
+    planet.buildings = [BuildingId(2), BuildingId(3), BuildingId(4)].into();
+    for (id, kind) in [(2, DRILL), (3, DEEP_DRILL), (4, REFINERY)] {
+        w.buildings.insert(
+            BuildingId(id),
+            Building {
+                id: BuildingId(id),
+                planet: p,
+                kind,
+                state: BuildingState::Operational,
+            },
+        );
+    }
+    let at = |w: &World, id: u64| w_flow(w, p, &rules, id);
+    // Below the cap: 10 + 4 t/h extracted, 8 t/h refined.
+    let f = planet_flows(&w, p, &rules).unwrap();
+    assert_eq!(f.stocks[&ORE].production, 14 * T);
+    assert_eq!(f.net(ORE), 6 * T);
+    assert_eq!(at(&w, 2), (10 * T, FlowLabel::Running));
+    assert_eq!(at(&w, 3), (4 * T, FlowLabel::Running));
+    // Full: exactly the Refinery's 8 t/h, cut 4 and 4 (the deep drill's rated 4 t/h is its fair
+    // share, so the drill makes the rest).
+    let cap = w.planets[&p].caps[&ORE];
+    w.planets
+        .get_mut(&p)
+        .unwrap()
+        .stocks
+        .insert(ORE, Quantity::new(cap, 0, 0));
+    let f = planet_flows(&w, p, &rules).unwrap();
+    assert_eq!(f.stocks[&ORE].production, 8 * T);
+    assert_eq!(f.net(ORE), 0);
+    assert_eq!(at(&w, 2), (4 * T, FlowLabel::Throttled));
+    assert_eq!(at(&w, 3), (4 * T, FlowLabel::Running));
+    assert_eq!(at(&w, 4), (8 * T, FlowLabel::Running));
+}
+
+fn w_flow(w: &World, p: PlanetId, rules: &Rules, id: u64) -> (i64, FlowLabel) {
+    let f = planet_flows(w, p, rules).unwrap().buildings[&BuildingId(id)];
+    (f.rate_g_per_h, f.label)
+}
