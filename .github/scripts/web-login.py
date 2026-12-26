@@ -605,6 +605,11 @@ def tonnes(g):
     return "%d.%06d" % (g // 1_000_000, g % 1_000_000)
 
 
+def t1(g):
+    """Grams as the pages write tonnes: one decimal, grouped ("1,200.0")."""
+    return "{:,.1f}".format(g / 1_000_000)
+
+
 def amount(planet, resource):
     """A planet view's stock of `resource` in grams: none when it isn't listed."""
     return planet["stocks"].get(resource, {}).get("amount_g", 0)
@@ -731,21 +736,61 @@ def forms_walk(web, home, api, issuer, user=USER, password=PASSWORD):
 def extra_walk(web, home, api, issuer, yard, colony):
     """Step 5d (--extra): rules/test_extra_fast's Steel, Foundry and Hauler through the web's forms,
     each step checked against the API's JSON as 5c's are, and each page naming them as /rules does
-    (slice 72 PR 4, D-093): the proof that docs/adding-content.md's recipe needs no code."""
+    (slice 72 PR 4, D-093): the proof that docs/adding-content.md's recipe needs no code.
+
+    The Hauler is queued before any steel exists, so its build must stop at its steel part (R2's
+    MEDIUM on #105): a build that skipped its steel cost would finish there and fail the walk. Its
+    steel then arrives only from the Foundry, and the walk sees it drawn part by part."""
     started = time.monotonic()
     token = api_token(issuer)
     me = api_get(api, token, "/players/me")
     rules = api_get(api, token, "/rules")
-    have = {(key, e["id"]) for key in ("resources", "buildings", "ships") for e in rules[key]}
-    if not {("resources", "steel"), ("buildings", "foundry"), ("ships", "hauler")} <= have:
+    have = {(key, e["id"]): e for key in ("resources", "buildings", "ships") for e in rules[key]}
+    if not {("resources", "steel"), ("buildings", "foundry"), ("ships", "hauler")} <= set(have):
         raise Failed("GET /rules has no steel, foundry or hauler: serve isn't on rules/test_extra_fast")
+    recipe = have[("buildings", "foundry")]["role"]
+    cost = have[("ships", "hauler")]["cost"]
     here = "/planets/" + home
+    check(amount(api_get(api, token, here), "steel") == 0, "the homeworld starts with no steel")
 
-    # Build a Foundry: the planet page offers it with its cost and what it makes.
+    # Queue a Hauler, whose cost is ingots and steel, while there is no steel.
     _, _, body = web.request(WEB + here)
-    check(re.search(r'value="foundry"> Foundry: 200\.0 t[^<]* · turns ([\d,.]+) t of ingots into ([\d,.]+) t of steel per hour',
-                    body),
-          "the planet page offers the Foundry, with its cost and recipe from /rules",
+    check('value="hauler"> Hauler: %s t of ingots and %s t of steel over 8 s' % (
+              t1(cost["iron_ingot"]), t1(cost["steel"])) in body,
+          "the Shipyard offers the Hauler, with its two-resource cost from /rules")
+    submit(web, here, "queue_ship", [("ship_type", "hauler")], {"shipyard_id": yard})
+
+    def build(planet=None):
+        planet = planet or api_get(api, token, here)
+        return next((b for b in planet["ship_builds"]
+                     if b["shipyard_id"] == yard and b["ship_type"] == "hauler"), None)
+
+    def hauler(planet=None):
+        planet = planet or api_get(api, token, here)
+        return next((s["ship_id"] for s in planet["roster"]
+                     if s["owner"] == me["player_id"] and s["ship_type"] == "hauler"), None)
+    # Its ingots arrive; its steel can't, so it waits there, unbuilt.
+    stuck = wait_for("the Hauler build's ingots delivered", lambda: (
+        lambda b: b if b and b["parts"]["iron_ingot"]["delivered_g"] == cost["iron_ingot"] else None)(build()), 90)
+    time.sleep(2)
+    planet = api_get(api, token, here)
+    stuck = build(planet)
+    check(stuck and stuck["parts"].get("steel") == {"delivered_g": 0, "cost_g": cost["steel"], "rate_g_per_h": 0}
+          and stuck["eta"] is None and hauler(planet) is None,
+          "with no steel, the Hauler build has all its ingots and none of its %s t of steel, and no Hauler is built"
+          % t1(cost["steel"]), repr(stuck))
+    _, _, body = web.request(WEB + here)
+    check(re.search(r"<td>Hauler</td><td>[^<]* of %s t of steel\), waiting for steel</td>"
+                    % re.escape(t1(cost["steel"])), body),
+          "the planet page says the Hauler build is waiting for steel",
+          body[body.find("<td>Hauler</td>"):][:300])
+
+    # Build a Foundry: the planet page offers it with its cost and its recipe's rates, as /rules gives them.
+    check('value="foundry"> Foundry: 200.0 t' in body
+          and " · turns %s t of ingots into %s t of steel per hour" % (
+              t1(recipe["intake_g_per_h"]), t1(recipe["output_g_per_h"])) in body
+          and recipe["output_g_per_h"] > 0,
+          "the planet page offers the Foundry, with its cost and its recipe's rates from /rules",
           body[body.find('value="foundry"'):][:300])
     submit(web, here, "build_building", [("building_type", "foundry")])
     foundry = wait_for("the Foundry becoming operational", lambda: next(
@@ -753,24 +798,26 @@ def extra_walk(web, home, api, issuer, yard, colony):
     _, _, body = web.request(WEB + here)
     check('<th scope="row">Foundry #%s</th>' % foundry in body, "the planet page lists Foundry #%s" % foundry)
 
-    # The Foundry makes steel, which Storage shows in its own row.
-    wait_for("steel on the homeworld", lambda: amount(api_get(api, token, here), "steel") > 0, 30)
-    _, _, body = web.request(WEB + here)
-    check(re.search(r'<th scope="row">Steel</th><td>[\d,.]+ t of 2,000\.0 t', body),
-          "the planet page's Storage has a Steel row, capped as /rules says")
+    # The Foundry's steel goes to the Hauler, part by part, until the Hauler is built.
+    drawn = []
 
-    # Queue a Hauler, whose cost is ingots and steel; wait until it's on the roster.
-    check('value="hauler"> Hauler: 900.0 t of ingots and 100.0 t of steel over 8 s' in body,
-          "the Shipyard offers the Hauler, with its two-resource cost")
-    submit(web, here, "queue_ship", [("ship_type", "hauler")], {"shipyard_id": yard})
-
-    def hauler():
-        return next((s["ship_id"] for s in api_get(api, token, here)["roster"]
-                     if s["owner"] == me["player_id"] and s["ship_type"] == "hauler"), None)
-    ship = wait_for("the Hauler on the homeworld's roster", hauler, 150)
+    def built():
+        planet = api_get(api, token, here)
+        b = build(planet)
+        if b:
+            drawn.append(b["parts"]["steel"])
+        return hauler(planet)
+    ship = wait_for("the Hauler on the homeworld's roster", built, 120)
+    check(any(0 < p["delivered_g"] < cost["steel"] and p["rate_g_per_h"] > 0 for p in drawn),
+          "the Hauler build drew its steel from the Foundry, part by part, before it was built", repr(drawn[-5:]))
     _, _, body = web.request(WEB + here)
     check("Hauler #%s (carries 2,000.0 t" % ship in body, "the planet page offers Hauler #%s for a fleet" % ship)
 
+    # Then the steel stays, and Storage shows it in its own row.
+    wait_for("steel in the homeworld's storage", lambda: amount(api_get(api, token, here), "steel") > 0, 30)
+    _, _, body = web.request(WEB + here)
+    check(re.search(r'<th scope="row">Steel</th><td>[\d,.]+ t of 2,000\.0 t', body),
+          "the planet page's Storage has a Steel row, capped as /rules says")
     # Assemble it with steel and Transport it to the colony.
     carried = load(api, token, here, 10_000_000, "steel")
     submit(web, here, "assemble_fleet", [("ship", str(ship)), ("cargo_steel", tonnes(carried))], to="/fleets")
