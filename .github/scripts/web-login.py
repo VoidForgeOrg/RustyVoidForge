@@ -770,8 +770,14 @@ def extra_walk(web, home, api, issuer, yard, colony):
         return next((s["ship_id"] for s in planet["roster"]
                      if s["owner"] == me["player_id"] and s["ship_type"] == "hauler"), None)
     # Its ingots arrive; its steel can't, so it waits there, unbuilt.
-    stuck = wait_for("the Hauler build's ingots delivered", lambda: (
-        lambda b: b if b and b["parts"]["iron_ingot"]["delivered_g"] == cost["iron_ingot"] else None)(build()), 90)
+    def ingots_in():
+        planet = api_get(api, token, here)
+        if hauler(planet) is not None:
+            raise Failed("a Hauler was built while the homeworld had no steel: its %s t steel cost wasn't drawn"
+                         % t1(cost["steel"]))
+        b = build(planet)
+        return b if b and b["parts"]["iron_ingot"]["delivered_g"] == cost["iron_ingot"] else None
+    stuck = wait_for("the Hauler build's ingots delivered", ingots_in, 90)
     time.sleep(2)
     planet = api_get(api, token, here)
     stuck = build(planet)
@@ -780,7 +786,7 @@ def extra_walk(web, home, api, issuer, yard, colony):
           "with no steel, the Hauler build has all its ingots and none of its %s t of steel, and no Hauler is built"
           % t1(cost["steel"]), repr(stuck))
     _, _, body = web.request(WEB + here)
-    check(re.search(r"<td>Hauler</td><td>[^<]* of %s t of steel\), waiting for steel</td>"
+    check(re.search(r"<td>Hauler</td><td>[^<]* of %s t of steel\), waiting for steel(?:; [^<]*)?</td>"
                     % re.escape(t1(cost["steel"])), body),
           "the planet page says the Hauler build is waiting for steel",
           body[body.find("<td>Hauler</td>"):][:300])

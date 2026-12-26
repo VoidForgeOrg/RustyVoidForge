@@ -296,6 +296,49 @@ async fn a_planet_with_the_worked_set_names_every_resource() {
     insta::assert_snapshot!("planet_worked_set", pretty(body));
 }
 
+/// A status names what an item still waits on (QA's copy note on #105): a Hauler build with all
+/// its ingots and none of its steel, halted, reads "halted: no steel", never "no ingots or steel"
+/// beside "ingots, done"; so does its Shipyard's row, and a construction owed only steel.
+#[tokio::test]
+async fn a_halted_status_names_only_the_parts_still_owed() {
+    let w = World::start().await;
+    let mut b = logged_in(&w).await;
+    *w.api.rules.lock().unwrap() = Reply::json(StatusCode::OK, &worked_rules());
+    let p = planet(
+        7,
+        Some(PLAYER),
+        json!([
+            {"state": "operational", "id": 15, "type": "shipyard", "status": "halted"},
+            {"state": "under_construction", "id": 17, "type": "foundry", "status": "halted",
+             "parts": {
+                 "steel": {"delivered_g": 0, "cost_g": 20_000_000, "rate_g_per_h": 0},
+                 "iron_ingot": {"delivered_g": 100_000_000, "cost_g": 100_000_000, "rate_g_per_h": 0},
+             }, "eta": null},
+        ]),
+        json!([{
+            "id": 20, "shipyard_id": 15, "ship_type": "hauler", "state": "active", "status": "halted",
+            "parts": {
+                "iron_ingot": {"delivered_g": 900_000_000, "cost_g": 900_000_000, "rate_g_per_h": 0},
+                "steel": {"delivered_g": 0, "cost_g": 50_000_000, "rate_g_per_h": 0},
+            }, "eta": null,
+        }]),
+        json!([]),
+    );
+    reply(&w, "/planets/7", &p);
+    reply(&w, "/players/me/fleets", &fleets_view(json!([]), None));
+    let page = b.get("/planets/7").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    for want in [
+        "Shipyard #15</th><td>halted: no steel</td>",
+        "0 of 50.0 t of steel), waiting for steel; halted: no steel</td>",
+        "0 of 20.0 t of steel), waiting for steel; halted: no steel</td>",
+    ] {
+        has(body, want);
+    }
+    assert!(!body.contains("no ingots or steel"), "{body}");
+}
+
 #[tokio::test]
 async fn your_homeworld_from_the_server_s_own_view() {
     let w = World::start().await;

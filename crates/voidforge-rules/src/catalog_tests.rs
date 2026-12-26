@@ -666,9 +666,6 @@ fn the_hash_ignores_display_text_and_file_layout_but_not_gameplay() {
     );
     let versioned = catalog(&edited("rules.toml", "version = 0", "version = 7")).unwrap();
     assert_ne!(hash::rules_hash(&versioned), base);
-    // main is v0 under another name: the same gameplay, the same hash.
-    let main = dir::load_catalog(&repo().join("rules/main")).unwrap();
-    assert_eq!(hash::rules_hash(&main), base);
 }
 
 #[test]
@@ -1088,4 +1085,53 @@ fn test_extra_is_v0_plus_one_resource_one_building_and_one_ship() {
         let c = dir::load_catalog(&repo().join(set)).unwrap();
         engine_rules(&c).unwrap_or_else(|e| panic!("{set}: {e}"));
     }
+}
+
+/// The ```toml blocks of a section of docs/adding-content.md, the one headed `## {heading}`.
+fn guide_blocks(heading: &str) -> Vec<String> {
+    let guide = std::fs::read_to_string(repo().join("docs/adding-content.md")).unwrap();
+    let section = guide
+        .split("\n## ")
+        .find(|s| s.starts_with(heading))
+        .unwrap_or_else(|| panic!("the guide has a `## {heading}` section"));
+    section
+        .split("```toml\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap().to_owned())
+        .collect()
+}
+
+/// R1-1 on #105: the guide's recipe, done literally to a copy of `rules/main/`, gives a set that
+/// passes rules-check and runs, with the new kinds in it. No test pins main to v0, so `just test`
+/// stays green too (`main_is_a_valid_set_that_runs`).
+#[test]
+fn the_guides_examples_added_to_main_make_a_valid_set() {
+    let dir = scratch("guide");
+    for entry in std::fs::read_dir(repo().join("rules/main")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+    }
+    for (heading, file) in [
+        ("A ship", "ships.toml"),
+        ("A building", "buildings.toml"),
+        ("A resource", "resources.toml"),
+    ] {
+        let block = guide_blocks(heading).remove(0);
+        let mut text = std::fs::read_to_string(dir.join(file)).unwrap();
+        text.push('\n');
+        text.push_str(&block);
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let loaded = load(&dir).unwrap_or_else(|e| panic!("the guide's examples on main: {e}"));
+    for id in ["hauler", "foundry", "steel"] {
+        let id = Id::new(id).unwrap();
+        assert!(
+            loaded.catalog.ships.contains_key(&id)
+                || loaded.catalog.buildings.contains_key(&id)
+                || loaded.catalog.resources.contains_key(&id),
+            "{id} is in the set"
+        );
+    }
+    engine_rules(&loaded.catalog).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

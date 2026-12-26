@@ -16,25 +16,33 @@ the web, and CI runs that on every change.
    sections below list every field). An id is permanent once a universe uses it; names can change
    at any time.
 2. **Check it:** `just rules-check rules/main`. It prints the set's hash, its ids by category and
-   every value as it was read, or it names the first problem with its file and field.
-3. **Test:** `just test`. No test names your new kind. They run on v0 and on sets of their own.
-4. **Play it in a fresh universe.** A universe is pinned to the rules it was made with. Once
-   you've changed a gameplay value, `just serve` on your old universe refuses with "the rules
-   changed: rules version 0 is pinned to …, but … is loaded". To start fresh, run
-   `just seed-reset`, which drops and reseeds `voidforge_dev` and only that database, then
-   `just serve`. Text changes alone (a `name`, `plural`, `short`, `description` or `order`)
-   don't change the hash, so they never need a reset.
+   every value as it was read, or it names the first problem: its file and field, or, for a rule
+   across entries (such as a recipe limit below), the set and the ids involved.
+3. **Test:** `just test`. No test names your new kind or pins `rules/main/` to v0's values; they
+   run on v0 and on sets of their own, and check only that `rules/main/` is valid and runs.
+4. **Play it in a fresh universe.** Start the local stack first (`just up`). A universe is pinned
+   to the rules it was made with. Once you've changed a gameplay value, `just serve` on your old
+   universe refuses with "the rules changed: rules version 0 is pinned to …, but … is loaded". To
+   start fresh, run `just seed-reset`, which drops and reseeds `voidforge_dev` and only that
+   database, then `just serve`. Text changes alone (a `name`, `plural`, `short`, `description` or
+   `order`) don't change the hash, so they never need a reset.
+
+   `rules/main/` plays in real time, so a Foundry takes its 4 h to build. To watch new kinds work
+   in seconds, run `just smoke-extra` with this guide's three kinds. It needs the stack started
+   with the CI dex config (`DEX_CONFIG=config.ci.yaml just up`).
 
 ## Quantities
 
-Everything is a string with a unit, and it converts exactly or the set is refused:
+Every quantity is a string with a unit, and it converts exactly or the set is refused:
 
 - masses: `g`, `kg`, `t`;
 - durations: `ms`, `s`, `min`, `h`, `d`;
 - rates: `"10 t/h"`;
 - distances: `u` (world units), and speeds in `u/h`.
 
-You can group digits with commas: `"1,200 t"`.
+You can group digits in threes with commas or `_` (`"1,200 t"`), and write a decimal point
+(`"1.5 t"`); `"2,5 t"` is refused. Counts and points (`score`, `order`, `parallel_builds`,
+`slots`, `scoring.planet`) are plain numbers.
 
 A cost is drawn evenly over its build time, so each resource's amount divided by the time must be
 a whole number of grams per hour. For example, `900 t` over `8 h` is 112,500,000 g/h and passes;
@@ -68,12 +76,13 @@ build_time = "8 h"
 speed = "8 u/h"
 cargo_capacity = "2,000 t"   # optional; without it the ship carries nothing
 score = 350
-# colonizes = true           # optional: it founds a colony and is used up, and then it carries nothing
+# colonizes = true           # optional: it founds a colony and is used up; it can't have a hold
 ```
 
 A ship does what its capabilities say. A ship that colonizes can fly Colonize. A ship with a hold
 can carry cargo on Transport. Any ship can Move. A Shipyard builds every ship. A set needs at
-least one colonizer and at least one ship with a hold.
+least one colonizer, at least one ship with a hold and at least one building with the shipyard
+role.
 
 ## A building
 
@@ -96,12 +105,14 @@ converter = { recipe = "2 iron_ingot -> 1 steel", speed = "10 t/h of iron_ingot"
 
 - **An extractor** mines one resource at a rate, as the Drill mines ore.
 - **A converter** turns one resource into another by `recipe` (any whole-number ratio: `"3 iron_ore -> 4 iron_ingot"`). Its
-  `speed` is measured on the input and must be whole batches per hour. When the input is short,
-  the converters that share it split it evenly.
+  `speed` is measured on the input and must be whole batches per hour. When a stock runs short,
+  it's split evenly between each product made from it and each build drawing on it. A product's
+  share is then split evenly between the buildings making it. Two Refineries and a Smelter that
+  makes something else from ore get a quarter, a quarter and a half of a short ore stock.
 - **A shipyard** builds ships, up to `parallel_builds` at a time.
 
-Some things are refused for now, named in the error (RULING-8): a recipe with more than one
-input, a second recipe for a resource that takes a different input, a resource that is both
+Some things are refused for now, each with a message that names it (RULING-7 and RULING-8): a
+recipe with more than one input, a second recipe for a resource that takes a different input, a resource that is both
 extracted and made, and a cycle of recipes. A second recipe from the **same** input is fine: a
 Bloomery making ingots from ore beside the Refinery.
 

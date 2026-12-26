@@ -103,17 +103,13 @@ fn the_derived_v0_fast_set_equals_the_legacy_v0_fast_file_value_for_value() {
 }
 
 #[test]
-fn main_starts_as_v0_under_its_own_name() {
+/// `rules/main/` is Tom's working set (RULING-4 Q5): it must be valid and run, never equal to
+/// v0, so adding content by docs/adding-content.md keeps `just test` green (R1-1 on #105). v0's
+/// own identity is pinned on `rules/v0/`.
+fn main_is_a_valid_set_that_runs() {
     let main =
         engine_rules(&catalog_from_files(&MAIN_SET, None).expect("rules/main/ is valid")).unwrap();
     assert_eq!(main.name, "main");
-    assert_eq!(
-        Rules {
-            name: "v0".to_owned(),
-            ..main
-        },
-        v0()
-    );
 }
 
 #[test]

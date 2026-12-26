@@ -423,9 +423,20 @@ pub fn home_logged_in(
     )
 }
 
-/// The resources of a build's parts, in the view's map.
+/// The resources of a build's parts still owed, in the view's map: a status names what it waits
+/// on, never a part already delivered ("halted: no steel" beside "ingots, done", QA's copy note
+/// on #105). Every part, should none be owed.
 fn part_ids(parts: &voidforge_api_types::view::Parts) -> Vec<ResourceId> {
-    parts.keys().cloned().collect()
+    let owed: Vec<ResourceId> = parts
+        .iter()
+        .filter(|(_, p)| p.delivered_g < p.cost_g)
+        .map(|(r, _)| r.clone())
+        .collect();
+    if owed.is_empty() {
+        parts.keys().cloned().collect()
+    } else {
+        owed
+    }
 }
 
 /// A construction's or a build's status after its progress, only when it isn't running: the
@@ -441,13 +452,13 @@ fn receiving(status: Option<FlowStatus>, of: Vec<ResourceId>, names: &Catalog) -
 
 /// The resources a Shipyard's active builds draw, in order (§10.3).
 fn yard_draws(p: &PlanetView, yard: BuildingId, names: &Catalog) -> Vec<ResourceId> {
-    let ids: std::collections::BTreeSet<&ResourceId> = p
+    let ids: std::collections::BTreeSet<ResourceId> = p
         .ship_builds
         .iter()
         .filter(|s| s.shipyard_id == yard && s.state == ShipBuildState::Active)
-        .flat_map(|s| s.parts.keys())
+        .flat_map(|s| part_ids(&s.parts))
         .collect();
-    names.in_order(ids).into_iter().cloned().collect()
+    names.in_order(&ids).into_iter().cloned().collect()
 }
 
 /// A building's State cell (§4.2; §4.6's E1 and E2). An operational Shipyard with no builds is
