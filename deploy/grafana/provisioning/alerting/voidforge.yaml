@@ -329,11 +329,10 @@ groups:
   # The gaps D-086 left on panels only (slice 75, D-097): dex not answering, serve restarting, and
   # a corruption found at serve's start. They notify no one, like the rest.
   #
-  # dex (D-086's probe, every 5 s, 2 s timeout): A counts the failed probes of the last 30 s when
-  # none answered, and is 0 while one did. A stopped collector (no probe at all) is empty, so
-  # NoData, never "dex is down"; vf-pipeline-absent covers the pipeline itself. Grafana reads an
-  # empty query as NoData, so the answered case falls back to 0 (`or on() (... * 0)`, as
-  # vf-api-5xx does), never through vector(0).
+  # dex (D-086's probe, every 5 s, 2 s timeout): the probe's 2xx series is 1 when dex answered and
+  # 0 when it didn't (seen live, slice 75's proof); A is 1 when any probe of the last 30 s
+  # answered. A stopped collector (no probe at all) is empty, so NoData, never "dex is down";
+  # vf-pipeline-absent covers the pipeline itself.
   - orgId: 1
     name: voidforge-dex
     folder: Voidforge
@@ -349,10 +348,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: >-
-                (count(last_over_time(httpcheck_error{job="dex"}[30s])) unless on()
-                max(last_over_time(httpcheck_status{job="dex", http_status_class="2xx"}[30s])))
-                or on() (max(last_over_time(httpcheck_status{job="dex", http_status_class="2xx"}[30s])) * 0)
+              expr: max(max_over_time(httpcheck_status{job="dex", http_status_class="2xx"}[30s]))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -360,7 +356,7 @@ groups:
               type: threshold
               expression: A
               conditions:
-                - evaluator: {type: gt, params: [0]}
+                - evaluator: {type: lt, params: [1]}
         noDataState: NoData
         execErrState: Error
         for: 30s
@@ -368,11 +364,13 @@ groups:
         panelId: 8
         annotations:
           summary: >-
-            {{ (index $values "A").Value }} failed probe(s) in 30 s and none answered: dex hasn't answered its discovery URL for over 30 s: logins, registrations and every
-            token check that needs dex's keys fail
+            {{ if not $values }}no probe result: the stack's collector isn't probing dex (`just logs
+            collector`){{ else if lt (index $values "A").Value 1.0 }}dex hasn't answered its discovery URL for over 30 s: logins, registrations and every
+            token check that needs dex's keys fail{{ else }}dex answered its discovery URL within
+            30 s{{ end }}
           description: >-
-            The stack's collector probes dex's discovery URL every 5 s; every probe for 30 s or
-            more has failed (timeout: dex is paused or overloaded; unreachable: it is stopped).
+            The stack's collector probes dex's discovery URL every 5 s; every probe for 30 s
+            and then 30 s more (the rule's `for`) has failed (timeout: dex is paused or overloaded; unreachable: it is stopped).
             vf-stack's "dex answers its discovery URL" panel shows the reason. A stopped collector
             reads NoData here, never firing. It notifies no one until the deployment plan routes
             it (D-097).
@@ -380,8 +378,10 @@ groups:
           voidforge: dex
   # serve restarting (dev-qa's gaps 2 and 3): nothing restarts serve locally, so three starts or
   # three stops in 15 minutes is a person, a script or a supervisor starting it again and again.
-  # A counts processes by their start-time gauge (every export, and the last flush); B counts
-  # the logged ends, which a process killed outright doesn't write. A is 0 while the collector
+  # A counts serve processes that started their host, by the host's gauges (exported every 10 s,
+  # and by serve only: `seed` and `rules-only` are the same binary and job, but have no host;
+  # slice 75's proof counted a seed until A read these). B counts the logged ends, which a process
+  # killed outright doesn't write, while a start that fails before its host has only its end. A is 0 while the collector
   # reports and no serve exported (empty, so NoData, only with the pipeline gone, as vf-api-5xx's
   # fallback). B is a count of log lines:
   # none is a real 0, so it ends in `or vector(0)`, the one non-absence query that may
@@ -402,7 +402,7 @@ groups:
               refId: A
               instant: true
               expr: >-
-                count(count by (instance) (count_over_time(voidforge_process_start_time_seconds{job="voidforge-server"}[15m])))
+                count(count by (instance) (count_over_time(voidforge_host_inbox_depth{job="voidforge-server"}[15m])))
                 or on() (max(last_over_time(otelcol_process_uptime_total[45s])) * 0)
           - refId: B
             datasourceUid: loki
@@ -424,7 +424,9 @@ groups:
         panelId: 7
         annotations:
           summary: >-
-            serve started or stopped 3 or more times in 15 minutes
+            {{ if not $values }}no value: the pipeline isn't reporting (vf-pipeline-absent){{ else
+            }}{{ (index $values "A").Value }} serve process(es) and {{ (index $values "B").Value }}
+            logged stop(s) in 15 minutes; it fires at 3 of either{{ end }}
           description: >-
             A loop of starts and stops: vf-pipeline's "serve stops" panel shows each stop's cause
             and exit, and its log panel the order. A start that fails the same way each time is
@@ -468,8 +470,9 @@ groups:
         panelId: 7
         annotations:
           summary: >-
-            serve stopped at its start on a record or snapshot it can't use ({{ (index $values "A").Value }}
-            time(s) in 15 minutes)
+            {{ if not $values }}no value: Loki didn't answer{{ else }}serve stopped at its start on a
+            record or snapshot it can't use ({{ (index $values "A").Value }} time(s) in 15
+            minutes){{ end }}
           description: >-
             Recovery found stored data it can't use; serve refuses to run on it. The `serve
             stopped` line names the seq. The RUNBOOK's corruption section: `voidforge-replay

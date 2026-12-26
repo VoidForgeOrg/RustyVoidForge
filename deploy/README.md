@@ -88,7 +88,7 @@ Binaries export traces, metrics and logs when `OTEL_EXPORTER_OTLP_ENDPOINT=http:
   - The world-behind rule comes with its metric (P7.6b).
   - `vf-pg-disk-low`, *Postgres's disk is nearly full* (the Phase 7 repair, [D-086](../docs/decision-log.md#d-086-the-phase-7-repair-round)), in its own group `voidforge-disk`: free space under Postgres's data below twice `VOIDFORGE_PG_MIN_FREE_MB` (the healthcheck's threshold, so the two share one setting), firing at once. vf-stack's free-space panel draws both lines. A full disk takes Postgres down, and the WAL path may keep it down, so this warns while there's still room. An invalid `VOIDFORGE_PG_MIN_FREE_MB` (the healthcheck refuses it too) reads **No data**; so does a value holding a quote, with an error in `just logs collector` each scrape.
   - Slice 75 ([D-097](../docs/decision-log.md#d-097-alerts-for-dex-serves-restarts-and-a-corruption-at-start-slice-75)), each in its own group:
-    - `vf-dex-down`, *dex isn't answering its discovery URL* (`voidforge-dex`): every probe for 30 s failed. It reads **No data** when the collector isn't probing at all.
+    - `vf-dex-down`, *dex isn't answering its discovery URL* (`voidforge-dex`): no probe answered for 30 s, held 30 s more. It reads **No data** when the collector isn't probing at all.
     - `vf-serve-restarts`, *serve keeps restarting* (`voidforge-restarts`): 3 or more serve processes, or 3 or more logged stops, in 15 minutes.
     - `vf-serve-start-corrupt`, *serve found the universe unusable at its start* (`voidforge-corruption`): a `serve stopped` with `cause=recovery_failed` in 15 minutes.
 
