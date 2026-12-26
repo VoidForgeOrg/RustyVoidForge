@@ -2,30 +2,35 @@
 //! match is exhaustive, with no wildcard arm, so a new core variant fails to compile until it's
 //! mapped here, as `codes::game_code` does for reason codes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use voidforge_api_types::command::CommandRequest;
+use voidforge_api_types::error::ErrorCode;
 use voidforge_api_types::event::Event;
 use voidforge_api_types::view as api;
 use voidforge_api_types::wire as w;
 use voidforge_host::view::{self as core, BuildingStatus};
 use voidforge_host::{
-    Action, BuildingKind, Cargo, DomainEvent, FleetState, FlowLabel, Key, Mission, PlayerId,
+    Action, BuildingKind, Cargo, DomainEvent, FleetState, FlowLabel, Key, Mission, PlayerId, Rules,
     ShipBuildStatus, ShipKind,
 };
-use voidforge_rules::v0;
 
+use super::error::ApiError;
 use super::time::{OutOfRange, timestamp};
 
-/// A request's action. The duplicate-ship check comes first (400 `duplicate_ship_ids`).
+/// A request's action under the loaded `rules`. Every id the request names must be one `/rules`
+/// lists, or it is 400 `malformed_body` naming it, as an unknown kind always was (D-092,
+/// RULING-12): checked first, since serde refused one before anything else (R1's N1 on #104).
+/// Then the duplicate-ship check (400 `duplicate_ship_ids`). The core's 422 `unknown_kind` is its
+/// own defence, for callers that bypass the API.
 ///
 /// # Errors
-/// [`voidforge_api_types::error::ErrorCode::DuplicateShipIds`].
-pub fn action(request: CommandRequest) -> Result<Action, voidforge_api_types::error::ErrorCode> {
+/// [`ErrorCode::DuplicateShipIds`] or [`ErrorCode::MalformedBody`], with its message.
+pub fn action(request: CommandRequest, rules: &Rules) -> Result<Action, ApiError> {
     Ok(match request {
         CommandRequest::BuildBuilding(b) => Action::BuildBuilding {
             planet: voidforge_host::PlanetId(b.planet_id.0),
-            kind: building_kind(b.building_type),
+            kind: building_kind(&b.building_type, rules)?,
         },
         CommandRequest::CancelConstruction(b) => Action::CancelConstruction {
             building: voidforge_host::BuildingId(b.building_id.0),
@@ -35,13 +40,15 @@ pub fn action(request: CommandRequest) -> Result<Action, voidforge_api_types::er
         },
         CommandRequest::QueueShip(q) => Action::QueueShip {
             shipyard: voidforge_host::BuildingId(q.shipyard_id.0),
-            kind: ship_kind(q.ship_type),
+            kind: ship_kind(&q.ship_type, rules)?,
         },
         CommandRequest::CancelShipBuild(c) => Action::CancelShipBuild {
             build: voidforge_host::ShipBuildId(c.ship_build_id.0),
         },
         CommandRequest::AssembleFleet(a) => {
-            a.check_unique_ships()?;
+            let cargo = request_cargo(&a.cargo, rules)?;
+            a.check_unique_ships()
+                .map_err(|code| ApiError::new(code, "the command names a ship more than once"))?;
             Action::AssembleFleet {
                 planet: voidforge_host::PlanetId(a.planet_id.0),
                 ships: a
@@ -49,7 +56,7 @@ pub fn action(request: CommandRequest) -> Result<Action, voidforge_api_types::er
                     .iter()
                     .map(|s| voidforge_host::ShipId(s.0))
                     .collect::<BTreeSet<_>>(),
-                cargo: v0::cargo(a.cargo.iron_ore_g, a.cargo.iron_ingot_g),
+                cargo,
             }
         }
         CommandRequest::SendFleet(s) => Action::SendFleet {
@@ -69,52 +76,64 @@ pub fn action(request: CommandRequest) -> Result<Action, voidforge_api_types::er
     })
 }
 
-// The wire's types are closed until slice 72 PR 3: it carries Rules v0's five kinds and two
-// resources, and serve refuses at start any catalog with others (D-091), so an id outside them
-// here is a bug, reported as MapError::Unrepresentable, never a made-up value.
+/// A request's id as the engine's: the wire's id form is the catalog's (D-088), so the text is
+/// always a `Key`; whether the rules have it is the caller's check.
+fn request_key(text: &str, what: &str) -> Result<Key, ApiError> {
+    Key::new(text).map_err(|_| unknown(what, text))
+}
 
-fn building_kind(t: w::BuildingType) -> BuildingKind {
-    match t {
-        w::BuildingType::Drill => v0::DRILL,
-        w::BuildingType::Refinery => v0::REFINERY,
-        w::BuildingType::Shipyard => v0::SHIPYARD,
+fn unknown(what: &str, id: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::MalformedBody,
+        format!("the body is malformed: {what} `{id}` is not in /rules"),
+    )
+}
+
+fn building_kind(t: &w::BuildingType, rules: &Rules) -> Result<BuildingKind, ApiError> {
+    let kind = BuildingKind(request_key(t.as_str(), "building type")?);
+    if rules.buildings.contains_key(&kind) {
+        Ok(kind)
+    } else {
+        Err(unknown("building type", t.as_str()))
     }
+}
+
+fn ship_kind(t: &w::ShipType, rules: &Rules) -> Result<ShipKind, ApiError> {
+    let kind = ShipKind(request_key(t.as_str(), "ship type")?);
+    if rules.ships.contains_key(&kind) {
+        Ok(kind)
+    } else {
+        Err(unknown("ship type", t.as_str()))
+    }
+}
+
+/// A request's cargo: every key a resource the rules have. The amounts pass as given: a zero is
+/// none, and a negative one is the core's 422 `invalid_cargo`, as before.
+fn request_cargo(c: &w::Cargo, rules: &Rules) -> Result<Cargo, ApiError> {
+    let mut amounts = Vec::new();
+    for (resource, &g) in &c.0 {
+        let key = request_key(resource.as_str(), "resource")?;
+        if !rules.resources.contains_key(&key) {
+            return Err(unknown("resource", resource.as_str()));
+        }
+        amounts.push((key, g));
+    }
+    Ok(Cargo::new(amounts))
+}
+
+/// An engine id as the wire's. A `Key` has the wire's id form, so this can't fail; a failure
+/// would be a bug, a 500, never a made-up value.
+fn wire_id<T: TryFrom<String, Error = String>>(k: Key) -> Result<T, MapError> {
+    T::try_from(k.as_str().to_owned()).map_err(|_| MapError::NotAnId(k))
 }
 
 fn building_type(k: BuildingKind) -> Result<w::BuildingType, MapError> {
-    match k {
-        v0::DRILL => Ok(w::BuildingType::Drill),
-        v0::REFINERY => Ok(w::BuildingType::Refinery),
-        v0::SHIPYARD => Ok(w::BuildingType::Shipyard),
-        other => Err(MapError::Unrepresentable(other.0)),
-    }
-}
-
-fn ship_kind(t: w::ShipType) -> ShipKind {
-    match t {
-        w::ShipType::ColonyShip => v0::COLONY_SHIP,
-        w::ShipType::CargoVessel => v0::CARGO_VESSEL,
-    }
+    wire_id(k.0)
 }
 
 fn ship_type(k: ShipKind) -> Result<w::ShipType, MapError> {
-    match k {
-        v0::COLONY_SHIP => Ok(w::ShipType::ColonyShip),
-        v0::CARGO_VESSEL => Ok(w::ShipType::CargoVessel),
-        other => Err(MapError::Unrepresentable(other.0)),
-    }
+    wire_id(k.0)
 }
-
-/// The ids the wire can carry: Rules v0's kinds and resources.
-pub const WIRE_IDS: [Key; 7] = [
-    v0::ORE,
-    v0::INGOT,
-    v0::DRILL.0,
-    v0::REFINERY.0,
-    v0::SHIPYARD.0,
-    v0::COLONY_SHIP.0,
-    v0::CARGO_VESSEL.0,
-];
 
 fn mission(m: w::Mission) -> Mission {
     match m {
@@ -132,14 +151,31 @@ fn wire_mission(m: Mission) -> w::Mission {
     }
 }
 
+/// Cargo on the wire: the positive amounts only (the core never stores a zero).
 fn cargo(c: &Cargo) -> Result<w::Cargo, MapError> {
-    if let Some((other, _)) = c.iter().find(|(r, _)| *r != v0::ORE && *r != v0::INGOT) {
-        return Err(MapError::Unrepresentable(other));
-    }
-    Ok(w::Cargo {
-        iron_ore_g: c.get(v0::ORE),
-        iron_ingot_g: c.get(v0::INGOT),
-    })
+    Ok(w::Cargo(
+        c.iter()
+            .filter(|(_, g)| *g > 0)
+            .map(|(r, g)| Ok((wire_id(r)?, g)))
+            .collect::<Result<_, MapError>>()?,
+    ))
+}
+
+/// A build's progress per resource of its cost (RULING-14).
+fn parts(p: &core::Progress) -> Result<api::Parts, MapError> {
+    p.parts
+        .iter()
+        .map(|(r, part)| {
+            Ok((
+                wire_id(*r)?,
+                api::Part {
+                    delivered_g: part.delivered_g,
+                    cost_g: part.cost_g,
+                    rate_g_per_h: part.rate_g_per_h,
+                },
+            ))
+        })
+        .collect()
 }
 
 fn status(l: Option<FlowLabel>) -> Option<api::FlowStatus> {
@@ -173,9 +209,9 @@ pub enum MapError {
     /// A building under construction without its progress: the core's views always give one.
     #[error("building {0} is under construction but has no progress")]
     MissingProgress(u64),
-    /// An id the wire's closed types don't have: serve refuses such a catalog at start.
-    #[error("the wire has no type for \"{0}\"")]
-    Unrepresentable(Key),
+    /// An engine id the wire's id form refuses: unreachable, since a `Key` has that form.
+    #[error("\"{0}\" is not of the wire's id form")]
+    NotAnId(Key),
 }
 
 /// Times on the wire for one universe.
@@ -194,11 +230,10 @@ impl Clock {
         t.map(|t| self.at(t)).transpose()
     }
 
-    /// A command's own events. Events carry no times; they fail only on an id the wire can't
-    /// carry, which serve's start-up check rules out.
+    /// A command's own events. Events carry no times; they can't fail but for a bug.
     ///
     /// # Errors
-    /// [`MapError::Unrepresentable`].
+    /// [`MapError::NotAnId`].
     pub fn events(self, events: &[DomainEvent]) -> Result<Vec<Event>, MapError> {
         events.iter().map(|e| event(e.clone())).collect()
     }
@@ -231,9 +266,7 @@ impl Clock {
                         ShipBuildStatus::Waiting => api::ShipBuildState::Waiting,
                     },
                     status: status(s.label),
-                    delivered_g: s.progress.delivered_g,
-                    cost_g: s.progress.cost_g,
-                    rate_g_per_h: s.progress.rate_g_per_h,
+                    parts: parts(&s.progress)?,
                     eta: self.maybe(s.progress.eta_ms)?,
                 })
             })
@@ -243,10 +276,12 @@ impl Clock {
             owner: v.owner.map(player_id),
             as_of: self.at(v.as_of)?,
             valid_until: self.maybe(v.valid_until)?,
-            stocks: api::Stocks {
-                iron_ore: stock(wire_stock(&v.stocks, v0::ORE)?),
-                iron_ingot: stock(wire_stock(&v.stocks, v0::INGOT)?),
-            },
+            stocks: api::Stocks(
+                v.stocks
+                    .iter()
+                    .map(|(r, s)| Ok((wire_id(*r)?, stock(*s))))
+                    .collect::<Result<BTreeMap<_, _>, MapError>>()?,
+            ),
             buildings,
             position: position(v.position),
             slots: v.slots,
@@ -276,9 +311,7 @@ impl Clock {
                     id,
                     building_type,
                     status,
-                    delivered_g: p.delivered_g,
-                    cost_g: p.cost_g,
-                    rate_g_per_h: p.rate_g_per_h,
+                    parts: parts(&p)?,
                     eta: self.maybe(p.eta_ms)?,
                 }
             }
@@ -479,14 +512,72 @@ fn event(e: DomainEvent) -> Result<Event, MapError> {
     })
 }
 
-/// A view's stock of `resource`, which the wire's fixed stocks need: every planet has one for
-/// each resource of the rules, and serve runs only rules the wire can carry.
-fn wire_stock(
-    stocks: &std::collections::BTreeMap<Key, core::StockView>,
-    resource: Key,
-) -> Result<core::StockView, MapError> {
-    stocks
-        .get(&resource)
-        .copied()
-        .ok_or(MapError::Unrepresentable(resource))
+/// RULING-12's table against Rules v0, without a database, so a broken id check fails locally
+/// and not only in CI's Postgres stage (R1's N3 on #104).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v0() -> Rules {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0");
+        voidforge_rules::load(&dir).expect("rules/v0 loads").rules
+    }
+
+    fn request(json: &str) -> CommandRequest {
+        serde_json::from_str(json).expect("a well-formed request")
+    }
+
+    #[test]
+    fn an_id_not_in_rules_is_malformed_body_naming_it() {
+        let rules = v0();
+        for (json, named) in [
+            (
+                r#"{"type":"build_building","payload":{"planet_id":1,"building_type":"warp_gate"}}"#,
+                "building type `warp_gate`",
+            ),
+            (
+                r#"{"type":"queue_ship","payload":{"shipyard_id":1,"ship_type":"hauler"}}"#,
+                "ship type `hauler`",
+            ),
+            (
+                r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"unobtainium":1}}}"#,
+                "resource `unobtainium`",
+            ),
+            (
+                r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"iron_ore_g":0,"iron_ingot_g":0}}}"#,
+                "resource `iron_ingot_g`",
+            ),
+            // An unknown id comes before a repeated ship, as serde's refusal did (N1).
+            (
+                r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1,1],"cargo":{"unobtainium":1}}}"#,
+                "resource `unobtainium`",
+            ),
+        ] {
+            let e = action(request(json), &rules).expect_err(json);
+            assert_eq!(e.code, ErrorCode::MalformedBody, "{json}");
+            assert!(e.message.contains(named), "{json}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn v0_ids_pass_and_the_core_keeps_its_own_rules() {
+        let rules = v0();
+        for json in [
+            r#"{"type":"build_building","payload":{"planet_id":1,"building_type":"drill"}}"#,
+            r#"{"type":"build_building","payload":{"planet_id":1,"building_type":"shipyard"}}"#,
+            r#"{"type":"queue_ship","payload":{"shipyard_id":1,"ship_type":"cargo_vessel"}}"#,
+            r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"iron_ingot":1}}}"#,
+            // The core's to refuse: no cargo, and a negative amount (422 invalid_cargo).
+            r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{}}}"#,
+            r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1],"cargo":{"iron_ore":-1}}}"#,
+        ] {
+            assert!(action(request(json), &rules).is_ok(), "{json}");
+        }
+        let e = action(
+            request(r#"{"type":"assemble_fleet","payload":{"planet_id":1,"ship_ids":[1,1],"cargo":{}}}"#),
+            &rules,
+        )
+        .expect_err("a repeated ship");
+        assert_eq!(e.code, ErrorCode::DuplicateShipIds);
+    }
 }

@@ -17,6 +17,7 @@
 //! saved login, it expired, or it was refused); 9 the API refused the request.
 
 mod client;
+mod kinds;
 mod login;
 mod scenario;
 mod session;

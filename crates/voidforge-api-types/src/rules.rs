@@ -1,10 +1,17 @@
-//! `GET /rules` (P4.1r, D-058): the rules the universe runs, so a client can say what a choice
-//! costs. The sections and field names are the rules file's own (`rules/v0.toml`), so a reader
-//! of either knows the other; units are D-045's (grams, milliseconds, distance units per hour).
-//! Worldgen is left out: it's a seed-time detail (the advisor's A1).
+//! `GET /rules` (P4.1r, D-058; the catalog view since slice 72 PR 3, D-092): the rules the
+//! universe runs, so a client can name every kind and resource and say what a choice costs. It
+//! lists the catalog's resources, buildings (by role) and ships (by capability) with their
+//! display names, each list already in display order: the catalog's `order` ascending, ties by
+//! id, entries without an `order` last (phase4-ux §10.1). Units are D-045's (grams,
+//! milliseconds, distance units per hour). Worldgen is left out: it's a seed-time detail (the
+//! advisor's A1).
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::wire::{BuildingType, ResourceId, ShipType};
 
 /// `GET /rules`: the rules the running universe was loaded with. Public, and the same for every
 /// player.
@@ -15,146 +22,138 @@ pub struct RulesView {
     pub version: u32,
     /// The rules' name, such as `v0` or `v0-fast` (the fast test rules).
     pub name: String,
-    /// Every planet's slots and stock caps.
-    pub planet: PlanetRules,
-    /// What every player starts with on their homeworld.
-    pub homeworld: HomeworldRules,
-    /// Each building kind.
-    pub buildings: BuildingRules,
-    /// Each ship kind.
-    pub ships: ShipRules,
-    /// The score's weights.
-    pub scoring: ScoringRules,
-}
-
-/// A planet's slots and caps.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlanetRules {
+    /// The rules hash the universe is pinned to (`vf-rules-hash/1`, D-088), as lowercase hex.
+    pub rules_hash: String,
     /// Building slots per planet.
     pub slots: u32,
-    /// The most Iron Ore a planet holds, in grams.
-    pub ore_cap_g: i64,
-    /// The most Iron Ingots a planet holds, in grams.
-    pub ingot_cap_g: i64,
+    /// Points per planet owned.
+    pub planet_score: i64,
+    /// Every resource, in display order.
+    pub resources: Vec<ResourceRules>,
+    /// Every building kind, in display order.
+    pub buildings: Vec<BuildingRules>,
+    /// Every ship kind, in display order.
+    pub ships: Vec<ShipRules>,
+    /// What every player starts with on their homeworld.
+    pub homeworld: HomeworldRules,
+}
+
+/// How a kind or a resource is named (phase4-ux §10.1 says which form goes where). The
+/// catalog's optional forms are filled in: a missing plural or short is the name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Names {
+    /// The name, such as `Iron ingots` or `Cargo Vessel`.
+    pub name: String,
+    /// The plural, such as `Cargo Vessels`.
+    pub plural: String,
+    /// The short form used in amounts, such as `ingots`.
+    pub short: String,
+    /// The description, possibly empty.
+    pub description: String,
+    /// The display order; null when the catalog gives none (listed last).
+    #[schema(required = true)]
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub order: Option<i64>,
+}
+
+/// A resource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceRules {
+    /// Its id.
+    pub id: ResourceId,
+    /// Its names.
+    pub names: Names,
+    /// The most a planet holds, in grams.
+    pub cap_g: i64,
+    /// Points for holding it.
+    pub score: MassPointsRules,
+}
+
+/// A building kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingRules {
+    /// Its id.
+    pub id: BuildingType,
+    /// Its names.
+    pub names: Names,
+    /// Grams of each resource it costs, drawn evenly over the build time.
+    pub cost: BTreeMap<ResourceId, i64>,
+    /// How long it takes to build, in milliseconds.
+    pub build_time_ms: i64,
+    /// How long it takes to demolish, in milliseconds.
+    pub demolition_time_ms: i64,
+    /// Points per one owned.
+    pub score: i64,
+    /// What it does.
+    pub role: RoleRules,
+}
+
+/// What a building does: exactly one role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoleRules {
+    /// Produces a resource from nothing.
+    Extractor {
+        /// What it produces.
+        resource: ResourceId,
+        /// Grams per hour.
+        rate_g_per_h: i64,
+    },
+    /// Turns `a` grams of `input` into `b` grams of `output`.
+    Converter {
+        /// What it takes.
+        input: ResourceId,
+        /// Grams of input per batch.
+        a: i64,
+        /// What it makes.
+        output: ResourceId,
+        /// Grams of output per batch.
+        b: i64,
+        /// The input it takes, in grams per hour.
+        intake_g_per_h: i64,
+        /// The output it makes at that intake, in grams per hour.
+        output_g_per_h: i64,
+    },
+    /// Builds ships.
+    Shipyard {
+        /// Ships it builds at once.
+        parallel_builds: u32,
+    },
+}
+
+/// A ship kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShipRules {
+    /// Its id.
+    pub id: ShipType,
+    /// Its names.
+    pub names: Names,
+    /// Grams of each resource it costs, drawn evenly over the build time.
+    pub cost: BTreeMap<ResourceId, i64>,
+    /// How long it takes to build, in milliseconds.
+    pub build_time_ms: i64,
+    /// Its speed, in distance units per hour.
+    pub speed_du_per_h: i64,
+    /// The cargo it carries, in grams; 0 carries nothing.
+    pub cargo_capacity_g: i64,
+    /// Whether it founds a colony (and is consumed doing so).
+    pub colonizes: bool,
+    /// Points per one owned.
+    pub score: i64,
 }
 
 /// A homeworld at the start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeworldRules {
-    /// Operational drills.
-    pub drills: u32,
-    /// Operational refineries.
-    pub refineries: u32,
-    /// Iron Ore, in grams.
-    pub ore_g: i64,
-    /// Iron Ingots, in grams.
-    pub ingots_g: i64,
-}
-
-/// Each building kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BuildingRules {
-    /// The drill.
-    pub drill: DrillRules,
-    /// The refinery.
-    pub refinery: RefineryRules,
-    /// The shipyard.
-    pub shipyard: ShipyardRules,
-}
-
-/// A drill: mines Iron Ore.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DrillRules {
-    /// The ingots it costs to build, in grams.
-    pub cost_g: i64,
-    /// How long it takes to build, in milliseconds.
-    pub build_time_ms: i64,
-    /// How long it takes to demolish, in milliseconds.
-    pub demolition_time_ms: i64,
-    /// The ore it mines, in grams per hour.
-    pub output_g_per_h: i64,
-}
-
-/// A refinery: turns Iron Ore into Iron Ingots.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RefineryRules {
-    /// The ingots it costs to build, in grams.
-    pub cost_g: i64,
-    /// How long it takes to build, in milliseconds.
-    pub build_time_ms: i64,
-    /// How long it takes to demolish, in milliseconds.
-    pub demolition_time_ms: i64,
-    /// The ore it takes, in grams per hour.
-    pub intake_g_per_h: i64,
-    /// Grams of ingots per gram of ore.
-    pub ingots_per_ore: i64,
-    /// The ingots it makes, in grams per hour.
-    pub output_g_per_h: i64,
-}
-
-/// A shipyard: builds ships.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ShipyardRules {
-    /// The ingots it costs to build, in grams.
-    pub cost_g: i64,
-    /// How long it takes to build, in milliseconds.
-    pub build_time_ms: i64,
-    /// How long it takes to demolish, in milliseconds.
-    pub demolition_time_ms: i64,
-    /// Ships it builds at once.
-    pub parallel_builds: u32,
-}
-
-/// Each ship kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ShipRules {
-    /// The colony ship.
-    pub colony_ship: ShipKindRules,
-    /// The cargo vessel.
-    pub cargo_vessel: ShipKindRules,
-}
-
-/// A ship kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ShipKindRules {
-    /// The ingots it costs to build, in grams.
-    pub cost_g: i64,
-    /// How long it takes to build, in milliseconds.
-    pub build_time_ms: i64,
-    /// Its speed, in distance units per hour.
-    pub speed_du_per_h: i64,
-    /// The cargo it carries, in grams.
-    pub cargo_capacity_g: i64,
-}
-
-/// The score's weights: points per planet, building and ship owned, and per mass of stock.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ScoringRules {
-    /// Per planet.
-    pub planet: i64,
-    /// Per drill.
-    pub drill: i64,
-    /// Per refinery.
-    pub refinery: i64,
-    /// Per shipyard.
-    pub shipyard: i64,
-    /// Per colony ship.
-    pub colony_ship: i64,
-    /// Per cargo vessel.
-    pub cargo_vessel: i64,
-    /// For Iron Ore.
-    pub ore: MassPointsRules,
-    /// For Iron Ingots.
-    pub ingots: MassPointsRules,
+    /// Operational buildings of each kind.
+    pub buildings: BTreeMap<BuildingType, u32>,
+    /// Grams of each resource in storage.
+    pub stocks: BTreeMap<ResourceId, i64>,
 }
 
 /// Points for a stock: `points` for every whole `per_g` grams.

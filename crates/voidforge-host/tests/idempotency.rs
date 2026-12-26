@@ -524,7 +524,10 @@ async fn every_receipt_survives_a_restart_exactly() {
     let mut receipts = Vec::new();
     for (at, k) in e.script() {
         clock.0.set(EPOCH + at);
-        let command = e.command(k, &handle.read().world);
+        let command = {
+            let read = handle.read();
+            e.command(k, &read.world, &read.rules)
+        };
         receipts.push(
             timeout(handle.submit_with_key(command, common::key_for(k)))
                 .await

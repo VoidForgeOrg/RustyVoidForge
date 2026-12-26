@@ -116,7 +116,7 @@ fn home_planet(owner: &str) -> Value {
         "stocks": {"iron_ore": stock(2_000_000_000), "iron_ingot": stock(1_500_000_000)},
         "buildings": [
             {"state": "under_construction", "id": 15, "type": "shipyard", "status": "running",
-             "delivered_g": 504_000_000, "cost_g": 1_200_000_000, "rate_g_per_h": 100_000_000,
+             "parts": {"iron_ingot": {"delivered_g": 504_000_000, "cost_g": 1_200_000_000, "rate_g_per_h": 100_000_000}},
              "eta": "2026-10-20T18:10:00.000Z"},
             {"state": "operational", "id": 12, "type": "drill", "status": "running"},
             {"state": "operational", "id": 16, "type": "shipyard", "status": "running"},
@@ -126,7 +126,7 @@ fn home_planet(owner: &str) -> Value {
         "position": {"x": 0, "y": 0, "z": 0}, "slots": 8,
         "ship_builds": [
             {"id": 20, "shipyard_id": 16, "ship_type": "colony_ship", "state": "active", "status": "running",
-             "delivered_g": 240_000_000, "cost_g": 800_000_000, "rate_g_per_h": 80_000_000,
+             "parts": {"iron_ingot": {"delivered_g": 240_000_000, "cost_g": 800_000_000, "rate_g_per_h": 80_000_000}},
              "eta": "2026-10-20T18:11:00.000Z"},
         ],
         "roster": [
@@ -139,7 +139,7 @@ fn home_planet(owner: &str) -> Value {
 fn stationed(id: u64, at: u64, ingots: i64) -> Value {
     json!({
         "state": "stationed", "fleet_id": id, "ships": [{"ship_id": 30, "ship_type": "cargo_vessel"}],
-        "cargo": {"iron_ore_g": 0, "iron_ingot_g": ingots}, "capacity_g": 500_000_000,
+        "cargo": {"iron_ingot": ingots}, "capacity_g": 500_000_000,
         "speed_du_per_h": 15_000, "at_planet_id": at,
     })
 }
@@ -152,11 +152,11 @@ fn my_fleets() -> Value {
     json!({"as_of": "2026-10-20T18:04:12.900Z", "valid_until": null, "fleets": [
         stationed(21, 7, 500_000_000),
         {"state": "in_transit", "fleet_id": 22, "ships": [{"ship_id": 40, "ship_type": "colony_ship"}],
-         "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}, "capacity_g": 0, "speed_du_per_h": 10_000,
+         "cargo": {}, "capacity_g": 0, "speed_du_per_h": 10_000,
          "origin_planet_id": 7, "target_planet_id": 12, "mission": "colonize",
          "departed_at": "2026-10-20T18:03:10.100Z", "arrives_at": "2026-10-20T18:20:00.000Z"},
         {"state": "returning", "fleet_id": 23, "ships": [{"ship_id": 41, "ship_type": "colony_ship"}],
-         "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}, "capacity_g": 0, "speed_du_per_h": 10_000,
+         "cargo": {}, "capacity_g": 0, "speed_du_per_h": 10_000,
          "origin_planet_id": 7, "arrives_at": "2026-10-20T18:07:00.000Z"},
         stationed(24, 9, 0),
     ]})
@@ -255,11 +255,11 @@ async fn every_action_sends_its_one_command_and_says_done() {
                 ("planet_id", "7"),
                 ("ship", "31"),
                 ("ship", "30"),
-                ("ore", ""),
-                ("ingots", "500.25"),
+                ("cargo_iron_ore", ""),
+                ("cargo_iron_ingot", "500.25"),
             ],
             json!({"type": "assemble_fleet", "payload": {"planet_id": 7, "ship_ids": [31, 30],
-                "cargo": {"iron_ore_g": 0, "iron_ingot_g": 500_250_000}}}),
+                "cargo": {"iron_ingot": 500_250_000}}}),
             json!([]),
             "/fleets",
             "Done: a fleet of 2 ships was assembled at Planet #7.",
@@ -307,8 +307,8 @@ async fn every_action_sends_its_one_command_and_says_done() {
                 ("return_to", "/fleets"),
                 ("fleet_id", "21"),
                 ("planet_id", "7"),
-                ("aboard_ore_g", "0"),
-                ("aboard_ingots_g", "500000000"),
+                ("aboard_iron_ore_g", "0"),
+                ("aboard_iron_ingot_g", "500000000"),
             ],
             json!({"type": "trigger_unload", "payload": {"fleet_id": 21}}),
             // As the core answers it: no event of its own (D-028). The stand-in's fleets still
@@ -365,8 +365,8 @@ async fn a_success_lists_its_events_and_unloading_nothing_says_so() {
             ("return_to", "/fleets"),
             ("fleet_id", "21"),
             ("planet_id", "7"),
-            ("aboard_ore_g", "0"),
-            ("aboard_ingots_g", "500000000"),
+            ("aboard_iron_ore_g", "0"),
+            ("aboard_iron_ingot_g", "500000000"),
         ],
     )
     .await;
@@ -837,7 +837,7 @@ async fn the_web_s_checks_refuse_before_any_call() {
                 ("action", "assemble_fleet"),
                 ("planet_id", "7"),
                 ("ship", "30"),
-                ("ingots", "1,500"),
+                ("cargo_iron_ingot", "1,500"),
             ],
             "<strong>Enter cargo in tonnes, like 250 or 12.5.</strong>",
         ),
@@ -875,7 +875,7 @@ async fn the_web_s_checks_refuse_before_any_call() {
             ("action", "assemble_fleet"),
             ("planet_id", "7"),
             ("ship", "30"),
-            ("ingots", "1,500"),
+            ("cargo_iron_ingot", "1,500"),
             ("key", &key),
         ],
     )
@@ -886,7 +886,7 @@ async fn the_web_s_checks_refuse_before_any_call() {
             ("action", "assemble_fleet"),
             ("planet_id", "7"),
             ("ship", "30"),
-            ("ingots", "1500"),
+            ("cargo_iron_ingot", "1500"),
             ("key", &key),
         ],
     )
@@ -1072,12 +1072,12 @@ async fn a_confirm_page_reads_what_it_states() {
         .collect();
     reads.sort();
     assert_eq!(reads, ["/players/me", "/players/me/fleets", "/rules"]);
-    // Without /rules, Demolish's line has no time (§5.7).
+    // Without /rules, a confirm page names a kind it can't read, so it answers the page retry
+    // (phase4-ux §10.3), not a line without the time.
     *w.api.rules.lock().unwrap() = Reply::error(500, "internal");
-    has(
-        &b.get("/planets/7/demolish/12").await.body,
-        "<p>Planet #7. It stops working now, and nothing is refunded. The slot frees when demolition ends.</p>",
-    );
+    let page = b.get("/planets/7/demolish/12").await;
+    assert_eq!(page.status, 500, "{}", page.body);
+    has(&page.body, "Couldn't load this page");
 }
 
 #[tokio::test]
@@ -1259,12 +1259,12 @@ async fn an_unload_says_what_moved_from_the_fleet_after_it() {
     let page = b.get("/fleets").await.body;
     let fields = act_form_fields(&page, "trigger_unload");
     assert!(
-        fields.contains(&("aboard_ingots_g".to_owned(), "500000000".to_owned())),
+        fields.contains(&("aboard_iron_ingot_g".to_owned(), "500000000".to_owned())),
         "{fields:?}"
     );
     // After it, 20 t is still aboard: 480 t moved, and the rest is named.
     let mut after = my_fleets();
-    after["fleets"][0]["cargo"]["iron_ingot_g"] = json!(20_000_000);
+    after["fleets"][0]["cargo"]["iron_ingot"] = json!(20_000_000);
     // Another stationed fleet (24, empty) comes first in the read, so only the unloaded fleet's
     // own cargo gives these words (the table's survivor on 1d3a6a4).
     after["fleets"].as_array_mut().unwrap().rotate_right(1);
@@ -1291,7 +1291,7 @@ async fn an_unload_says_what_moved_from_the_fleet_after_it() {
     let page = b.get("/fleets").await.body;
     let fields = act_form_fields(&page, "trigger_unload");
     let mut after = my_fleets();
-    after["fleets"][0]["cargo"]["iron_ingot_g"] = json!(0);
+    after["fleets"][0]["cargo"]["iron_ingot"] = json!(0);
     reply(&w, "/players/me/fleets", &after);
     let pairs: Vec<(&str, &str)> = fields
         .iter()
@@ -1348,7 +1348,7 @@ async fn a_replayed_unload_is_neutral_and_already_submitted() {
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let mut after = my_fleets();
-    after["fleets"][0]["cargo"]["iron_ingot_g"] = json!(0);
+    after["fleets"][0]["cargo"]["iron_ingot"] = json!(0);
     reply(&w, "/players/me/fleets", &after);
     submit(&mut b, &pairs).await;
     has(

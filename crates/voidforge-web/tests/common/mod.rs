@@ -461,28 +461,38 @@ async fn api_any(
     response
 }
 
-/// `/rules` as the server answers it for v0 (its routes snapshot), with `name` set.
+/// `/rules` as the server answers it for v0 (its routes snapshot, `fixtures/rules_v0.json`),
+/// with `name` set.
 pub fn rules_view(name: &str) -> Value {
-    json!({
-        "buildings": {
-            "drill": {"build_time_ms": 10800000, "cost_g": 150000000, "demolition_time_ms": 3600000, "output_g_per_h": 10000000},
-            "refinery": {"build_time_ms": 14400000, "cost_g": 250000000, "demolition_time_ms": 3600000, "ingots_per_ore": 2, "intake_g_per_h": 8000000, "output_g_per_h": 16000000},
-            "shipyard": {"build_time_ms": 43200000, "cost_g": 1200000000, "demolition_time_ms": 7200000, "parallel_builds": 3}
-        },
-        "homeworld": {"drills": 1, "ingots_g": 1500000000, "ore_g": 2000000000, "refineries": 1},
-        "name": name,
-        "planet": {"ingot_cap_g": 5000000000_u64, "ore_cap_g": 10000000000_u64, "slots": 8},
-        "scoring": {
-            "cargo_vessel": 150, "colony_ship": 400, "drill": 100,
-            "ingots": {"per_g": 10000000, "points": 2}, "ore": {"per_g": 10000000, "points": 1},
-            "planet": 1000, "refinery": 150, "shipyard": 500
-        },
-        "ships": {
-            "cargo_vessel": {"build_time_ms": 14400000, "cargo_capacity_g": 500000000, "cost_g": 300000000, "speed_du_per_h": 15000},
-            "colony_ship": {"build_time_ms": 36000000, "cargo_capacity_g": 0, "cost_g": 800000000, "speed_du_per_h": 10000}
-        },
-        "version": 0
-    })
+    let mut v: Value = serde_json::from_str(include_str!("../fixtures/rules_v0.json"))
+        .expect("the fixture is the rules view");
+    v["name"] = json!(name);
+    v
+}
+
+/// phase4-ux §10's worked set as `/rules` answers it: v0 plus steel, a Foundry (a converter
+/// whose cost is ingots and steel) and a Hauler (2,000 t of hold, costing ingots and steel).
+pub fn worked_rules() -> Value {
+    let names = |name: &str, plural: &str, short: &str, order: i64| json!({"name": name, "plural": plural, "short": short, "description": "", "order": order});
+    let mut v = rules_view("worked");
+    v["resources"].as_array_mut().unwrap().push(json!({
+        "id": "steel", "names": names("Steel", "Steel", "steel", 30),
+        "cap_g": 1_000_000_000, "score": {"points": 1, "per_g": 10_000_000}
+    }));
+    v["buildings"].as_array_mut().unwrap().push(json!({
+        "id": "foundry", "names": names("Foundry", "Foundries", "Foundry", 40),
+        "cost": {"iron_ingot": 100_000_000, "steel": 20_000_000},
+        "build_time_ms": 14_400_000, "demolition_time_ms": 3_600_000, "score": 10,
+        "role": {"kind": "converter", "input": "iron_ingot", "a": 1, "output": "steel", "b": 1,
+            "intake_g_per_h": 1_000_000, "output_g_per_h": 1_000_000}
+    }));
+    v["ships"].as_array_mut().unwrap().push(json!({
+        "id": "hauler", "names": names("Hauler", "Haulers", "Hauler", 30),
+        "cost": {"iron_ingot": 900_000_000, "steel": 50_000_000}, "build_time_ms": 28_800_000,
+        "speed_du_per_h": 8_000, "cargo_capacity_g": 2_000_000_000_i64, "colonizes": false,
+        "score": 300
+    }));
+    v
 }
 
 /// The API stand-in alone, serving: for the client's own tests.

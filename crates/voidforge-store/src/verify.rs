@@ -27,9 +27,10 @@ pub struct Finding {
     /// `snapshot`, `checkpoints`, `end_events`, `end_hash`, `scores`; for a refusal, `build`,
     /// `rules_version` or `kind`.
     pub what: &'static str,
-    /// What the source holds (or the pin expects, for a refusal).
+    /// For a divergence, what the source holds. For a refusal, what this reader requires: its
+    /// build, the loaded rules' version and hash, the format it reads.
     pub expected: String,
-    /// What replay found.
+    /// For a divergence, what replay produced. For a refusal, what the source holds.
     pub found: String,
 }
 
@@ -161,13 +162,18 @@ pub(crate) fn snapshot_error(seq: Option<i64>, e: SnapshotError) -> VerifyError 
             expected.to_string(),
             found.to_string(),
         ),
+        // Like the others, expected is the reader's (the loaded rules) and found the stored
+        // value; RulesChanged names them the other way round, as the universe's pin (QA's LOW on
+        // #103, RULING-13).
         SnapshotError::RulesChanged {
-            expected, found, ..
+            expected: pinned,
+            found: loaded,
+            ..
         } => VerifyError::refused(
             seq,
             "rules_hash",
-            snapshot::hex(&expected),
-            snapshot::hex(&found),
+            snapshot::hex(&loaded),
+            snapshot::hex(&pinned),
         ),
         SnapshotError::PredatesCatalog { format } => VerifyError::refused(
             seq,

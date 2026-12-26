@@ -1,198 +1,153 @@
-//! `GET /rules` (P4.1r, D-058): the rules the running universe was loaded with, as
-//! [`RulesView`]. `serve` maps the `Rules` it verified against the universe (D-050) once, and
-//! the route answers the bytes built then: no file is read per request, and nothing can go
-//! stale, since the rules are fixed for the process.
+//! `GET /rules` (P4.1r, D-058; the catalog view since slice 72 PR 3, D-092): the rules the
+//! running universe was loaded with, as [`RulesView`]. `serve` maps the catalog it verified
+//! against the universe (D-050) once, and the route answers the bytes built then: no file is
+//! read per request, and nothing can go stale, since the rules are fixed for the process.
 //!
-//! The wire's rules view is closed until slice 72 PR 3: Rules v0's two resources, three
-//! buildings and two ships, each in v0's shape. [`view`] maps exactly that and refuses anything
-//! else, naming it, so `serve` refuses at start a catalog the wire can't carry (D-091) rather
-//! than dropping or renaming what it can't show. Worldgen is dropped, as before (the advisor's
-//! A1: a seed-time detail).
+//! Every list is in display order (phase4-ux §10.1): the catalog's `order` ascending, ties by
+//! id, entries without an `order` last. A missing plural or short is the name. Worldgen is
+//! dropped, as before (the advisor's A1: a seed-time detail).
+
+use std::collections::BTreeMap;
 
 use axum::body::Bytes;
 use voidforge_api_types::rules::{
-    BuildingRules, DrillRules, HomeworldRules, MassPointsRules, PlanetRules, RefineryRules,
-    RulesView, ScoringRules, ShipKindRules, ShipRules, ShipyardRules,
+    BuildingRules, HomeworldRules, MassPointsRules, Names, ResourceRules, RoleRules, RulesView,
+    ShipRules,
 };
-use voidforge_host::{Key, MassPoints, Role, Rules};
-use voidforge_rules::v0;
+use voidforge_api_types::wire::{BuildingType, ResourceId, ShipType};
+use voidforge_rules::catalog::{Catalog, Display, Id, MassScore, Role, converter_output_g_per_h};
 
-/// Why the wire can't carry a rule set.
+/// A catalog `/rules` can't show. Validation refuses every such catalog, so a loaded one never
+/// is; serve still refuses it by name at start rather than panic (R1-1 on #104).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the API can't show these rules until slice 72 PR 3: {0}")]
-pub struct Unrepresentable(pub String);
+#[error("/rules can't show these rules: {0}")]
+pub struct ViewError(pub String);
 
-fn refuse(what: impl Into<String>) -> Unrepresentable {
-    Unrepresentable(what.into())
+/// A catalog id as the wire's: the catalog's id form is the wire's (D-088), so this holds.
+fn id<T: TryFrom<String, Error = String>>(i: &Id) -> T {
+    T::try_from(i.as_str().to_owned()).expect("a catalog id has the wire's id form")
 }
 
-/// Exactly these ids.
-fn exactly<'a>(
-    what: &str,
-    have: impl Iterator<Item = &'a Key>,
-    want: &[Key],
-) -> Result<(), Unrepresentable> {
-    let have: Vec<Key> = have.copied().collect();
-    let mut want = want.to_vec();
-    want.sort();
-    if have != want {
-        let names = |v: &[Key]| v.iter().map(Key::as_str).collect::<Vec<_>>().join(", ");
-        return Err(refuse(format!(
-            "{what} are {}; the API has exactly {}",
-            names(&have),
-            names(&want)
-        )));
+fn names(d: &Display) -> Names {
+    Names {
+        name: d.name.clone(),
+        plural: d.plural.clone().unwrap_or_else(|| d.name.clone()),
+        short: d.short.clone().unwrap_or_else(|| d.name.clone()),
+        description: d.description.clone(),
+        order: d.order,
     }
-    Ok(())
 }
 
-/// The ingots a v0-shaped build costs, refusing any other resource.
-fn ingots_only(
-    path: &str,
-    cost: &std::collections::BTreeMap<Key, i64>,
-) -> Result<i64, Unrepresentable> {
-    if cost.keys().any(|r| *r != v0::INGOT) {
-        return Err(refuse(format!(
-            "{path} costs something other than iron_ingot"
-        )));
+/// Entries in display order: `order` ascending, ties by id, those without one last.
+fn ordered<T>(entries: &BTreeMap<Id, T>, display: impl Fn(&T) -> &Display) -> Vec<(&Id, &T)> {
+    let mut v: Vec<_> = entries.iter().collect();
+    // A BTreeMap iterates by id, and the sort is stable, so ties stay in id order.
+    v.sort_by_key(|(_, t)| {
+        let order = display(t).order;
+        (order.is_none(), order)
+    });
+    v
+}
+
+fn amounts(m: &BTreeMap<Id, i64>) -> BTreeMap<ResourceId, i64> {
+    m.iter().map(|(r, g)| (id(r), *g)).collect()
+}
+
+fn mass(s: MassScore) -> MassPointsRules {
+    MassPointsRules {
+        points: s.points,
+        per_g: s.per_g,
     }
-    Ok(cost.get(&v0::INGOT).copied().unwrap_or(0))
 }
 
-/// Whether the wire can carry `rules`: the check `serve` runs at start.
-///
-/// # Errors
-/// [`Unrepresentable`], naming the first id or shape the wire has no place for.
-pub fn representable(rules: &Rules) -> Result<(), Unrepresentable> {
-    view(rules).map(|_| ())
-}
-
-/// The view of `rules`.
-///
-/// # Errors
-/// [`Unrepresentable`] for a rule set beyond Rules v0's ids and shapes.
-pub fn view(rules: &Rules) -> Result<RulesView, Unrepresentable> {
-    exactly(
-        "the resources",
-        rules.resources.keys(),
-        &[v0::ORE, v0::INGOT],
-    )?;
-    exactly(
-        "the buildings",
-        rules.buildings.keys().map(|k| &k.0),
-        &[v0::DRILL.0, v0::REFINERY.0, v0::SHIPYARD.0],
-    )?;
-    exactly(
-        "the ships",
-        rules.ships.keys().map(|k| &k.0),
-        &[v0::COLONY_SHIP.0, v0::CARGO_VESSEL.0],
-    )?;
-    let drill = v0::building(rules, v0::DRILL);
-    let output_g_per_h = match drill.role {
+fn role(building: &Id, r: &Role) -> Result<RoleRules, ViewError> {
+    Ok(match r {
         Role::Extractor {
             resource,
             rate_g_per_h,
-        } if resource == v0::ORE => rate_g_per_h,
-        _ => return Err(refuse("the drill does not extract iron_ore")),
-    };
-    let refinery = v0::building(rules, v0::REFINERY);
-    let (intake_g_per_h, ingots_per_ore) = match refinery.role {
+        } => RoleRules::Extractor {
+            resource: id(resource),
+            rate_g_per_h: *rate_g_per_h,
+        },
         Role::Converter {
             input,
-            a: 1,
+            a,
             output,
             b,
             intake_g_per_h,
-        } if input == v0::ORE && output == v0::INGOT => (intake_g_per_h, b),
-        _ => return Err(refuse("the refinery is not \"1 iron_ore -> k iron_ingot\"")),
-    };
-    let output = intake_g_per_h
-        .checked_mul(ingots_per_ore)
-        .ok_or_else(|| refuse("the refinery's output rate leaves 64 bits"))?;
-    let shipyard = v0::building(rules, v0::SHIPYARD);
-    let Role::Shipyard { parallel_builds } = shipyard.role else {
-        return Err(refuse("the shipyard does not have the shipyard role"));
-    };
-    let (colony, cargo) = (
-        v0::ship(rules, v0::COLONY_SHIP),
-        v0::ship(rules, v0::CARGO_VESSEL),
-    );
-    if !colony.colonizes || cargo.colonizes {
-        return Err(refuse(
-            "the colony ship must colonize and the cargo vessel must not",
-        ));
+        } => RoleRules::Converter {
+            input: id(input),
+            a: *a,
+            output: id(output),
+            b: *b,
+            intake_g_per_h: *intake_g_per_h,
+            output_g_per_h: converter_output_g_per_h(*intake_g_per_h, *a, *b).ok_or_else(|| {
+                ViewError(format!(
+                    "building {building}'s output rate is not a whole number of grams per hour within 64 bits"
+                ))
+            })?,
+        },
+        Role::Shipyard { parallel_builds } => RoleRules::Shipyard {
+            parallel_builds: *parallel_builds,
+        },
+    })
+}
+
+/// The view of `catalog`, pinned to `hash`.
+///
+/// # Errors
+/// [`ViewError`] for a converter whose output rate isn't exact within 64 bits, which a validated
+/// catalog never has.
+pub fn view(catalog: &Catalog, hash: &[u8; 32]) -> Result<RulesView, ViewError> {
+    let mut buildings = Vec::new();
+    for (i, b) in ordered(&catalog.buildings, |b| &b.display) {
+        buildings.push(BuildingRules {
+            id: id::<BuildingType>(i),
+            names: names(&b.display),
+            cost: amounts(&b.cost),
+            build_time_ms: b.build_time_ms,
+            demolition_time_ms: b.demolition_time_ms,
+            score: b.score,
+            role: role(i, &b.role)?,
+        });
     }
-    if rules
-        .homeworld
-        .buildings
-        .keys()
-        .any(|k| *k != v0::DRILL && *k != v0::REFINERY)
-    {
-        return Err(refuse(
-            "the homeworld starts with buildings other than drills and refineries",
-        ));
-    }
-    let ship_rules = |path: &str, s: &voidforge_host::ShipSpec| {
-        Ok::<_, Unrepresentable>(ShipKindRules {
-            cost_g: ingots_only(path, &s.cost)?,
-            build_time_ms: s.build_time_ms,
-            speed_du_per_h: s.speed_du_per_h,
-            cargo_capacity_g: s.cargo_capacity_g,
-        })
-    };
-    let mass = |m: MassPoints| MassPointsRules {
-        points: m.points,
-        per_g: m.per_g,
-    };
     Ok(RulesView {
-        version: rules.version,
-        name: rules.name.clone(),
-        planet: PlanetRules {
-            slots: rules.slots,
-            ore_cap_g: v0::ore_cap_g(rules),
-            ingot_cap_g: v0::ingot_cap_g(rules),
-        },
+        version: catalog.version,
+        name: catalog.name.clone(),
+        rules_hash: voidforge_rules::hash::hex(hash),
+        slots: catalog.slots,
+        planet_score: catalog.planet_score,
+        resources: ordered(&catalog.resources, |r| &r.display)
+            .into_iter()
+            .map(|(i, r)| ResourceRules {
+                id: id(i),
+                names: names(&r.display),
+                cap_g: r.planet_cap_g,
+                score: mass(r.score),
+            })
+            .collect(),
+        buildings,
+        ships: ordered(&catalog.ships, |s| &s.display)
+            .into_iter()
+            .map(|(i, s)| ShipRules {
+                id: id::<ShipType>(i),
+                names: names(&s.display),
+                cost: amounts(&s.cost),
+                build_time_ms: s.build_time_ms,
+                speed_du_per_h: s.speed_du_per_h,
+                cargo_capacity_g: s.cargo_capacity_g,
+                colonizes: s.colonizes,
+                score: s.score,
+            })
+            .collect(),
         homeworld: HomeworldRules {
-            drills: v0::home_count(rules, v0::DRILL),
-            refineries: v0::home_count(rules, v0::REFINERY),
-            ore_g: v0::home_ore_g(rules),
-            ingots_g: v0::home_ingots_g(rules),
-        },
-        buildings: BuildingRules {
-            drill: DrillRules {
-                cost_g: ingots_only("buildings.drill", &drill.cost)?,
-                build_time_ms: drill.build_time_ms,
-                demolition_time_ms: drill.demolition_time_ms,
-                output_g_per_h,
-            },
-            refinery: RefineryRules {
-                cost_g: ingots_only("buildings.refinery", &refinery.cost)?,
-                build_time_ms: refinery.build_time_ms,
-                demolition_time_ms: refinery.demolition_time_ms,
-                intake_g_per_h,
-                ingots_per_ore,
-                output_g_per_h: output,
-            },
-            shipyard: ShipyardRules {
-                cost_g: ingots_only("buildings.shipyard", &shipyard.cost)?,
-                build_time_ms: shipyard.build_time_ms,
-                demolition_time_ms: shipyard.demolition_time_ms,
-                parallel_builds,
-            },
-        },
-        ships: ShipRules {
-            colony_ship: ship_rules("ships.colony_ship", colony)?,
-            cargo_vessel: ship_rules("ships.cargo_vessel", cargo)?,
-        },
-        scoring: ScoringRules {
-            planet: rules.planet_score,
-            drill: drill.score,
-            refinery: refinery.score,
-            shipyard: shipyard.score,
-            colony_ship: colony.score,
-            cargo_vessel: cargo.score,
-            ore: mass(rules.resources[&v0::ORE].score),
-            ingots: mass(rules.resources[&v0::INGOT].score),
+            buildings: catalog
+                .homeworld
+                .buildings
+                .iter()
+                .map(|(b, n)| (id(b), *n))
+                .collect(),
+            stocks: amounts(&catalog.homeworld.stocks),
         },
     })
 }
@@ -200,12 +155,12 @@ pub fn view(rules: &Rules) -> Result<RulesView, Unrepresentable> {
 /// The view as the JSON `GET /rules` answers, built once.
 ///
 /// # Errors
-/// [`Unrepresentable`], as [`view`]; `serve` has checked [`representable`] first.
+/// As [`view`].
 ///
 /// # Panics
-/// Never in practice: the view is plain integers and a string, which always serialize.
-pub fn body(rules: &Rules) -> Result<Bytes, Unrepresentable> {
+/// Never in practice: the view is plain integers and strings, which always serialize.
+pub fn body(catalog: &Catalog, hash: &[u8; 32]) -> Result<Bytes, ViewError> {
     Ok(Bytes::from(
-        serde_json::to_vec(&view(rules)?).expect("the rules view serializes"),
+        serde_json::to_vec(&view(catalog, hash)?).expect("the rules view serializes"),
     ))
 }

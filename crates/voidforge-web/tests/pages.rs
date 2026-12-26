@@ -11,7 +11,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use common::{Browser, PLAYER, Reply, World, player_view, rules_view};
+use common::{Browser, PLAYER, Reply, World, player_view, rules_view, worked_rules};
 use serde_json::{Value, json};
 
 /// Another player.
@@ -53,6 +53,11 @@ const BREAK_BEFORE: [&str; 23] = [
 
 /// The page with each form key replaced by `[key]` (a fresh random value every render), broken
 /// before block tags.
+/// Rules v0's catalog, as the web reads `/rules`.
+fn v0_catalog() -> voidforge_web::catalog::Catalog {
+    voidforge_web::catalog::Catalog::new(serde_json::from_value(rules_view("v0")).unwrap())
+}
+
 fn pretty(html: &str) -> String {
     let marker = r#"name="key" value=""#;
     let mut redacted = String::with_capacity(html.len());
@@ -189,10 +194,22 @@ fn fleets_view(fleets: Value, valid_until: Option<&str>) -> Value {
     json!({"as_of": AS_OF, "valid_until": valid_until, "fleets": fleets})
 }
 
+/// A view's cargo: the nonzero amounts only, as the server lists them (D-092).
+fn cargo(ore: i64, ingots: i64) -> Value {
+    let mut c = serde_json::Map::new();
+    if ore != 0 {
+        c.insert("iron_ore".to_owned(), json!(ore));
+    }
+    if ingots != 0 {
+        c.insert("iron_ingot".to_owned(), json!(ingots));
+    }
+    Value::Object(c)
+}
+
 fn stationed(id: u64, at: u64, ships: Value, ore: i64, ingots: i64, capacity: i64) -> Value {
     json!({
         "state": "stationed", "fleet_id": id, "ships": ships,
-        "cargo": {"iron_ore_g": ore, "iron_ingot_g": ingots},
+        "cargo": cargo(ore, ingots),
         "capacity_g": capacity, "speed_du_per_h": 10_000, "at_planet_id": at,
     })
 }
@@ -207,6 +224,77 @@ fn ships(list: &[(u64, &str)]) -> Value {
 
 // ---------------------------------------------------------------------------------------------
 // Planet (§4.2)
+
+/// phase4-ux §10 on the worked set: every cost and progress amount names its resources, the
+/// Storage rows and cargo inputs are the catalog's resources in order (one input a line from
+/// three), and the capability phrases list the Hauler.
+#[tokio::test]
+async fn a_planet_with_the_worked_set_names_every_resource() {
+    let w = World::start().await;
+    let mut b = logged_in(&w).await;
+    *w.api.rules.lock().unwrap() = Reply::json(StatusCode::OK, &worked_rules());
+    let eta = "2026-10-20T18:10:00.000Z";
+    let mut p = planet(
+        7,
+        Some(PLAYER),
+        json!([
+            {"state": "operational", "id": 2, "type": "foundry", "status": "throttled"},
+            {"state": "operational", "id": 15, "type": "shipyard", "status": "running"},
+            {"state": "under_construction", "id": 17, "type": "foundry", "status": "running",
+             "parts": {
+                 "steel": {"delivered_g": 8_400_000, "cost_g": 20_000_000, "rate_g_per_h": 5_000_000},
+                 "iron_ingot": {"delivered_g": 63_000_000, "cost_g": 100_000_000, "rate_g_per_h": 25_000_000},
+             }, "eta": eta},
+        ]),
+        json!([{
+            "id": 20, "shipyard_id": 15, "ship_type": "hauler", "state": "active", "status": "running",
+            "parts": {
+                "iron_ingot": {"delivered_g": 900_000_000, "cost_g": 900_000_000, "rate_g_per_h": 0},
+                "steel": {"delivered_g": 2_000_000, "cost_g": 50_000_000, "rate_g_per_h": 0},
+            }, "eta": null,
+        }]),
+        json!([
+            {"ship_id": 31, "ship_type": "hauler", "owner": PLAYER},
+            {"ship_id": 30, "ship_type": "cargo_vessel", "owner": PLAYER},
+        ]),
+    );
+    p["stocks"]["steel"] = stock(50_000_000, -2_000_000, 1_000_000_000);
+    reply(&w, "/planets/7", &p);
+    let here = json!({
+        "state": "stationed", "fleet_id": 21,
+        "ships": ships(&[(40, "hauler"), (41, "cargo_vessel")]),
+        "cargo": {"iron_ore": 250_000_000, "iron_ingot": 500_000_000, "steel": 40_000_000},
+        "capacity_g": 2_500_000_000_i64, "speed_du_per_h": 8_000, "at_planet_id": 7,
+    });
+    let away = stationed(22, 9, ships(&[(42, "hauler")]), 0, 0, 2_000_000_000);
+    reply(
+        &w,
+        "/players/me/fleets",
+        &fleets_view(json!([here, away]), None),
+    );
+    let page = b.get("/planets/7").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    for want in [
+        r#"<th scope="row">Steel</th>"#,
+        "Foundry #2</th><td>slowed: short of ingots, or storage for steel is full",
+        "42% (63.0 of 100.0 t of ingots, +25.0 t/h; 8.4 of 20.0 t of steel, +5.0 t/h), done at",
+        "4% (900.0 of 900.0 t of ingots, done; 2.0 of 50.0 t of steel), waiting for steel",
+        "100.0 t of ingots and 20.0 t of steel over 4 h (25.0 and 5.0 t/h)",
+        "900.0 t of ingots and 50.0 t of steel over 8 h",
+        "In storage: 5,000.0 t of ingots (0 t/h), 50.0 t of steel (−2.0 t/h).",
+        r#"name="cargo_steel""#,
+        "Transport needs a Cargo Vessel or a Hauler and one of your planets.",
+        "its Cargo Vessels and Haulers",
+        "1 Cargo Vessel",
+        "1 Hauler",
+        "250.0 t of ore, 500.0 t of ingots, 40.0 t of steel",
+        "Fleet #22 at Planet #9 (1 Hauler)",
+    ] {
+        has(body, want);
+    }
+    insta::assert_snapshot!("planet_worked_set", pretty(body));
+}
 
 #[tokio::test]
 async fn your_homeworld_from_the_server_s_own_view() {
@@ -310,9 +398,9 @@ async fn every_building_and_build_state() {
         {"state": "operational", "id": 16, "type": "shipyard", "status": "halted"},
         {"state": "operational", "id": 13, "type": "drill"},
         {"state": "under_construction", "id": 17, "type": "shipyard", "status": "throttled",
-         "delivered_g": 504_000_000, "cost_g": 1_200_000_000, "rate_g_per_h": 100_000_000, "eta": eta},
+         "parts": {"iron_ingot": {"delivered_g": 504_000_000, "cost_g": 1_200_000_000, "rate_g_per_h": 100_000_000}}, "eta": eta},
         {"state": "under_construction", "id": 18, "type": "refinery", "status": "halted",
-         "delivered_g": 1, "cost_g": 250_000_000, "rate_g_per_h": 0, "eta": null},
+         "parts": {"iron_ingot": {"delivered_g": 1, "cost_g": 250_000_000, "rate_g_per_h": 0}}, "eta": null},
         {"state": "demolishing", "id": 12, "type": "drill", "demolition_ends_at": "2026-10-20T18:05:00.000Z"},
     ]);
     let build = |id: u64,
@@ -323,7 +411,7 @@ async fn every_building_and_build_state() {
                  eta: Option<&str>| {
         let mut v = json!({
             "id": id, "shipyard_id": yard, "ship_type": t, "state": state,
-            "delivered_g": 240_000_000, "cost_g": 800_000_000, "rate_g_per_h": 80_000_000, "eta": eta,
+            "parts": {"iron_ingot": {"delivered_g": 240_000_000, "cost_g": 800_000_000, "rate_g_per_h": 80_000_000}}, "eta": eta,
         });
         if let Some(s) = status {
             v["status"] = json!(s);
@@ -364,10 +452,13 @@ async fn every_building_and_build_state() {
         ("Drill #2", "running"),
         (
             "Refinery #3",
-            "slowed: short of ore, or ingot storage is full",
+            "slowed: short of ore, or storage for ingots is full",
         ),
-        ("Drill #4", "halted: ore storage is full"),
-        ("Refinery #5", "halted: no ore, or ingot storage is full"),
+        ("Drill #4", "halted: storage for ore is full"),
+        (
+            "Refinery #5",
+            "halted: no ore, or storage for ingots is full",
+        ),
         ("Shipyard #15", "running"),
         // QA's F1: no builds is idle, not short of ingots, whatever the status.
         ("Shipyard #16", "idle: no ships building"),
@@ -484,8 +575,8 @@ async fn every_building_and_build_state() {
         r#"<td><a href="/planets/7/cancel-build/24">Cancel…</a></td>"#,
     );
     // Cargo fields on your planet, with the stock beside each (§5.3).
-    has(body, r#"name="ore""#);
-    has(body, r#"name="ingots""#);
+    has(body, r#"name="cargo_iron_ore""#);
+    has(body, r#"name="cargo_iron_ingot""#);
     insta::assert_snapshot!("planet_every_state", pretty(body));
 }
 
@@ -498,7 +589,7 @@ async fn someone_else_s_planet_and_an_unowned_empty_one() {
         json!([{"state": "operational", "id": 2, "type": "shipyard", "status": "running"}]);
     let builds = json!([{
         "id": 20, "shipyard_id": 2, "ship_type": "colony_ship", "state": "active", "status": "running",
-        "delivered_g": 0, "cost_g": 800_000_000, "rate_g_per_h": 80_000_000, "eta": "2026-10-20T18:14:12.000Z",
+        "parts": {"iron_ingot": {"delivered_g": 0, "cost_g": 800_000_000, "rate_g_per_h": 80_000_000}}, "eta": "2026-10-20T18:14:12.000Z",
     }]);
     // The server sends only the viewer's ships; one of another player's would be left out too.
     let roster = json!([
@@ -533,7 +624,7 @@ async fn someone_else_s_planet_and_an_unowned_empty_one() {
     // Your ship on their planet: Assemble without cargo, and no other action (§4.2).
     forms_are(body, "/planets/4", &["assemble_fleet"]);
     has(body, "<p>You can load cargo only at your own planets.</p>");
-    lacks(body, r#"name="ore""#);
+    lacks(body, r#"name="cargo_iron_ore""#);
     lacks(body, "Demolish…");
     lacks(body, "Cancel…");
     insta::assert_snapshot!("planet_non_owner", pretty(body));
@@ -583,7 +674,7 @@ async fn times_at_or_before_as_of_have_no_in() {
     let mut b = logged_in(&w).await;
     let buildings = json!([
         {"state": "under_construction", "id": 17, "type": "drill", "status": "running",
-         "delivered_g": 150_000_000, "cost_g": 150_000_000, "rate_g_per_h": 0, "eta": AS_OF},
+         "parts": {"iron_ingot": {"delivered_g": 150_000_000, "cost_g": 150_000_000, "rate_g_per_h": 0}}, "eta": AS_OF},
         {"state": "demolishing", "id": 12, "type": "drill", "demolition_ends_at": "2026-10-20T18:04:09.000Z"},
     ]);
     reply(
@@ -828,13 +919,13 @@ async fn fleets_in_every_state_in_their_order() {
     w.api.reply("/players/me", Reply::json(StatusCode::OK, &me));
     let in_transit = json!({
         "state": "in_transit", "fleet_id": 8, "ships": ships(&[(41, "colony_ship")]),
-        "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}, "capacity_g": 0, "speed_du_per_h": 10_000,
+        "cargo": {}, "capacity_g": 0, "speed_du_per_h": 10_000,
         "origin_planet_id": 7, "target_planet_id": 12, "mission": "colonize",
         "departed_at": "2026-10-20T18:00:00.000Z", "arrives_at": "2026-10-20T18:20:00.000Z",
     });
     let returning = json!({
         "state": "returning", "fleet_id": 3, "ships": ships(&[(50, "cargo_vessel")]),
-        "cargo": {"iron_ore_g": 250_000_000, "iron_ingot_g": 0}, "capacity_g": 500_000_000,
+        "cargo": {"iron_ore": 250_000_000}, "capacity_g": 500_000_000,
         "speed_du_per_h": 15_000, "origin_planet_id": 7, "arrives_at": "2026-10-20T18:07:00.000Z",
     });
     let list = json!([
@@ -1436,11 +1527,19 @@ async fn the_fast_rules_line_is_on_every_page() {
             "<strong>Fast test rules:</strong> an hour of play takes a second.",
         );
     }
-    // A failed `/rules` only drops the line.
+    // A failed `/rules` only drops the line where the page names no kind...
     *w.api.rules.lock().unwrap() = Reply::error(500, "internal");
-    for path in ["/planets/7", "/fleets", "/universe", "/leaderboard"] {
+    for path in ["/universe", "/leaderboard"] {
         let page = b.get(path).await;
         assert_eq!(page.status, 200, "{path}: {}", page.body);
+        lacks(&page.body, "Fast test rules");
+    }
+    // ...and a page that names kinds answers the page retry, as a failed read of its own
+    // (phase4-ux §10.3).
+    for path in ["/planets/7", "/fleets"] {
+        let page = b.get(path).await;
+        assert_eq!(page.status, 500, "{path}: {}", page.body);
+        has(&page.body, "Couldn't load this page");
         lacks(&page.body, "Fast test rules");
     }
 }
@@ -1509,7 +1608,8 @@ async fn logged_out_home_is_the_landing_page() {
         (Notice::LoggedOut, "landing_logged_out"),
         (Notice::Registered, "landing_registered"),
     ] {
-        let body = pages::home_logged_out(Some(notice), "/login", false).into_string();
+        let body = pages::home_logged_out(Some(notice), "/login", false, Some(&v0_catalog()))
+            .into_string();
         let (line, h1) = (
             body.find("<p><strong>").expect("the notice"),
             body.find("<h1>").expect("the h1"),

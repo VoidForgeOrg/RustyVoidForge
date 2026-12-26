@@ -121,17 +121,23 @@ pub enum BuildingStatus {
     },
 }
 
-/// Progress of a build (a construction or a ship build) at the view's time, over every resource
-/// of its cost: the grams delivered and the cost are summed, and it completes when the last
-/// resource does.
+/// One resource of a build's cost at the view's time (D-092, RULING-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Progress {
-    /// Grams delivered at `as_of`, every resource together.
+pub struct PartProgress {
+    /// Grams delivered at `as_of`.
     pub delivered_g: i64,
-    /// The total cost, every resource together.
+    /// Grams of it the cost names.
     pub cost_g: i64,
-    /// The delivery rate until `valid_until`, every resource together.
+    /// The delivery rate until `valid_until`; 0 once it has all arrived.
     pub rate_g_per_h: i64,
+}
+
+/// Progress of a build (a construction or a ship build) at the view's time, per resource of its
+/// cost: it completes when the last resource does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress {
+    /// Every resource of the cost, including one that has all arrived.
+    pub parts: BTreeMap<Key, PartProgress>,
     /// When it completes at the current rates, exactly; `None` while a resource still owed has
     /// nothing flowing.
     pub eta_ms: Option<i64>,
@@ -153,7 +159,7 @@ pub struct BuildingView {
 }
 
 /// A ship build at one of the planet's Shipyards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShipBuildView {
     /// Its ID.
     pub id: ShipBuildId,
@@ -493,21 +499,18 @@ impl World {
             })
         };
         let progress = |parts: &Deliveries, entity: u64| {
-            let over = || EngineError::RateOutOfRange {
-                planet,
-                what: "build progress",
-            };
-            let (mut delivered_g, mut cost_g, mut rate_g_per_h) = (0i64, 0i64, 0i64);
+            let mut out = BTreeMap::new();
             let mut eta: Option<Option<i64>> = Some(None);
-            for part in parts.values() {
+            for (resource, part) in parts {
                 let q = part.delivered;
-                delivered_g = delivered_g
-                    .checked_add(quantity(q, entity)?)
-                    .ok_or_else(over)?;
-                cost_g = cost_g.checked_add(part.cost_g).ok_or_else(over)?;
-                rate_g_per_h = rate_g_per_h
-                    .checked_add(q.rate_g_per_h())
-                    .ok_or_else(over)?;
+                out.insert(
+                    *resource,
+                    PartProgress {
+                        delivered_g: quantity(q, entity)?,
+                        cost_g: part.cost_g,
+                        rate_g_per_h: q.rate_g_per_h(),
+                    },
+                );
                 if part.done() {
                     continue;
                 }
@@ -526,9 +529,7 @@ impl World {
                 };
             }
             Ok::<_, EngineError>(Progress {
-                delivered_g,
-                cost_g,
-                rate_g_per_h,
+                parts: out,
                 eta_ms: eta.flatten(),
             })
         };

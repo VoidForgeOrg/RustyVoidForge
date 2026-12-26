@@ -26,7 +26,7 @@ use crate::wire::{
 pub enum CommandRequest {
     /// Start a building on one of the player's planets.
     BuildBuilding(BuildBuilding),
-    /// Remove a building under construction; delivered ingots are lost.
+    /// Remove a building under construction; what was delivered is lost.
     CancelConstruction(BuildingRef),
     /// Start demolishing an operational building.
     DemolishBuilding(BuildingRef),
@@ -47,7 +47,7 @@ pub enum CommandRequest {
 }
 
 /// The `build_building` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BuildBuilding {
     /// The planet.
@@ -57,7 +57,7 @@ pub struct BuildBuilding {
 }
 
 /// A payload naming one building.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingRef {
     /// The building.
@@ -65,7 +65,7 @@ pub struct BuildingRef {
 }
 
 /// The `queue_ship` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueueShip {
     /// The Shipyard.
@@ -75,7 +75,7 @@ pub struct QueueShip {
 }
 
 /// The `cancel_ship_build` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CancelShipBuild {
     /// The build.
@@ -123,7 +123,7 @@ impl AssembleFleet {
 }
 
 /// The `send_fleet` payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendFleet {
     /// The fleet.
@@ -135,7 +135,7 @@ pub struct SendFleet {
 }
 
 /// A payload naming one fleet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FleetRef {
     /// The fleet.

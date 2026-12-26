@@ -360,7 +360,7 @@ Example planet view, with illustrative values. It's abridged: the full view also
   },
   "buildings": [
     { "id": 5001, "type": "drill", "state": "operational", "status": "running" },
-    { "id": 5007, "type": "refinery", "state": "under_construction", "delivered_g": 360000000, "cost_g": 900000000, "rate_g_per_h": 60000000, "eta": "2026-10-01T21:00:00.000Z" }
+    { "id": 5007, "type": "refinery", "state": "under_construction", "parts": { "iron_ingot": { "delivered_g": 360000000, "cost_g": 900000000, "rate_g_per_h": 60000000 } }, "eta": "2026-10-01T21:00:00.000Z" }
   ]
 }
 ```

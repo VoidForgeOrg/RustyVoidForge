@@ -8,10 +8,7 @@ expression: bob_fleets.body
     {
       "arrives_at": "2025-10-09T09:53:20.000Z",
       "capacity_g": 0,
-      "cargo": {
-        "iron_ingot_g": 0,
-        "iron_ore_g": 0
-      },
+      "cargo": {},
       "departed_at": "2025-10-09T08:53:20.000Z",
       "fleet_id": 11,
       "mission": "colonize",

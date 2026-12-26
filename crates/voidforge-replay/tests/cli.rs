@@ -374,9 +374,16 @@ fn edited_rules_are_refused_by_the_goldens_pin() {
     let pinned = voidforge_rules::load(&repo().join("rules/v0"))
         .unwrap()
         .hash;
+    // Expected is what the reader requires (the edited rules), found the golden's pin: the
+    // same sides as every other refusal (QA's LOW on #103).
+    assert_eq!(
+        s["divergence"]["found"],
+        voidforge_store::snapshot::hex(&pinned)
+    );
+    let edited = voidforge_rules::load(&rules).unwrap().hash;
     assert_eq!(
         s["divergence"]["expected"],
-        voidforge_store::snapshot::hex(&pinned)
+        voidforge_store::snapshot::hex(&edited)
     );
 }
 

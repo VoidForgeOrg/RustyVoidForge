@@ -127,7 +127,7 @@ fn commands() -> Vec<Value> {
         json!({"type": "queue_ship", "payload": {"shipyard_id": 5003, "ship_type": "colony_ship"}}),
         json!({"type": "cancel_ship_build", "payload": {"ship_build_id": 6001}}),
         json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [7001, 7002],
-            "cargo": {"iron_ore_g": 0, "iron_ingot_g": 2000000000}}}),
+            "cargo": {"iron_ingot": 2000000000}}}),
         json!({"type": "send_fleet", "payload": {"fleet_id": 8001, "target_planet_id": 1077, "mission": "colonize"}}),
         json!({"type": "recall_fleet", "payload": {"fleet_id": 8001}}),
         json!({"type": "disband_fleet", "payload": {"fleet_id": 8001}}),
@@ -145,7 +145,7 @@ fn events() -> Vec<Value> {
         json!({"type": "planet_colonized", "planet_id": 1077, "owner": ALICE, "fleet_id": 8001, "ship_id": 7001}),
         json!({"type": "colonization_failed", "planet_id": 1077, "fleet_id": 8002}),
         json!({"type": "cargo_unloaded", "planet_id": 1077, "fleet_id": 8001,
-            "cargo": {"iron_ore_g": 0, "iron_ingot_g": 1500000000}}),
+            "cargo": {"iron_ingot": 1500000000}}),
         json!({"type": "fleet_removed", "fleet_id": 8001, "planet_id": 1077}),
         json!({"type": "fleet_returned", "fleet_id": 8003, "planet_id": 1042}),
     ]
@@ -169,28 +169,25 @@ fn planet_view() -> Value {
         },
         "buildings": [
             {"id": 5001, "type": "drill", "state": "operational", "status": "running"},
-            {"id": 5007, "type": "refinery", "state": "under_construction", "delivered_g": 360_000_000,
-                "cost_g": 900_000_000, "rate_g_per_h": 60_000_000, "eta": t("21:00:00")},
+            {"id": 5007, "type": "refinery", "state": "under_construction", "parts": {"iron_ingot": {"delivered_g": 360_000_000, "cost_g": 900_000_000, "rate_g_per_h": 60_000_000}}, "eta": t("21:00:00")},
             {"id": 5002, "type": "refinery", "state": "demolishing", "demolition_ends_at": t("14:30:00")},
             {"id": 5003, "type": "shipyard", "state": "operational", "status": "throttled"},
-            {"id": 5004, "type": "drill", "state": "under_construction", "delivered_g": 0,
-                "cost_g": 600_000_000, "rate_g_per_h": 0, "eta": null, "status": "halted"}
+            {"id": 5004, "type": "drill", "state": "under_construction", "parts": {"iron_ingot": {"delivered_g": 0, "cost_g": 600_000_000, "rate_g_per_h": 0}}, "eta": null, "status": "halted"}
         ],
         "position": {"x": 120_000, "y": -45_500, "z": 3_000},
         "slots": 6,
         "ship_builds": [
             {"id": 6001, "shipyard_id": 5003, "ship_type": "colony_ship", "state": "active",
-                "status": "throttled", "delivered_g": 100_000_000, "cost_g": 400_000_000,
-                "rate_g_per_h": 20_000_000, "eta": t("15:00:00")},
+                "status": "throttled", "parts": {"iron_ingot": {"delivered_g": 100_000_000, "cost_g": 400_000_000, "rate_g_per_h": 20_000_000}}, "eta": t("15:00:00")},
             {"id": 6002, "shipyard_id": 5003, "ship_type": "cargo_vessel", "state": "waiting",
-                "delivered_g": 0, "cost_g": 150_000_000, "rate_g_per_h": 0, "eta": null}
+                "parts": {"iron_ingot": {"delivered_g": 0, "cost_g": 150_000_000, "rate_g_per_h": 0}}, "eta": null}
         ],
         "roster": [{"ship_id": 7003, "ship_type": "cargo_vessel", "owner": ALICE}]
     })
 }
 
 fn fleets_view() -> Value {
-    let cargo = json!({"iron_ore_g": 0, "iron_ingot_g": 2_000_000_000});
+    let cargo = json!({"iron_ingot": 2_000_000_000});
     json!({
         "as_of": t("12:00:00"),
         "valid_until": null,
@@ -203,7 +200,7 @@ fn fleets_view() -> Value {
                 "state": "in_transit", "origin_planet_id": 1042, "target_planet_id": 1077,
                 "mission": "transport", "departed_at": t("10:00:00"), "arrives_at": t("16:15:30")},
             {"fleet_id": 8003, "ships": [{"ship_id": 7004, "ship_type": "cargo_vessel"}],
-                "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}, "capacity_g": 5_000_000_000_i64,
+                "cargo": {}, "capacity_g": 5_000_000_000_i64,
                 "speed_du_per_h": 12_000, "state": "returning", "origin_planet_id": 1042,
                 "arrives_at": t("13:00:00")}
         ]
@@ -405,6 +402,11 @@ fn invalid_payloads_are_refused() {
         json!({"type": "build_building", "payload": {"planet_id": "1042", "building_type": "refinery"}}),
         json!({"type": "build_building", "payload": {"planet_id": -1, "building_type": "refinery"}}),
         json!({"type": "build_building", "payload": {"planet_id": 1042, "building_type": "Refinery"}}),
+        // A cargo key that isn't an id, or the old shape's: schema and serde both refuse it.
+        json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [7001],
+            "cargo": {"Iron ore": 1}}}),
+        json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [7001],
+            "cargo": {"iron_ore": 1.5}}}),
         // The player never comes from the body.
         json!({"type": "recall_fleet", "payload": {"fleet_id": 8001}, "player": ALICE}),
         json!({"payload": {"fleet_id": 8001}}),
@@ -412,9 +414,18 @@ fn invalid_payloads_are_refused() {
         refused("CommandRequest", bad.clone());
         serde_refuses(&bad);
     }
+    // A cargo key given twice is refused by serde, naming it, never last-wins (R1-2 on #104), as
+    // the struct before it refused a repeated field. A schema validator reads JSON objects
+    // last-wins, so this one, like every repeated field, is serde's alone.
+    let twice = r#"{"type":"assemble_fleet","payload":{"planet_id":1042,"ship_ids":[7001],
+        "cargo":{"iron_ingot":1,"iron_ingot":2}}}"#;
+    let e = serde_json::from_str::<CommandRequest>(twice)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("resource `iron_ingot` is given twice"), "{e}");
     // Duplicate ship IDs: the schema's uniqueItems and the edge check (D-029 Q1).
     let dup = json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [7001, 7001],
-        "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}}});
+        "cargo": {}}});
     refused("CommandRequest", dup.clone());
     let CommandRequest::AssembleFleet(fleet) = serde_json::from_value(dup).unwrap() else {
         panic!("an assemble_fleet")
@@ -430,9 +441,9 @@ fn invalid_payloads_are_refused() {
     // here, so they reach the core's 422 no_ships and invalid_cargo.
     for core_rule in [
         json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [],
-            "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}}}),
+            "cargo": {}}}),
         json!({"type": "assemble_fleet", "payload": {"planet_id": 1042, "ship_ids": [7001],
-            "cargo": {"iron_ore_g": -1, "iron_ingot_g": 0}}}),
+            "cargo": {"iron_ore": -1}}}),
     ] {
         c.round_trip::<CommandRequest>("CommandRequest", &core_rule);
     }
@@ -603,7 +614,9 @@ fn composed_views_refuse_typos_and_other_states_fields() {
     let demolishing = &buildings[2];
     for bad in [
         field(operational, "stauts", Some(json!("running"))),
-        field(operational, "delivered_g", Some(json!(1))),
+        field(operational, "parts", Some(json!({}))),
+        // The scalars before RULING-14 are refused, never read as a part.
+        field(constructing, "delivered_g", Some(json!(1))),
         field(demolishing, "eta", Some(t("13:00:00"))),
         field(constructing, "demolition_ends_at", Some(t("13:00:00"))),
         field(constructing, "cost", Some(json!(1))),
@@ -626,7 +639,7 @@ fn composed_views_refuse_typos_and_other_states_fields() {
     }
     // In a whole view too.
     let mut planet = planet_view();
-    planet["buildings"][0]["delivered_g"] = json!(1);
+    planet["buildings"][0]["parts"] = json!({});
     agree::<PlanetView>(&c, "PlanetView", &planet, false);
 }
 
@@ -894,11 +907,7 @@ fn every_always_sent_field_is_required_by_both() {
 /// fails even when serde and the schema agree on it.
 fn state_fields() -> [(&'static str, &'static str, &'static [&'static str]); 6] {
     [
-        (
-            "BuildingView",
-            "under_construction",
-            &["delivered_g", "cost_g", "rate_g_per_h", "eta"],
-        ),
+        ("BuildingView", "under_construction", &["parts", "eta"]),
         ("BuildingView", "operational", &[]),
         ("BuildingView", "demolishing", &["demolition_ends_at"]),
         ("FleetView", "stationed", &["at_planet_id"]),
@@ -924,7 +933,7 @@ fn state_fields() -> [(&'static str, &'static str, &'static [&'static str]); 6] 
 /// A well-typed value for a state field, so a refusal is about the field's presence.
 fn sample(field: &str) -> Value {
     match field {
-        "delivered_g" | "cost_g" | "rate_g_per_h" => json!(1),
+        "parts" => json!({"iron_ingot": {"delivered_g": 1, "cost_g": 2, "rate_g_per_h": 1}}),
         "eta" | "demolition_ends_at" | "departed_at" | "arrives_at" => t("13:00:00"),
         "at_planet_id" | "origin_planet_id" | "target_planet_id" => json!(1042),
         "mission" => json!("move"),

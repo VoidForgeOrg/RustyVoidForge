@@ -437,7 +437,10 @@ fn crash_child() {
                 }
                 ToChild::Plan(ks) => {
                     let world = handle.read().world.clone();
-                    let commands = ks.iter().map(|&k| e.command(k, &world)).collect();
+                    let commands = ks
+                        .iter()
+                        .map(|&k| e.command(k, &world, &handle.read().rules))
+                        .collect();
                     send_line(&mut out, &FromChild::Commands(commands));
                 }
                 ToChild::Submit(planned) => {

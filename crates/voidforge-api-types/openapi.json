@@ -71,35 +71,73 @@
       },
       "BuildingRules": {
         "additionalProperties": false,
-        "description": "Each building kind.",
+        "description": "A building kind.",
         "properties": {
-          "drill": {
-            "$ref": "#/components/schemas/DrillRules",
-            "description": "The drill."
+          "build_time_ms": {
+            "description": "How long it takes to build, in milliseconds.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
           },
-          "refinery": {
-            "$ref": "#/components/schemas/RefineryRules",
-            "description": "The refinery."
+          "cost": {
+            "additionalProperties": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            "description": "Grams of each resource it costs, drawn evenly over the build time.",
+            "propertyNames": {
+              "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+              "example": "iron_ore",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$",
+              "type": "string"
+            },
+            "type": "object"
           },
-          "shipyard": {
-            "$ref": "#/components/schemas/ShipyardRules",
-            "description": "The shipyard."
+          "demolition_time_ms": {
+            "description": "How long it takes to demolish, in milliseconds.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/BuildingType",
+            "description": "Its id."
+          },
+          "names": {
+            "$ref": "#/components/schemas/Names",
+            "description": "Its names."
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleRules",
+            "description": "What it does."
+          },
+          "score": {
+            "description": "Points per one owned.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
           }
         },
         "required": [
-          "drill",
-          "refinery",
-          "shipyard"
+          "id",
+          "names",
+          "cost",
+          "build_time_ms",
+          "demolition_time_ms",
+          "score",
+          "role"
         ],
         "type": "object"
       },
       "BuildingType": {
-        "description": "What a building is.",
-        "enum": [
-          "drill",
-          "refinery",
-          "shipyard"
-        ],
+        "description": "What a building is: an id in `/rules`' `buildings`, such as `drill` (D-092).",
+        "example": "drill",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$",
         "type": "string"
       },
       "BuildingView": {
@@ -109,20 +147,6 @@
             "additionalProperties": false,
             "description": "Receiving ingots until it reaches its cost.",
             "properties": {
-              "cost_g": {
-                "description": "Grams it costs.",
-                "format": "int64",
-                "maximum": 9223372036854775807,
-                "minimum": -9223372036854775808,
-                "type": "integer"
-              },
-              "delivered_g": {
-                "description": "Grams of ingots delivered at `as_of`.",
-                "format": "int64",
-                "maximum": 9223372036854775807,
-                "minimum": -9223372036854775808,
-                "type": "integer"
-              },
               "eta": {
                 "oneOf": [
                   {
@@ -138,12 +162,55 @@
                 "$ref": "#/components/schemas/BuildingId",
                 "description": "The building."
               },
-              "rate_g_per_h": {
-                "description": "Grams per hour being delivered until `valid_until`.",
-                "format": "int64",
-                "maximum": 9223372036854775807,
-                "minimum": -9223372036854775808,
-                "type": "integer"
+              "parts": {
+                "allOf": [
+                  {
+                    "additionalProperties": {
+                      "additionalProperties": false,
+                      "description": "One resource of a construction's or a ship build's cost (D-092, RULING-14).",
+                      "properties": {
+                        "cost_g": {
+                          "description": "Grams of it the cost names.",
+                          "format": "int64",
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        "delivered_g": {
+                          "description": "Grams delivered at `as_of`.",
+                          "format": "int64",
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        },
+                        "rate_g_per_h": {
+                          "description": "Grams per hour being delivered until `valid_until`; 0 once it has all arrived.",
+                          "format": "int64",
+                          "maximum": 9223372036854775807,
+                          "minimum": -9223372036854775808,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "delivered_g",
+                        "cost_g",
+                        "rate_g_per_h"
+                      ],
+                      "type": "object"
+                    },
+                    "propertyNames": {
+                      "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+                      "example": "iron_ore",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "description": "What it has been delivered, per resource in its cost.",
+                    "type": "object"
+                  }
+                ]
               },
               "state": {
                 "enum": [
@@ -170,9 +237,7 @@
             "required": [
               "id",
               "type",
-              "delivered_g",
-              "cost_g",
-              "rate_g_per_h",
+              "parts",
               "eta",
               "state"
             ],
@@ -274,28 +339,22 @@
         "type": "object"
       },
       "Cargo": {
-        "additionalProperties": false,
-        "description": "Grams of each resource, loaded or carried.",
-        "properties": {
-          "iron_ingot_g": {
-            "description": "Grams of iron ingots.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "iron_ore_g": {
-            "description": "Grams of iron ore.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          }
+        "additionalProperties": {
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
         },
-        "required": [
-          "iron_ore_g",
-          "iron_ingot_g"
-        ],
+        "description": "Grams of each resource, loaded or carried, by resource id: `{\"iron_ingot\": 150000000}`\n(D-092). A resource not listed is none, and a response lists only positive amounts. In a\nrequest a zero means none, and a negative amount is the core's 422 `invalid_cargo`, as\nbefore; a key `/rules` doesn't have is refused by the server as the body is decoded.\n\nA key given twice is refused, naming it, as the struct before it refused a repeated field\n(R1-2 on #104): never last-wins.",
+        "example": {
+          "iron_ingot": 150000000
+        },
+        "propertyNames": {
+          "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+          "example": "iron_ore",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "type": "string"
+        },
         "type": "object"
       },
       "CommandAccepted": {
@@ -354,11 +413,11 @@
           },
           {
             "additionalProperties": false,
-            "description": "Remove a building under construction; delivered ingots are lost.",
+            "description": "Remove a building under construction; what was delivered is lost.",
             "properties": {
               "payload": {
                 "$ref": "#/components/schemas/BuildingRef",
-                "description": "Remove a building under construction; delivered ingots are lost."
+                "description": "Remove a building under construction; what was delivered is lost."
               },
               "type": {
                 "enum": [
@@ -542,47 +601,6 @@
             "type": "object"
           }
         ]
-      },
-      "DrillRules": {
-        "additionalProperties": false,
-        "description": "A drill: mines Iron Ore.",
-        "properties": {
-          "build_time_ms": {
-            "description": "How long it takes to build, in milliseconds.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "cost_g": {
-            "description": "The ingots it costs to build, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "demolition_time_ms": {
-            "description": "How long it takes to demolish, in milliseconds.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "output_g_per_h": {
-            "description": "The ore it mines, in grams per hour.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cost_g",
-          "build_time_ms",
-          "demolition_time_ms",
-          "output_g_per_h"
-        ],
-        "type": "object"
       },
       "ErrorBody": {
         "additionalProperties": false,
@@ -1222,40 +1240,42 @@
         "additionalProperties": false,
         "description": "A homeworld at the start.",
         "properties": {
-          "drills": {
-            "description": "Operational drills.",
-            "format": "int32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
+          "buildings": {
+            "additionalProperties": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "description": "Operational buildings of each kind.",
+            "propertyNames": {
+              "description": "What a building is: an id in `/rules`' `buildings`, such as `drill` (D-092).",
+              "example": "drill",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$",
+              "type": "string"
+            },
+            "type": "object"
           },
-          "ingots_g": {
-            "description": "Iron Ingots, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "ore_g": {
-            "description": "Iron Ore, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "refineries": {
-            "description": "Operational refineries.",
-            "format": "int32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
+          "stocks": {
+            "additionalProperties": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            "description": "Grams of each resource in storage.",
+            "propertyNames": {
+              "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+              "example": "iron_ore",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$",
+              "type": "string"
+            },
+            "type": "object"
           }
         },
         "required": [
-          "drills",
-          "refineries",
-          "ore_g",
-          "ingots_g"
+          "buildings",
+          "stocks"
         ],
         "type": "object"
       },
@@ -1345,45 +1365,52 @@
         ],
         "type": "string"
       },
+      "Names": {
+        "additionalProperties": false,
+        "description": "How a kind or a resource is named (phase4-ux §10.1 says which form goes where). The\ncatalog's optional forms are filled in: a missing plural or short is the name.",
+        "properties": {
+          "description": {
+            "description": "The description, possibly empty.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name, such as `Iron ingots` or `Cargo Vessel`.",
+            "type": "string"
+          },
+          "order": {
+            "description": "The display order; null when the catalog gives none (listed last).",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "plural": {
+            "description": "The plural, such as `Cargo Vessels`.",
+            "type": "string"
+          },
+          "short": {
+            "description": "The short form used in amounts, such as `ingots`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "plural",
+          "short",
+          "description",
+          "order"
+        ],
+        "type": "object"
+      },
       "PlanetId": {
         "description": "A planet.\n\nA JSON integer. Entity IDs come from one engine counter, so leaving JavaScript's safe\nrange (2^53) would take about 9×10^15 entities (D-045).",
         "format": "int64",
         "maximum": 18446744073709551615,
         "minimum": 0,
         "type": "integer"
-      },
-      "PlanetRules": {
-        "additionalProperties": false,
-        "description": "A planet's slots and caps.",
-        "properties": {
-          "ingot_cap_g": {
-            "description": "The most Iron Ingots a planet holds, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "ore_cap_g": {
-            "description": "The most Iron Ore a planet holds, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "slots": {
-            "description": "Building slots per planet.",
-            "format": "int32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "slots",
-          "ore_cap_g",
-          "ingot_cap_g"
-        ],
-        "type": "object"
       },
       "PlanetSummary": {
         "additionalProperties": false,
@@ -1654,63 +1681,6 @@
         ],
         "type": "object"
       },
-      "RefineryRules": {
-        "additionalProperties": false,
-        "description": "A refinery: turns Iron Ore into Iron Ingots.",
-        "properties": {
-          "build_time_ms": {
-            "description": "How long it takes to build, in milliseconds.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "cost_g": {
-            "description": "The ingots it costs to build, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "demolition_time_ms": {
-            "description": "How long it takes to demolish, in milliseconds.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "ingots_per_ore": {
-            "description": "Grams of ingots per gram of ore.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "intake_g_per_h": {
-            "description": "The ore it takes, in grams per hour.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "output_g_per_h": {
-            "description": "The ingots it makes, in grams per hour.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cost_g",
-          "build_time_ms",
-          "demolition_time_ms",
-          "intake_g_per_h",
-          "ingots_per_ore",
-          "output_g_per_h"
-        ],
-        "type": "object"
-      },
       "RegisterAccepted": {
         "additionalProperties": false,
         "description": "A login was created: log in through dex with the email address and password.",
@@ -1759,6 +1729,157 @@
         ],
         "type": "object"
       },
+      "ResourceId": {
+        "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+        "example": "iron_ore",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$",
+        "type": "string"
+      },
+      "ResourceRules": {
+        "additionalProperties": false,
+        "description": "A resource.",
+        "properties": {
+          "cap_g": {
+            "description": "The most a planet holds, in grams.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ResourceId",
+            "description": "Its id."
+          },
+          "names": {
+            "$ref": "#/components/schemas/Names",
+            "description": "Its names."
+          },
+          "score": {
+            "$ref": "#/components/schemas/MassPointsRules",
+            "description": "Points for holding it."
+          }
+        },
+        "required": [
+          "id",
+          "names",
+          "cap_g",
+          "score"
+        ],
+        "type": "object"
+      },
+      "RoleRules": {
+        "description": "What a building does: exactly one role.",
+        "oneOf": [
+          {
+            "description": "Produces a resource from nothing.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "extractor"
+                ],
+                "type": "string"
+              },
+              "rate_g_per_h": {
+                "description": "Grams per hour.",
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              },
+              "resource": {
+                "$ref": "#/components/schemas/ResourceId",
+                "description": "What it produces."
+              }
+            },
+            "required": [
+              "resource",
+              "rate_g_per_h",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Turns `a` grams of `input` into `b` grams of `output`.",
+            "properties": {
+              "a": {
+                "description": "Grams of input per batch.",
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              },
+              "b": {
+                "description": "Grams of output per batch.",
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              },
+              "input": {
+                "$ref": "#/components/schemas/ResourceId",
+                "description": "What it takes."
+              },
+              "intake_g_per_h": {
+                "description": "The input it takes, in grams per hour.",
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "converter"
+                ],
+                "type": "string"
+              },
+              "output": {
+                "$ref": "#/components/schemas/ResourceId",
+                "description": "What it makes."
+              },
+              "output_g_per_h": {
+                "description": "The output it makes at that intake, in grams per hour.",
+                "format": "int64",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "input",
+              "a",
+              "output",
+              "b",
+              "intake_g_per_h",
+              "output_g_per_h",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Builds ships.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "shipyard"
+                ],
+                "type": "string"
+              },
+              "parallel_builds": {
+                "description": "Ships it builds at once.",
+                "format": "int32",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "parallel_builds",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "RosterShip": {
         "additionalProperties": false,
         "description": "A ship on a planet's roster.",
@@ -1788,8 +1909,11 @@
         "description": "`GET /rules`: the rules the running universe was loaded with. Public, and the same for every\nplayer.",
         "properties": {
           "buildings": {
-            "$ref": "#/components/schemas/BuildingRules",
-            "description": "Each building kind."
+            "description": "Every building kind, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/BuildingRules"
+            },
+            "type": "array"
           },
           "homeworld": {
             "$ref": "#/components/schemas/HomeworldRules",
@@ -1799,17 +1923,37 @@
             "description": "The rules' name, such as `v0` or `v0-fast` (the fast test rules).",
             "type": "string"
           },
-          "planet": {
-            "$ref": "#/components/schemas/PlanetRules",
-            "description": "Every planet's slots and stock caps."
+          "planet_score": {
+            "description": "Points per planet owned.",
+            "format": "int64",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer"
           },
-          "scoring": {
-            "$ref": "#/components/schemas/ScoringRules",
-            "description": "The score's weights."
+          "resources": {
+            "description": "Every resource, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/ResourceRules"
+            },
+            "type": "array"
+          },
+          "rules_hash": {
+            "description": "The rules hash the universe is pinned to (`vf-rules-hash/1`, D-088), as lowercase hex.",
+            "type": "string"
           },
           "ships": {
-            "$ref": "#/components/schemas/ShipRules",
-            "description": "Each ship kind."
+            "description": "Every ship kind, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/ShipRules"
+            },
+            "type": "array"
+          },
+          "slots": {
+            "description": "Building slots per planet.",
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
           },
           "version": {
             "description": "The rules version the universe was seeded with.",
@@ -1822,78 +1966,13 @@
         "required": [
           "version",
           "name",
-          "planet",
-          "homeworld",
+          "rules_hash",
+          "slots",
+          "planet_score",
+          "resources",
           "buildings",
           "ships",
-          "scoring"
-        ],
-        "type": "object"
-      },
-      "ScoringRules": {
-        "additionalProperties": false,
-        "description": "The score's weights: points per planet, building and ship owned, and per mass of stock.",
-        "properties": {
-          "cargo_vessel": {
-            "description": "Per cargo vessel.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "colony_ship": {
-            "description": "Per colony ship.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "drill": {
-            "description": "Per drill.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "ingots": {
-            "$ref": "#/components/schemas/MassPointsRules",
-            "description": "For Iron Ingots."
-          },
-          "ore": {
-            "$ref": "#/components/schemas/MassPointsRules",
-            "description": "For Iron Ore."
-          },
-          "planet": {
-            "description": "Per planet.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "refinery": {
-            "description": "Per refinery.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "shipyard": {
-            "description": "Per shipyard.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "planet",
-          "drill",
-          "refinery",
-          "shipyard",
-          "colony_ship",
-          "cargo_vessel",
-          "ore",
-          "ingots"
+          "homeworld"
         ],
         "type": "object"
       },
@@ -1940,20 +2019,6 @@
         "additionalProperties": false,
         "description": "A ship build in one of the planet's Shipyards.",
         "properties": {
-          "cost_g": {
-            "description": "Grams it costs.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "delivered_g": {
-            "description": "Grams of ingots delivered at `as_of`.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
           "eta": {
             "oneOf": [
               {
@@ -1969,12 +2034,55 @@
             "$ref": "#/components/schemas/ShipBuildId",
             "description": "The build."
           },
-          "rate_g_per_h": {
-            "description": "Grams per hour being delivered until `valid_until`.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
+          "parts": {
+            "allOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "description": "One resource of a construction's or a ship build's cost (D-092, RULING-14).",
+                  "properties": {
+                    "cost_g": {
+                      "description": "Grams of it the cost names.",
+                      "format": "int64",
+                      "maximum": 9223372036854775807,
+                      "minimum": -9223372036854775808,
+                      "type": "integer"
+                    },
+                    "delivered_g": {
+                      "description": "Grams delivered at `as_of`.",
+                      "format": "int64",
+                      "maximum": 9223372036854775807,
+                      "minimum": -9223372036854775808,
+                      "type": "integer"
+                    },
+                    "rate_g_per_h": {
+                      "description": "Grams per hour being delivered until `valid_until`; 0 once it has all arrived.",
+                      "format": "int64",
+                      "maximum": 9223372036854775807,
+                      "minimum": -9223372036854775808,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "delivered_g",
+                    "cost_g",
+                    "rate_g_per_h"
+                  ],
+                  "type": "object"
+                },
+                "propertyNames": {
+                  "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+                  "example": "iron_ore",
+                  "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "description": "What it has been delivered, per resource in its cost.",
+                "type": "object"
+              }
+            ]
           },
           "ship_type": {
             "$ref": "#/components/schemas/ShipType",
@@ -2005,9 +2113,7 @@
           "shipyard_id",
           "ship_type",
           "state",
-          "delivered_g",
-          "cost_g",
-          "rate_g_per_h",
+          "parts",
           "eta"
         ],
         "type": "object"
@@ -2019,7 +2125,7 @@
         "minimum": 0,
         "type": "integer"
       },
-      "ShipKindRules": {
+      "ShipRules": {
         "additionalProperties": false,
         "description": "A ship kind.",
         "properties": {
@@ -2031,14 +2137,42 @@
             "type": "integer"
           },
           "cargo_capacity_g": {
-            "description": "The cargo it carries, in grams.",
+            "description": "The cargo it carries, in grams; 0 carries nothing.",
             "format": "int64",
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
             "type": "integer"
           },
-          "cost_g": {
-            "description": "The ingots it costs to build, in grams.",
+          "colonizes": {
+            "description": "Whether it founds a colony (and is consumed doing so).",
+            "type": "boolean"
+          },
+          "cost": {
+            "additionalProperties": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            "description": "Grams of each resource it costs, drawn evenly over the build time.",
+            "propertyNames": {
+              "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+              "example": "iron_ore",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$",
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ShipType",
+            "description": "Its id."
+          },
+          "names": {
+            "$ref": "#/components/schemas/Names",
+            "description": "Its names."
+          },
+          "score": {
+            "description": "Points per one owned.",
             "format": "int64",
             "maximum": 9223372036854775807,
             "minimum": -9223372036854775808,
@@ -2053,80 +2187,22 @@
           }
         },
         "required": [
-          "cost_g",
+          "id",
+          "names",
+          "cost",
           "build_time_ms",
           "speed_du_per_h",
-          "cargo_capacity_g"
-        ],
-        "type": "object"
-      },
-      "ShipRules": {
-        "additionalProperties": false,
-        "description": "Each ship kind.",
-        "properties": {
-          "cargo_vessel": {
-            "$ref": "#/components/schemas/ShipKindRules",
-            "description": "The cargo vessel."
-          },
-          "colony_ship": {
-            "$ref": "#/components/schemas/ShipKindRules",
-            "description": "The colony ship."
-          }
-        },
-        "required": [
-          "colony_ship",
-          "cargo_vessel"
+          "cargo_capacity_g",
+          "colonizes",
+          "score"
         ],
         "type": "object"
       },
       "ShipType": {
-        "description": "What a ship is.",
-        "enum": [
-          "colony_ship",
-          "cargo_vessel"
-        ],
+        "description": "What a ship is: an id in `/rules`' `ships`, such as `colony_ship` (D-092).",
+        "example": "colony_ship",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$",
         "type": "string"
-      },
-      "ShipyardRules": {
-        "additionalProperties": false,
-        "description": "A shipyard: builds ships.",
-        "properties": {
-          "build_time_ms": {
-            "description": "How long it takes to build, in milliseconds.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "cost_g": {
-            "description": "The ingots it costs to build, in grams.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "demolition_time_ms": {
-            "description": "How long it takes to demolish, in milliseconds.",
-            "format": "int64",
-            "maximum": 9223372036854775807,
-            "minimum": -9223372036854775808,
-            "type": "integer"
-          },
-          "parallel_builds": {
-            "description": "Ships it builds at once.",
-            "format": "int32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cost_g",
-          "build_time_ms",
-          "demolition_time_ms",
-          "parallel_builds"
-        ],
-        "type": "object"
       },
       "Stock": {
         "additionalProperties": false,
@@ -2162,22 +2238,16 @@
         "type": "object"
       },
       "Stocks": {
-        "additionalProperties": false,
-        "description": "A planet's storage, per resource.",
-        "properties": {
-          "iron_ingot": {
-            "$ref": "#/components/schemas/Stock",
-            "description": "Iron ingots."
-          },
-          "iron_ore": {
-            "$ref": "#/components/schemas/Stock",
-            "description": "Iron ore."
-          }
+        "additionalProperties": {
+          "$ref": "#/components/schemas/Stock"
         },
-        "required": [
-          "iron_ore",
-          "iron_ingot"
-        ],
+        "description": "A planet's storage: every resource in `/rules`, by id (D-092). On Rules v0 the keys are\n`iron_ore` and `iron_ingot`, as before; serialized in id order.",
+        "propertyNames": {
+          "description": "A resource: an id in `/rules`' `resources`, such as `iron_ore` (D-092).",
+          "example": "iron_ore",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "type": "string"
+        },
         "type": "object"
       },
       "Timestamp": {

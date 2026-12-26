@@ -336,7 +336,7 @@ fn economy_run(n: u64, rules: &Rules) -> (Header, Vec<Recorded>) {
             }
         }
         for &(_, k) in script.iter().filter(|(at, _)| *at == t) {
-            let command = pre::command_back(&e.command(k, &w)).unwrap();
+            let command = pre::command_back(&e.command(k, &w, rules)).unwrap();
             run.record(&mut w, t, Input::Command(command));
         }
     }

@@ -262,15 +262,36 @@ fn a_golden_replays_only_under_its_build_and_rules() {
         verify_golden(&other, &v0_rules()),
         Err(VerifyError::Refused(Finding { what: "build", .. }))
     ));
+    // Every refusal's sides: expected is what this reader requires, found what the golden
+    // holds (QA's LOW on #103).
+    let sides = |e: VerifyError| match e {
+        VerifyError::Refused(f) => (f.what, f.expected, f.found),
+        other => panic!("a refusal, not {other:?}"),
+    };
+    let (what, expected, found) = sides(verify_golden(&other, &v0_rules()).unwrap_err());
+    assert_eq!((what, found), ("build", ENGINE_BUILD.to_owned()));
+    assert_ne!(expected, ENGINE_BUILD);
     let mut rules = v0_rules();
     rules.version += 1;
-    assert!(matches!(
-        verify_golden(&files, &rules),
-        Err(VerifyError::Refused(Finding {
-            what: "rules_version",
-            ..
-        }))
-    ));
+    assert_eq!(
+        sides(verify_golden(&files, &rules).unwrap_err()),
+        (
+            "rules_version",
+            rules.version.to_string(),
+            (rules.version - 1).to_string()
+        )
+    );
+    let mut rules = v0_rules();
+    let pinned = voidforge_store::snapshot::hex(&rules.hash);
+    rules.hash[0] ^= 1;
+    assert_eq!(
+        sides(verify_golden(&files, &rules).unwrap_err()),
+        (
+            "rules_hash",
+            voidforge_store::snapshot::hex(&rules.hash),
+            pinned
+        )
+    );
 }
 
 fn action_index(a: &Action) -> usize {

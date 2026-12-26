@@ -100,7 +100,10 @@ fn recovered_run(seed: u64) -> String {
             for &(at, k) in &script[range] {
                 clock.set(common::EPOCH + at);
                 common::settle(&mut handle, &clock).await;
-                let command = e.command(k, &handle.read().world);
+                let command = {
+                    let read = handle.read();
+                    e.command(k, &read.world, &read.rules)
+                };
                 receipts.push(
                     handle
                         .submit_with_key(command, common::key_for(k))

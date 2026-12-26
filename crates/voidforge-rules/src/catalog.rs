@@ -86,6 +86,17 @@ pub enum Role {
     Shipyard { parallel_builds: u32 },
 }
 
+/// A converter's output rate: `intake_g_per_h / a * b`, exact when the intake is a whole number
+/// of batches. None when it doesn't divide or leaves 64 bits; validation refuses either, so on a
+/// loaded catalog it is always Some (R1-1 on #104).
+#[must_use]
+pub fn converter_output_g_per_h(intake_g_per_h: i64, a: i64, b: i64) -> Option<i64> {
+    if intake_g_per_h.checked_rem(a) != Some(0) {
+        return None;
+    }
+    intake_g_per_h.checked_div(a)?.checked_mul(b)
+}
+
 /// A building kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Building {
@@ -795,8 +806,8 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
                 input,
                 a,
                 output,
+                b: per_batch,
                 intake_g_per_h,
-                ..
             } => {
                 for r in [input, output] {
                     if !c.resources.contains_key(r) {
@@ -812,6 +823,14 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
                         None,
                         format!(
                             "{p}.converter.speed: {intake_g_per_h} g/h is not a whole number of batches of {a} g of {input}; the intake must be a multiple of the recipe's input amount"
+                        ),
+                    ));
+                }
+                if converter_output_g_per_h(*intake_g_per_h, *a, *per_batch).is_none() {
+                    return Err(err(
+                        None,
+                        format!(
+                            "{p}.converter.speed: its output rate, {intake_g_per_h} g/h / {a} * {per_batch} g of {output}, is too large (beyond 64 bits)"
                         ),
                     ));
                 }
@@ -880,6 +899,41 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
         }
     }
 
+    // A reader tells kinds apart by name, and amounts by short (phase4-ux §10.1): `Drill #2` and
+    // `Drill #9` are never two kinds, and `500.0 t of ore` never two resources.
+    distinct(
+        "resources",
+        "name",
+        c.resources
+            .iter()
+            .map(|(id, r)| (id, r.display.name.as_str())),
+    )?;
+    distinct(
+        "resources",
+        "short",
+        c.resources.iter().map(|(id, r)| {
+            (
+                id,
+                r.display
+                    .short
+                    .as_deref()
+                    .unwrap_or(r.display.name.as_str()),
+            )
+        }),
+    )?;
+    distinct(
+        "buildings",
+        "name",
+        c.buildings
+            .iter()
+            .map(|(id, b)| (id, b.display.name.as_str())),
+    )?;
+    distinct(
+        "ships",
+        "name",
+        c.ships.iter().map(|(id, s)| (id, s.display.name.as_str())),
+    )?;
+
     let mut colonizers = 0_usize;
     let mut carriers = 0_usize;
     for (id, s) in &c.ships {
@@ -940,6 +994,28 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
             ));
         }
         not_negative(&format!("homeworld.stocks.{id}"), *grams)?;
+    }
+    Ok(())
+}
+
+/// Refuses two entries of one category whose `field` reads the same, naming both ids. A `short`
+/// left out reads as the name, as the view gives it.
+fn distinct<'a>(
+    category: &str,
+    field: &str,
+    entries: impl Iterator<Item = (&'a Id, &'a str)>,
+) -> Result<(), CatalogError> {
+    let mut seen: BTreeMap<&str, &Id> = BTreeMap::new();
+    for (id, text) in entries {
+        if let Some(first) = seen.insert(text.trim(), id) {
+            return Err(err(
+                None,
+                format!(
+                    "{category}.{first} and {category}.{id} have the same {field} \"{}\"; a player tells them apart by it (D-092)",
+                    text.trim()
+                ),
+            ));
+        }
     }
     Ok(())
 }

@@ -780,17 +780,17 @@ async fn serve(
         per_minute: args.register_per_minute,
         burst: args.register_burst,
     };
-    let rules = match voidforge_rules::load(&args.rules) {
-        Ok(set) => set.rules,
+    let (rules, rules_body) = match voidforge_rules::load(&args.rules) {
+        // `GET /rules` answers this catalog, built once (D-058, D-092); recovery then checks the
+        // universe is pinned to its hash.
+        Ok(set) => match crate::rules_view::body(&set.catalog, &set.hash) {
+            Ok(body) => (set.rules, body),
+            Err(e) => return fail(ServeExit::Input, Cause::Rules, &e),
+        },
         Err(e) => {
             return fail(ServeExit::Input, Cause::Rules, &format_args!("{e}"));
         }
     };
-    // The wire's types are closed until slice 72 PR 3: a set with ids it can't carry is refused
-    // here, naming the first, before the database is touched (D-091).
-    if let Err(e) = crate::rules_view::representable(&rules) {
-        return fail(ServeExit::Input, Cause::Rules, &format_args!("{e}"));
-    }
     let url = args.database_url.as_str();
     // sqlx ignores a key it doesn't know with a line that quotes its value, which the logs drop
     // (P7.6c, D-083); this names the key alone.
@@ -880,6 +880,7 @@ async fn serve(
             url.to_owned(),
             args.bind,
             rules,
+            rules_body,
             recovered,
             auth,
             epoch,
@@ -1115,6 +1116,7 @@ async fn start(
     url: String,
     bind: SocketAddr,
     rules: Rules,
+    rules_body: axum::body::Bytes,
     recovered: Recovered,
     auth: crate::auth::AuthConfig,
     epoch: i64,
@@ -1134,10 +1136,6 @@ async fn start(
         rules_hash = %voidforge_store::snapshot::hex(&rules.hash),
         "starting the host"
     );
-    // `GET /rules` answers the rules just verified against the universe, built once (D-058).
-    // `representable` passed at the start, so this can't refuse (D-091).
-    let rules_body = crate::rules_view::body(&rules)
-        .map_err(|e| fail(ServeExit::Input, Cause::StartFailed, &e))?;
     let store_url = url.clone();
     // One fence for every write to the universe (D-078): the host's log, a new account, and the
     // API's gate on writing requests.
@@ -1146,6 +1144,8 @@ async fn start(
     // Our own slow-call lines (P7.4's D5 and D6, D-079): the host's calls and the account lookup.
     let slow = crate::slow::observe();
     let host_slow = slow.clone();
+    // The API checks a request's ids against these rules (D-092).
+    let rules_for_state = rules.clone();
     // `spawn` waits for the host to start: a blocking wait, kept off the async workers.
     let (host, task) = tokio::task::block_in_place(|| {
         voidforge_host::spawn(
@@ -1247,6 +1247,7 @@ async fn start(
         leaderboard: board,
         limiter: Arc::new(Limiter::new(limits, Arc::new(Instant::now))),
         rules: rules_body,
+        engine_rules: Arc::new(rules_for_state),
         registrar,
         version,
     };

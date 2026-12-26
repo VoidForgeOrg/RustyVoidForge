@@ -77,6 +77,14 @@ impl Player {
         self.get("/players/me").await
     }
 
+    /// `GET /rules`: the catalog the bots choose kinds from (D-092).
+    ///
+    /// # Errors
+    /// See [`Player::get`].
+    pub async fn rules(&self) -> Result<Reply<voidforge_api_types::rules::RulesView>, Failure> {
+        self.get("/rules").await
+    }
+
     /// `GET /players/me/fleets`.
     ///
     /// # Errors

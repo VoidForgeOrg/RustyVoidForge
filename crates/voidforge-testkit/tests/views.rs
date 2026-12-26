@@ -110,7 +110,7 @@ fn economy_views(seed: u64, planets: u64, points: i64) -> usize {
         w.advance_to(t, &rules).unwrap();
         recall_due(&mut w, &recalls).unwrap();
         for &(_, k) in script.iter().filter(|(at, _)| *at == t) {
-            let command = e.command(k, &w);
+            let command = e.command(k, &w, &rules);
             w.apply(&command, t, &rules).unwrap();
         }
         compared += check_views(&w, &rules);
@@ -199,12 +199,15 @@ fn planet_view_projects_stocks_builds_labels_and_roster_to_t() {
         .iter()
         .find(|b| b.status == BuildingStatus::UnderConstruction)
         .unwrap();
-    let progress = site.progress.unwrap();
+    // On v0 a cost is ingots alone: one part (D-092).
+    let progress = site.progress.clone().unwrap();
+    let part = progress.parts[&v0::INGOT];
+    assert_eq!(progress.parts.len(), 1);
     assert_eq!(
         (
-            progress.delivered_g,
-            progress.cost_g,
-            progress.rate_g_per_h,
+            part.delivered_g,
+            part.cost_g,
+            part.rate_g_per_h,
             progress.eta_ms
         ),
         (50 * T, 150 * T, 50 * T, Some(3 * H))
@@ -214,13 +217,17 @@ fn planet_view_projects_stocks_builds_labels_and_roster_to_t() {
     assert!(v.buildings.iter().all(|b| b.label.is_some()));
     let (active, waiting) = (&v.ship_builds[0], &v.ship_builds[1]);
     assert_eq!(
-        (active.status, active.progress.delivered_g, active.label),
+        (
+            active.status,
+            active.progress.parts[&v0::INGOT].delivered_g,
+            active.label
+        ),
         (ShipBuildStatus::Active, 75 * T, Some(FlowLabel::Running))
     );
     assert_eq!(
         (
             waiting.status,
-            waiting.progress.delivered_g,
+            waiting.progress.parts[&v0::INGOT].delivered_g,
             waiting.progress.eta_ms,
             waiting.label
         ),

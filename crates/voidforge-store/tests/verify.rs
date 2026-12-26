@@ -267,3 +267,21 @@ async fn a_snapshot_row_naming_another_build_than_its_header_diverges() {
         (Some(8), "snapshot")
     );
 }
+
+/// A snapshot pinned to other rules is refused on `rules_hash` with the same sides as every
+/// refusal: expected is the loaded rules' hash, found the snapshot's pin (QA's LOW on #103).
+#[tokio::test]
+async fn a_snapshot_pinned_to_other_rules_is_refused_with_its_pin_as_found() {
+    let mut l = load().await;
+    let mut rules = v0_rules();
+    let pinned = snapshot::hex(&rules.hash);
+    rules.hash[0] ^= 1;
+    let e = verify_log(&mut l.log, &rules, &fixture(), None, None)
+        .await
+        .unwrap_err();
+    let VerifyError::Refused(f) = e else {
+        panic!("a refusal, not {e:?}")
+    };
+    assert_eq!(f.what, "rules_hash");
+    assert_eq!((f.expected, f.found), (snapshot::hex(&rules.hash), pinned));
+}

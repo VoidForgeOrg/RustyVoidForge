@@ -4,13 +4,14 @@
 //! - Every form posts `action` (the API's command `type`), `key` (the form key the page was
 //!   rendered with) and `return_to` (the page it's on), beside the command's own fields. IDs are
 //!   hidden fields, types and missions are radios, Assemble's ships are repeated `ship` fields,
-//!   and cargo is typed in tonnes and converted exactly to grams.
+//!   and cargo is typed in tonnes, one `cargo_{resource id}` field per resource, and converted
+//!   exactly to grams (slice 72 PR 3: kinds and resources are the catalog's ids, D-092).
 //! - A form also carries the names its success banner reads (a building's type, a fleet's
 //!   origin or planet): the 200 carries only the command's own events (D-045), and a tampered
 //!   name only changes what the player reads about their own action (§5.3).
 //! - Nothing here calls the API: a [`Check`] is refused before any call.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use voidforge_api_types::command::{
     AssembleFleet, BuildBuilding, BuildingRef, CancelShipBuild, CommandAccepted, CommandRequest,
@@ -19,9 +20,11 @@ use voidforge_api_types::command::{
 use voidforge_api_types::error::ErrorCode;
 use voidforge_api_types::event::Event;
 use voidforge_api_types::wire::{
-    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, ShipBuildId, ShipId, ShipType,
+    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, ResourceId, ShipBuildId, ShipId,
+    ShipType,
 };
 
+use crate::catalog::{Catalog, raised, with_article};
 use crate::format;
 use crate::messages::Fill;
 use crate::routes::local_path;
@@ -157,8 +160,13 @@ impl Check {
     }
 }
 
+/// The prefix of a cargo field: `cargo_iron_ore` is the iron ore to load, in tonnes.
+pub const CARGO_FIELD: &str = "cargo_";
+/// The prefix of an unload form's aboard field: `aboard_iron_ore_g`, in grams; `_g` ends it.
+pub const ABOARD_FIELD: &str = "aboard_";
+
 /// What a success's first line says, from the form's own fields (§5.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
     /// `build_building`.
     Built(BuildingType, u64),
@@ -166,10 +174,12 @@ pub enum Done {
     ConstructionCancelled(BuildingType, u64),
     /// `demolish_building`.
     Demolishing(BuildingType, u64),
-    /// `queue_ship`: the ship type and the Shipyard.
-    Queued(ShipType, u64),
-    /// `cancel_ship_build`.
-    BuildCancelled(u64),
+    /// `queue_ship`: the ship type, the Shipyard, and the Shipyard's kind when the form names
+    /// it (only when the rules have more than one).
+    Queued(ShipType, u64, Option<BuildingType>),
+    /// `cancel_ship_build`: the build, and its ship type when the form names it (only when
+    /// costs are in more than one resource).
+    BuildCancelled(u64, Option<ShipType>),
     /// `assemble_fleet`: how many ships, and the planet.
     Assembled(usize, u64),
     /// `send_fleet`: the fleet, the target and the mission.
@@ -207,7 +217,7 @@ impl Order {
     /// managed and `arrives_at` shows (§5.3); otherwise the form's page.
     #[must_use]
     pub fn after_success<'a>(&self, return_to: &'a str) -> &'a str {
-        match self.done {
+        match &self.done {
             Done::Assembled(..) | Done::Sent(..) => "/fleets",
             _ => return_to,
         }
@@ -222,21 +232,36 @@ fn number(text: &str) -> Option<u64> {
     text.parse().ok()
 }
 
+/// A kind as a form sends it: the catalog's id. Whether the rules have it is the API's check (a
+/// 400 naming it, D-092); the web only refuses text that isn't of the id form.
 fn building_type(text: &str) -> Option<BuildingType> {
-    match text {
-        "drill" => Some(BuildingType::Drill),
-        "refinery" => Some(BuildingType::Refinery),
-        "shipyard" => Some(BuildingType::Shipyard),
-        _ => None,
-    }
+    BuildingType::try_from(text.to_owned()).ok()
 }
 
 fn ship_type(text: &str) -> Option<ShipType> {
-    match text {
-        "colony_ship" => Some(ShipType::ColonyShip),
-        "cargo_vessel" => Some(ShipType::CargoVessel),
-        _ => None,
+    ShipType::try_from(text.to_owned()).ok()
+}
+
+/// The amounts of the fields named `{prefix}{resource id}{suffix}`, read by `read`, zeros left
+/// out (a zero is none). Err for a field whose id or amount doesn't read.
+fn amounts(
+    p: &Posted,
+    prefix: &str,
+    suffix: &str,
+    read: impl Fn(&str) -> Option<i64>,
+) -> Option<Cargo> {
+    let mut out = BTreeMap::new();
+    for (k, v) in &p.pairs {
+        let Some(id) = k.strip_prefix(prefix).and_then(|r| r.strip_suffix(suffix)) else {
+            continue;
+        };
+        let id = ResourceId::try_from(id.to_owned()).ok()?;
+        let g = read(v)?;
+        if g != 0 && out.insert(id, g).is_some() {
+            return None;
+        }
     }
+    Some(Cargo(out))
 }
 
 fn mission(text: &str) -> Option<Mission> {
@@ -282,7 +307,7 @@ pub fn order(p: &Posted) -> Result<Order, Check> {
             (
                 CommandRequest::BuildBuilding(BuildBuilding {
                     planet_id: PlanetId(planet),
-                    building_type: t,
+                    building_type: t.clone(),
                 }),
                 Done::Built(t, planet),
             )
@@ -305,21 +330,25 @@ pub fn order(p: &Posted) -> Result<Order, Check> {
         "queue_ship" => {
             let yard = hidden(p, "shipyard_id", number)?;
             let t = chosen(p, "ship_type", Check::ShipType, ship_type)?;
+            let kind = p.get("shipyard_type").map(building_type);
+            let kind = kind.map(|k| k.ok_or(Check::Malformed)).transpose()?;
             (
                 CommandRequest::QueueShip(QueueShip {
                     shipyard_id: BuildingId(yard),
-                    ship_type: t,
+                    ship_type: t.clone(),
                 }),
-                Done::Queued(t, yard),
+                Done::Queued(t, yard, kind),
             )
         }
         "cancel_ship_build" => {
             let n = hidden(p, "ship_build_id", number)?;
+            let t = p.get("ship_type").map(ship_type);
+            let t = t.map(|t| t.ok_or(Check::Malformed)).transpose()?;
             (
                 CommandRequest::CancelShipBuild(CancelShipBuild {
                     ship_build_id: ShipBuildId(n),
                 }),
-                Done::BuildCancelled(n),
+                Done::BuildCancelled(n, t),
             )
         }
         "assemble_fleet" => {
@@ -338,11 +367,7 @@ pub fn order(p: &Posted) -> Result<Order, Check> {
                 return Err(Check::DuplicateShips);
             }
             // A form without cargo fields (not your planet) sends none.
-            let tonnes = |name| format::parse_tonnes(p.get(name).unwrap_or("")).ok_or(Check::Cargo);
-            let cargo = Cargo {
-                iron_ore_g: tonnes("ore")?,
-                iron_ingot_g: tonnes("ingots")?,
-            };
+            let cargo = amounts(p, CARGO_FIELD, "", format::parse_tonnes).ok_or(Check::Cargo)?;
             let n = ids.len();
             (
                 CommandRequest::AssembleFleet(AssembleFleet {
@@ -391,11 +416,10 @@ pub fn order(p: &Posted) -> Result<Order, Check> {
         "trigger_unload" => {
             let fleet = hidden(p, "fleet_id", number)?;
             let planet = hidden(p, "planet_id", number)?;
-            let grams = |name| hidden(p, name, |v| v.parse::<i64>().ok().filter(|g| *g >= 0));
-            let shown = Cargo {
-                iron_ore_g: grams("aboard_ore_g")?,
-                iron_ingot_g: grams("aboard_ingots_g")?,
-            };
+            let shown = amounts(p, ABOARD_FIELD, "_g", |v| {
+                v.parse::<i64>().ok().filter(|g| *g >= 0)
+            })
+            .ok_or(Check::Malformed)?;
             (
                 CommandRequest::TriggerUnload(FleetRef {
                     fleet_id: FleetId(fleet),
@@ -416,27 +440,21 @@ pub fn order(p: &Posted) -> Result<Order, Check> {
     })
 }
 
-/// Cargo as §6.4 reads it: `{ore} of ore and {ingots} of ingots`, leaving out a zero resource.
-fn cargo_words(c: &Cargo) -> String {
-    let parts: Vec<String> = [(c.iron_ore_g, "ore"), (c.iron_ingot_g, "ingots")]
-        .iter()
-        .filter(|(g, _)| *g != 0)
-        .map(|(g, what)| format!("{} of {what}", format::mass(*g)))
-        .collect();
-    if parts.is_empty() {
-        format!(
-            "{} of ore and {} of ingots",
-            format::mass(0),
-            format::mass(0)
-        )
-    } else {
-        parts.join(" and ")
-    }
+/// Cargo as §6.4 reads it: `{ore} of ore and {ingots} of ingots`, leaving out a zero
+/// resource; every resource at 0 t when all are 0.
+fn cargo_words(c: &Cargo, names: &Catalog) -> String {
+    names.amounts_and(&c.0).unwrap_or_else(|| {
+        let zeros: Vec<String> = names
+            .resources()
+            .map(|r| format!("{} of {}", format::mass(0), r.names.short))
+            .collect();
+        crate::catalog::and_list(&zeros)
+    })
 }
 
 /// §6.4: one line per event the command returned.
 #[must_use]
-pub fn event_line(e: &Event) -> String {
+pub fn event_line(e: &Event, names: &Catalog) -> String {
     match e {
         Event::BuildingCompleted {
             planet_id,
@@ -444,7 +462,7 @@ pub fn event_line(e: &Event) -> String {
             building_type,
         } => format!(
             "{} #{} on Planet #{} is complete.",
-            format::building(*building_type),
+            names.building_name(building_type),
             building_id.0,
             planet_id.0
         ),
@@ -454,8 +472,8 @@ pub fn event_line(e: &Event) -> String {
             ship_type,
             ..
         } => format!(
-            "A {} (#{}) is ready on Planet #{}'s roster.",
-            format::ship(*ship_type),
+            "{} (#{}) is ready on Planet #{}'s roster.",
+            raised(&with_article(&names.ship_name(ship_type))),
             ship_id.0,
             planet_id.0
         ),
@@ -465,7 +483,7 @@ pub fn event_line(e: &Event) -> String {
             building_type,
         } => format!(
             "{} #{} on Planet #{} is demolished; its slot is free.",
-            format::building(*building_type),
+            names.building_name(building_type),
             building_id.0,
             planet_id.0
         ),
@@ -493,7 +511,7 @@ pub fn event_line(e: &Event) -> String {
             planet_id, cargo, ..
         } => format!(
             "Unloaded {} into Planet #{}.",
-            cargo_words(cargo),
+            cargo_words(cargo, names),
             planet_id.0
         ),
         Event::FleetRemoved { fleet_id, .. } => {
@@ -511,8 +529,24 @@ pub fn event_line(e: &Event) -> String {
 /// fleet's), then one line per event (§6.4). An unload without a read of the fleet after it
 /// gets the neutral line.
 #[must_use]
-pub fn done_lines(done: Done, accepted: &CommandAccepted) -> (String, Vec<String>) {
-    done_lines_after(done, accepted, None)
+pub fn done_lines(
+    done: Done,
+    accepted: &CommandAccepted,
+    names: &Catalog,
+) -> (String, Vec<String>) {
+    done_lines_after(done, accepted, None, names)
+}
+
+/// The resources a kind's cost names, in order, as a sentence's "and" list (§10.2); the one
+/// resource, or every building cost resource, when the kind is unknown.
+fn cost_shorts(names: &Catalog, cost: Option<&BTreeMap<ResourceId, i64>>) -> String {
+    match cost {
+        Some(c) => names.shorts_and(&names.in_order(c.keys())),
+        None => match names.one_resource() {
+            Some(r) => names.short(r),
+            None => names.shorts_and(&names.building_cost_resources()),
+        },
+    }
 }
 
 /// [`done_lines`], knowing what an unloaded fleet has aboard now (read after the 200: D-055's
@@ -522,24 +556,39 @@ pub fn done_lines_after(
     done: Done,
     accepted: &CommandAccepted,
     aboard_now: Option<&Cargo>,
+    names: &Catalog,
 ) -> (String, Vec<String>) {
+    let building_cost = |t: &BuildingType| cost_shorts(names, names.building(t).map(|b| &b.cost));
     let first = match done {
         Done::Built(t, p) => format!(
-            "Done: construction of a {} started on Planet #{p}. It draws ingots until it's complete.",
-            format::building(t)
+            "Done: construction of {} started on Planet #{p}. It draws {} until it's complete.",
+            with_article(&names.building_name(&t)),
+            building_cost(&t)
         ),
         Done::ConstructionCancelled(t, b) => format!(
-            "Done: construction of {} #{b} cancelled. Its slot is free; the ingots delivered are lost.",
-            format::building(t)
+            "Done: construction of {} #{b} cancelled. Its slot is free; the {} delivered are lost.",
+            names.building_name(&t),
+            building_cost(&t)
         ),
         Done::Demolishing(t, b) => format!(
             "Done: {} #{b} is being demolished. It has stopped working; its slot frees when demolition ends.",
-            format::building(t)
+            names.building_name(&t)
         ),
-        Done::Queued(t, s) => format!("Done: a {} was queued at Shipyard #{s}.", format::ship(t)),
-        Done::BuildCancelled(n) => {
-            format!("Done: build #{n} cancelled. The ingots delivered are lost.")
-        }
+        Done::Queued(t, s, kind) => format!(
+            "Done: {} was queued at {} #{s}.",
+            with_article(&names.ship_name(&t)),
+            kind.map_or_else(
+                || names.sole_shipyard().unwrap_or("Shipyard").to_owned(),
+                |k| names.building_name(&k)
+            )
+        ),
+        Done::BuildCancelled(n, t) => format!(
+            "Done: build #{n} cancelled. The {} delivered are lost.",
+            cost_shorts(
+                names,
+                t.as_ref().and_then(|t| names.ship(t)).map(|s| &s.cost)
+            )
+        ),
         Done::Assembled(n, p) => format!(
             "Done: a fleet of {n} {} was assembled at Planet #{p}.",
             if n == 1 { "ship" } else { "ships" }
@@ -556,20 +605,24 @@ pub fn done_lines_after(
             fleet,
             planet,
             shown,
-        } => unload_line(fleet, planet, shown, aboard_now),
+        } => unload_line(fleet, planet, &shown, aboard_now, names),
     };
-    let more = accepted.events.iter().map(event_line).collect();
+    let more = accepted
+        .events
+        .iter()
+        .map(|e| event_line(e, names))
+        .collect();
     (first, more)
 }
 
 /// An unload's words for what moved (§5.3): what went into storage, or that nothing did.
-fn moved_line(moved: &Cargo, planet: u64) -> String {
-    if moved.iron_ore_g == 0 && moved.iron_ingot_g == 0 {
+fn moved_line(moved: &Cargo, planet: u64, names: &Catalog) -> String {
+    if moved.0.values().all(|g| *g == 0) {
         NOTHING_UNLOADED.to_owned()
     } else {
         format!(
             "Done: unloaded {} into Planet #{planet}.",
-            cargo_words(moved)
+            cargo_words(moved, names)
         )
     }
 }
@@ -582,39 +635,70 @@ const NOTHING_UNLOADED: &str =
 /// aboard minus what the fleet has now. "Nothing was unloaded" only when something was shown
 /// and exactly that is still aboard; when part moved, what stays aboard too (dev-design, round
 /// 1); the neutral line when the read failed, the fleet is gone from it, or the numbers don't fit
-/// (more aboard now than shown).
-fn unload_line(fleet: u64, planet: u64, shown: Cargo, now: Option<&Cargo>) -> String {
+/// (more aboard now than shown, or a resource aboard now the page didn't show).
+fn unload_line(
+    fleet: u64,
+    planet: u64,
+    shown: &Cargo,
+    now: Option<&Cargo>,
+    names: &Catalog,
+) -> String {
     let neutral =
         || format!("Done: Fleet #{fleet} unloaded what fit into Planet #{planet}'s storage.");
     let Some(now) = now else {
         return neutral();
     };
-    if now.iron_ore_g > shown.iron_ore_g || now.iron_ingot_g > shown.iron_ingot_g {
+    if now.0.iter().any(|(r, g)| *g > shown.get(r.as_str())) {
         return neutral();
     }
-    let moved = Cargo {
-        iron_ore_g: shown.iron_ore_g - now.iron_ore_g,
-        iron_ingot_g: shown.iron_ingot_g - now.iron_ingot_g,
-    };
-    let anything_shown = shown.iron_ore_g > 0 || shown.iron_ingot_g > 0;
-    match (
-        moved.iron_ore_g == 0 && moved.iron_ingot_g == 0,
-        anything_shown,
-    ) {
+    let moved = Cargo(
+        shown
+            .0
+            .iter()
+            .map(|(r, g)| (r.clone(), g - now.get(r.as_str())))
+            .filter(|(_, g)| *g != 0)
+            .collect(),
+    );
+    let anything_shown = shown.0.values().any(|g| *g > 0);
+    match (moved.0.is_empty(), anything_shown) {
         (true, true) => NOTHING_UNLOADED.to_owned(),
         (true, false) => neutral(),
-        (false, _) if now.iron_ore_g > 0 || now.iron_ingot_g > 0 => format!(
+        (false, _) if now.0.values().any(|g| *g > 0) => format!(
             "{} {} stays aboard: the storage is full.",
-            moved_line(&moved, planet),
-            cargo_words(now)
+            moved_line(&moved, planet, names),
+            cargo_words(now, names)
         ),
-        (false, _) => moved_line(&moved, planet),
+        (false, _) => moved_line(&moved, planet, names),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rules v0's catalog, as `/rules` answers it.
+    fn v0() -> Catalog {
+        Catalog::new(serde_json::from_str(include_str!("../tests/fixtures/rules_v0.json")).unwrap())
+    }
+
+    fn bt(id: &str) -> BuildingType {
+        BuildingType::try_from(id.to_owned()).unwrap()
+    }
+
+    fn st(id: &str) -> ShipType {
+        ShipType::try_from(id.to_owned()).unwrap()
+    }
+
+    /// A cargo of ore and ingots, the zeros left out as a view lists it.
+    fn ore_ingots(ore: i64, ingots: i64) -> Cargo {
+        let mut c = BTreeMap::new();
+        for (id, g) in [("iron_ore", ore), ("iron_ingot", ingots)] {
+            if g != 0 {
+                c.insert(ResourceId::try_from(id.to_owned()).unwrap(), g);
+            }
+        }
+        Cargo(c)
+    }
 
     fn posted(pairs: &[(&str, &str)]) -> Posted {
         Posted {
@@ -681,7 +765,7 @@ mod tests {
                 ],
                 CommandRequest::BuildBuilding(BuildBuilding {
                     planet_id: PlanetId(4),
-                    building_type: BuildingType::Shipyard,
+                    building_type: bt("shipyard"),
                 }),
             ),
             (
@@ -712,7 +796,7 @@ mod tests {
                 ],
                 CommandRequest::QueueShip(QueueShip {
                     shipyard_id: BuildingId(15),
-                    ship_type: ShipType::CargoVessel,
+                    ship_type: st("cargo_vessel"),
                 }),
             ),
             (
@@ -727,16 +811,13 @@ mod tests {
                     ("planet_id", "4"),
                     ("ship", "31"),
                     ("ship", "30"),
-                    ("ore", ""),
-                    ("ingots", "500.000001"),
+                    ("cargo_iron_ore", ""),
+                    ("cargo_iron_ingot", "500.000001"),
                 ],
                 CommandRequest::AssembleFleet(AssembleFleet {
                     planet_id: PlanetId(4),
                     ship_ids: vec![ShipId(31), ShipId(30)],
-                    cargo: Cargo {
-                        iron_ore_g: 0,
-                        iron_ingot_g: 500_000_001,
-                    },
+                    cargo: ore_ingots(0, 500_000_001),
                 }),
             ),
             (
@@ -777,8 +858,8 @@ mod tests {
                     ("action", "trigger_unload"),
                     ("fleet_id", "8"),
                     ("planet_id", "4"),
-                    ("aboard_ore_g", "0"),
-                    ("aboard_ingots_g", "5"),
+                    ("aboard_iron_ore_g", "0"),
+                    ("aboard_iron_ingot_g", "5"),
                 ],
                 CommandRequest::TriggerUnload(FleetRef {
                     fleet_id: FleetId(8),
@@ -813,7 +894,8 @@ mod tests {
                 vec![
                     ("action", "build_building"),
                     ("planet_id", "4"),
-                    ("building_type", "castle"),
+                    // Not an id at all; an id `/rules` lacks is the API's 400 (D-092).
+                    ("building_type", "Castle!"),
                 ],
                 Check::Malformed,
             ),
@@ -878,7 +960,7 @@ mod tests {
                     ("action", "assemble_fleet"),
                     ("planet_id", "4"),
                     ("ship", "3"),
-                    ("ore", "12.5t"),
+                    ("cargo_iron_ore", "12.5t"),
                 ],
                 Check::Cargo,
             ),
@@ -887,7 +969,7 @@ mod tests {
                     ("action", "assemble_fleet"),
                     ("planet_id", "4"),
                     ("ship", "3"),
-                    ("ingots", "-1"),
+                    ("cargo_iron_ingot", "-1"),
                 ],
                 Check::Cargo,
             ),
@@ -922,7 +1004,8 @@ mod tests {
             o.fill,
             Fill {
                 planet: Some(4),
-                target: None
+                target: None,
+                names: None,
             }
         );
         let o = order(&posted(&[
@@ -936,7 +1019,8 @@ mod tests {
             o.fill,
             Fill {
                 planet: None,
-                target: Some(12)
+                target: Some(12),
+                names: None,
             }
         );
         assert_eq!(o.after_success("/planets/4"), "/fleets");
@@ -953,18 +1037,12 @@ mod tests {
         Done::Unloaded {
             fleet: 8,
             planet: 4,
-            shown: Cargo {
-                iron_ore_g: ore,
-                iron_ingot_g: ingots,
-            },
+            shown: ore_ingots(ore, ingots),
         }
     }
 
     fn aboard(ore: i64, ingots: i64) -> Option<Cargo> {
-        Some(Cargo {
-            iron_ore_g: ore,
-            iron_ingot_g: ingots,
-        })
+        Some(ore_ingots(ore, ingots))
     }
 
     /// The lead's T9 with dev-design's three outcomes: what moved is shown minus now aboard.
@@ -1005,7 +1083,7 @@ mod tests {
             (unloaded(0, 0), aboard(0, 0), neutral),
         ] {
             assert_eq!(
-                done_lines_after(done, &none, now.as_ref()),
+                done_lines_after(done.clone(), &none, now.as_ref(), &v0()),
                 (line.to_owned(), vec![]),
                 "{done:?} {now:?}"
             );
@@ -1018,17 +1096,17 @@ mod tests {
     fn an_event_in_the_answer_never_decides_a_success_line() {
         let other = accepted(serde_json::json!([{
             "type": "cargo_unloaded", "planet_id": 4, "fleet_id": 9,
-            "cargo": {"iron_ore_g": 0, "iron_ingot_g": 100_000_000},
+            "cargo": {"iron_ingot": 100_000_000},
         }]));
         assert_eq!(
-            done_lines_after(unloaded(0, 500_000_000), &other, aboard(0, 500_000_000).as_ref()),
+            done_lines_after(unloaded(0, 500_000_000), &other, aboard(0, 500_000_000).as_ref(), &v0()),
             (
                 "Done, but nothing was unloaded: the planet's storage is full. The cargo stays aboard.".to_owned(),
                 vec!["Unloaded 100.0 t of ingots into Planet #4.".to_owned()]
             )
         );
         assert_eq!(
-            done_lines(Done::Disbanded(8, 4), &other).1,
+            done_lines(Done::Disbanded(8, 4), &other, &v0()).1,
             ["Unloaded 100.0 t of ingots into Planet #4."]
         );
     }
@@ -1042,11 +1120,11 @@ mod tests {
             {"type": "fleet_arrived", "fleet_id": 8, "planet_id": 12, "mission": "colonize"},
             {"type": "planet_colonized", "planet_id": 12, "owner": "01890a5d-ac96-774b-bcce-b302099a8057", "fleet_id": 8, "ship_id": 30},
             {"type": "colonization_failed", "planet_id": 12, "fleet_id": 8},
-            {"type": "cargo_unloaded", "planet_id": 12, "fleet_id": 8, "cargo": {"iron_ore_g": 250_000_000, "iron_ingot_g": 500_000_000}},
+            {"type": "cargo_unloaded", "planet_id": 12, "fleet_id": 8, "cargo": {"iron_ore": 250_000_000, "iron_ingot": 500_000_000}},
             {"type": "fleet_removed", "fleet_id": 8, "planet_id": 12},
             {"type": "fleet_returned", "fleet_id": 9, "planet_id": 4},
         ]));
-        let (first, more) = done_lines(Done::Queued(ShipType::CargoVessel, 15), &all);
+        let (first, more) = done_lines(Done::Queued(st("cargo_vessel"), 15, None), &all, &v0());
         assert_eq!(first, "Done: a Cargo Vessel was queued at Shipyard #15.");
         assert_eq!(
             more,
@@ -1069,23 +1147,23 @@ mod tests {
         let none = accepted(serde_json::json!([]));
         for (done, line) in [
             (
-                Done::Built(BuildingType::Shipyard, 4),
+                Done::Built(bt("shipyard"), 4),
                 "Done: construction of a Shipyard started on Planet #4. It draws ingots until it's complete.",
             ),
             (
-                Done::ConstructionCancelled(BuildingType::Shipyard, 15),
+                Done::ConstructionCancelled(bt("shipyard"), 15),
                 "Done: construction of Shipyard #15 cancelled. Its slot is free; the ingots delivered are lost.",
             ),
             (
-                Done::Demolishing(BuildingType::Drill, 12),
+                Done::Demolishing(bt("drill"), 12),
                 "Done: Drill #12 is being demolished. It has stopped working; its slot frees when demolition ends.",
             ),
             (
-                Done::Queued(ShipType::ColonyShip, 15),
+                Done::Queued(st("colony_ship"), 15, None),
                 "Done: a Colony Ship was queued at Shipyard #15.",
             ),
             (
-                Done::BuildCancelled(20),
+                Done::BuildCancelled(20, None),
                 "Done: build #20 cancelled. The ingots delivered are lost.",
             ),
             (
@@ -1110,7 +1188,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                done_lines(done, &none),
+                done_lines(done.clone(), &none, &v0()),
                 (line.to_owned(), vec![]),
                 "{done:?}"
             );

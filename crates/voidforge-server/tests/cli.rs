@@ -329,11 +329,11 @@ fn legacy_rules_paths_resolve_and_other_files_are_refused() {
     );
 }
 
-/// D-091: until slice 72 PR 3 the wire knows only Rules v0's ids, so `serve` refuses a valid set
-/// with any other, naming it, as a rules error before the database is touched (the URL here
-/// leads nowhere). The same set seeds, so the refusal is serve's, not the loader's.
+/// D-092 (which retires D-091's start-up refusal): the wire carries any catalog id, so `serve`
+/// takes a valid set with a new ship past the rules, to the database (the URL here leads
+/// nowhere), where it stops. Before PR 3 this was a rules error naming `hauler`.
 #[test]
-fn serve_refuses_a_set_the_api_cannot_show() {
+fn serve_takes_a_set_with_a_new_ship() {
     let dir = std::env::temp_dir().join(format!("vf-serve-hauler-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -365,8 +365,7 @@ fn serve_refuses_a_set_the_api_cannot_show() {
         .unwrap();
     let text = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(4), "{text}");
-    stopped(&text, "input", "rules");
-    assert!(text.contains("can't show these rules"), "{text}");
-    assert!(text.contains("hauler"), "{text}");
+    stopped(&text, "input", "database");
+    assert!(!text.contains("hauler"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }

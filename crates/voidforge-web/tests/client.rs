@@ -37,7 +37,7 @@ fn key() -> IdempotencyKey {
 fn build() -> CommandRequest {
     CommandRequest::BuildBuilding(BuildBuilding {
         planet_id: PlanetId(4),
-        building_type: BuildingType::Drill,
+        building_type: BuildingType::try_from("drill".to_owned()).unwrap(),
     })
 }
 
