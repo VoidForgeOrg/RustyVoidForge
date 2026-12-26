@@ -2939,3 +2939,13 @@ Each entry records its date, the package that made it, the decision, the reasons
   - server: `/rules` on `test_extra` is v0's answer with the three kinds in their `order` places, field by field, the Foundry's plural included.
   - e2e: `just smoke-extra` passed locally against a scratch Postgres and dex.
 - Where it's recorded: `docs/adding-content.md`, `rules/test_extra/`, `rules/test_extra_fast/`, `crates/voidforge-rules/src/catalog.rs`, `.github/scripts/{e2e.sh,web-login.py}`, the e2e job in `.github/workflows/ci.yml`; the slice's `pr4/CALLOUTS.md`.
+
+### D-094: rules-check at file:line (slice 73 PR 1)
+
+- Date and package: 2026-12-26, slice 73 PR 1 (mission voidforge-mvp, slice 73-content-tooling; SPEC "rules-check errors point at the file and line … Where an error is cross-entry, it names every entry involved"). Tom will edit `rules/main/` often, so a refusal should open in his editor in one click.
+- Decision:
+  - **Every refusal reads `file:line: field: problem`.** That is the form terminals and editors link. A parse error takes its line from toml's span and drops toml's multi-line snippet, so it's one line. A validation error takes the line of its field's key, found by parsing the file again with spans (`locate.rs`, with no new dependency); a field that is absent takes its entry's table header. The engine's own refusals (`Rules::validate`) get the same treatment through `dir::line_in`, which stays the crate's file access.
+  - **A problem across entries lists every entry involved, each at its own `file:line`**, one per indented line under the message (`CatalogError::entries`). This covers the RULING-7 source and shared-input rules, a recipe cycle, two kinds with one name or short, and the "needs at least one" rules, which point at the category's table.
+  - **Still the first problem only.** Collecting every error would restructure all of validation, and the SPEC doesn't ask for it.
+- Tested by effect: every refusal class of R1's probe table on #105 asserts its exact line against the v0 files, including a parse error, a missing field, an entry in another file, both kinds with one name, a cycle, and the engine's homeworld refusal. The locator has its own test for a dotted header and an inline table spread over two lines. `rules-check` on three probe sets prints the forms above.
+- Where it's recorded: `crates/voidforge-rules/src/{locate.rs,catalog.rs,dir.rs,lib.rs}`, `docs/adding-content.md` step 2; the slice's `PLAN.md`.

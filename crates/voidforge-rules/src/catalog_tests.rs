@@ -260,7 +260,7 @@ fn an_inexact_quantity_names_its_file_and_field() {
     ));
     assert_eq!(
         message,
-        "invalid rules: ships.toml: ships.cargo_vessel.cost.iron_ingot: `300.0000001 t` is not a whole number of grams"
+        "invalid rules: ships.toml:18: ships.cargo_vessel.cost.iron_ingot: `300.0000001 t` is not a whole number of grams"
     );
 }
 
@@ -273,12 +273,12 @@ fn an_unknown_reference_is_named() {
     ));
     assert_eq!(
         message,
-        "invalid rules: ships.toml: ships.cargo_vessel.cost: unknown resource \"steel\""
+        "invalid rules: ships.toml:18: ships.cargo_vessel.cost: unknown resource \"steel\""
     );
     let message = refused(&edited("rules.toml", "drill = 1,", "deep_drill = 1,"));
     assert_eq!(
         message,
-        "invalid rules: rules.toml: homeworld.buildings: unknown building \"deep_drill\""
+        "invalid rules: rules.toml:16: homeworld.buildings: unknown building \"deep_drill\""
     );
     let message = refused(&edited(
         "buildings.toml",
@@ -286,24 +286,24 @@ fn an_unknown_reference_is_named() {
         "\"10 t/h of gold\"",
     ));
     assert!(
-        message.starts_with("invalid rules: buildings.toml: buildings.drill.extractor.extracts: unknown resource \"gold\""),
+        message.starts_with("invalid rules: buildings.toml:11: buildings.drill.extractor.extracts: unknown resource \"gold\""),
         "{message}"
     );
     // An entry moved into a file of its own is named by that file.
     let hauler = "[ships.hauler]\nname = \"Hauler\"\ncost = { steel = \"300 t\" }\nbuild_time = \"4 h\"\nspeed = \"12 u/h\"\nscore = 1\n";
     assert_eq!(
         refused(&with_file("hauler.toml", hauler)),
-        "invalid rules: hauler.toml: ships.hauler.cost: unknown resource \"steel\""
+        "invalid rules: hauler.toml:3: ships.hauler.cost: unknown resource \"steel\""
     );
-    // A problem across entries names no single file; the loader names the set.
+    // A problem across entries names no single file; it names the category's file (slice 73).
     let message = refused(&edited(
         "ships.toml",
         "colonizes = true",
         "colonizes = false",
     ));
-    assert!(
-        message.starts_with("invalid rules: the game needs"),
-        "{message}"
+    assert_eq!(
+        message,
+        "invalid rules: the game needs at least one ship with `colonizes = true`\n  ships.toml:4: ships"
     );
 }
 
@@ -397,7 +397,7 @@ fn alternative_recipes_must_share_their_input() {
     let message = refused(&with_file("more.toml", &format!("{SCRAP}\n{smelter}")));
     assert_eq!(
         message,
-        "invalid rules: iron_ingot is made from iron_ore (by refinery) and scrap (by scrap_smelter); recipes into one resource must share an input (slice 72, RULING-7)"
+        "invalid rules: iron_ingot is made from iron_ore (by refinery) and scrap (by scrap_smelter); recipes into one resource must share an input (slice 72, RULING-7)\n  buildings.toml:13: buildings.refinery\n  more.toml:6: buildings.scrap_smelter"
     );
 }
 
@@ -411,6 +411,12 @@ fn a_resource_is_not_both_extracted_and_made() {
     let message = refused(&with_file("more.toml", &smelter));
     assert!(
         message.contains("iron_ore is both extracted and made by a recipe"),
+        "{message}"
+    );
+    // It names both entries, each where it is (slice 73 PR 1).
+    assert!(
+        message
+            .ends_with("\n  buildings.toml:4: buildings.drill\n  more.toml:1: buildings.ore_maker"),
         "{message}"
     );
 }
@@ -440,6 +446,11 @@ fn a_recipe_cycle_is_refused() {
     );
     let message = refused(&with_file("more.toml", &text));
     assert!(message.contains("recipes form a cycle"), "{message}");
+    assert!(
+        message.ends_with("\n  more.toml:16: buildings.ba\n  more.toml:9: buildings.ab")
+            || message.ends_with("\n  more.toml:9: buildings.ab\n  more.toml:16: buildings.ba"),
+        "every converter of the cycle, each at its line: {message}"
+    );
 }
 
 #[test]
@@ -889,7 +900,7 @@ fn an_invalid_set_on_disk_names_its_file_and_field() {
     assert_eq!(
         message,
         format!(
-            "invalid rules: {}: ships.cargo_vessel.cost: unknown resource \"steel\"",
+            "invalid rules: {}:18: ships.cargo_vessel.cost: unknown resource \"steel\"",
             dir.join("ships.toml").display()
         )
     );
@@ -1011,7 +1022,8 @@ fn an_engine_refusal_names_its_file() {
             "{set}: the engine's refusal: {message}"
         );
         assert!(
-            message.starts_with(&format!("{}: ", file.display())),
+            // At the line of `[homeworld]` (slice 73 PR 1).
+            message.starts_with(&format!("{}:15: ", file.display())),
             "{set}: {message}"
         );
         assert!(
@@ -1136,4 +1148,63 @@ fn the_guides_examples_added_to_the_starting_set_make_a_valid_set() {
     }
     engine_rules(&loaded.catalog).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// --- Where a problem is: file:line (slice 73 PR 1) ---
+
+#[test]
+fn a_parse_error_is_one_line_at_its_file_and_line() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "name = \"Refinery\"",
+        "name = \"Refinery\"\nplurl = \"x\"",
+    ));
+    assert!(
+        message.starts_with(
+            "invalid rules: buildings.toml:15: unknown field `plurl`, expected one of"
+        ),
+        "{message}"
+    );
+    assert!(
+        !message.contains('|'),
+        "no snippet: one line an editor links: {message}"
+    );
+}
+
+#[test]
+fn a_missing_field_points_at_its_entrys_table() {
+    let message = refused(&edited("ships.toml", "speed = \"15 u/h\"\n", ""));
+    assert_eq!(
+        message,
+        "invalid rules: ships.toml:14: missing field `speed`"
+    );
+}
+
+#[test]
+fn two_kinds_with_one_name_are_both_named_where_they_are() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "name = \"Refinery\"",
+        "name = \"Drill\"",
+    ));
+    assert!(
+        message.ends_with(
+            "\n  buildings.toml:4: buildings.drill\n  buildings.toml:13: buildings.refinery"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_locator_finds_a_key_in_a_dotted_header_and_an_inline_table() {
+    let text =
+        "# c\n[ships.hauler]\nname = \"H\"\ncost = { iron_ingot = \"1 t\",\n  steel = \"2 t\" }\n";
+    assert_eq!(locate::line_of(text, "ships.hauler"), Some(2));
+    assert_eq!(locate::line_of(text, "ships.hauler.cost.steel"), Some(5));
+    assert_eq!(
+        locate::line_of(text, "ships.hauler.speed"),
+        Some(2),
+        "absent: the entry"
+    );
+    assert_eq!(locate::line_of(text, "buildings.x"), None);
 }

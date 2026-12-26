@@ -1,8 +1,9 @@
 //! `rules-check`: checks rule sets without running the suite (slice 72, D-088; `just rules-check`).
 //!
 //! `rules-check [PATH ...]` loads each set directory (or exact legacy file) exactly as serve and
-//! seed do, and prints its version, hash and ids by category, or the first problem with its file and
-//! field. With no path it checks every set directory under `rules/`. Exit 0 when every set is
+//! seed do, and prints its version, hash and ids by category, or the first problem at its
+//! `file:line:` and field; a problem across entries lists each entry at its own `file:line:`
+//! (slice 73 PR 1, D-094). With no path it checks every set directory under `rules/`. Exit 0 when every set is
 //! valid and runs on today's engine, 1 otherwise, 2 on a usage error.
 
 use std::path::{Path, PathBuf};

@@ -143,8 +143,8 @@ replay *args:
     cargo run -q -p voidforge-replay --locked -- {{args}}
 
 # Checks rule sets without running the suite (slice 72, D-088): every set under rules/, or the
-# paths given. Prints each set's version, rules hash and ids by category, or the first problem with its
-# file and field; exits 1 if any set is invalid or can't run yet.
+# paths given. Prints each set's version, rules hash and ids by category, or the first problem at its
+# file:line and field (each entry of a problem across entries at its own file:line, D-094); exits 1 if any set is invalid or can't run yet.
 rules-check *paths:
     cargo run -q -p voidforge-rules --locked --bin rules-check -- {{paths}}
 

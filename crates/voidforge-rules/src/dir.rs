@@ -101,12 +101,25 @@ fn parse_dir(dir: &Path) -> Result<(Set, catalog::Sources), Error> {
     catalog::parse_set_sourced(&borrowed).map_err(|e| Error::Catalog(located(dir, e)))
 }
 
+/// The line of a field path in a set's file, read again (slice 73 PR 1): for a refusal found
+/// after parsing, such as the engine's. `None` if the file no longer reads or lacks the path.
+pub fn line_in(file: &Path, path: &str) -> Option<usize> {
+    let text = std::fs::read_to_string(file).ok()?;
+    crate::locate::line_of(&text, path)
+}
+
 /// Names the set's directory, or the file in it, in a catalog error.
 fn located(dir: &Path, mut e: catalog::CatalogError) -> catalog::CatalogError {
     e.file = Some(match e.file.take() {
         Some(file) => dir.join(file).display().to_string(),
         None => dir.display().to_string(),
     });
+    for entry in &mut e.entries {
+        entry.file = entry
+            .file
+            .take()
+            .map(|file| dir.join(file).display().to_string());
+    }
     e
 }
 
@@ -140,6 +153,7 @@ pub fn load_catalog_sourced(dir: &Path) -> Result<(Catalog, BTreeMap<String, Pat
                             "derive.from = \"{}\" is itself derived; derive from a full set",
                             d.from
                         ),
+                        ..catalog::CatalogError::default()
                     }));
                 }
             };

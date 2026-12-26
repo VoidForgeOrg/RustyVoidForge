@@ -27,6 +27,7 @@ pub mod adapter;
 pub mod catalog;
 pub mod dir;
 pub mod hash;
+pub mod locate;
 pub mod show;
 pub mod units;
 pub mod v0;
@@ -103,6 +104,7 @@ pub fn catalog_from_files(
                 catalog::Set::Derived(_) => Err(Error::Catalog(CatalogError {
                     file: None,
                     problem: format!("derive.from = \"{}\" is itself derived", d.from),
+                    ..CatalogError::default()
                 })),
             }
         }
@@ -139,7 +141,11 @@ pub fn load(path: &Path) -> Result<Loaded, Error> {
                     .iter()
                     .map(|(t, p)| (t.clone(), p.display().to_string()))
                     .collect();
-                catalog::file_of(&re.field, &sources).cloned()
+                catalog::file_of(&re.field, &sources).map(|file| {
+                    // With the field's line when the file still reads (slice 73 PR 1).
+                    dir::line_in(Path::new(file), &re.field)
+                        .map_or_else(|| file.clone(), |line| format!("{file}:{line}"))
+                })
             }
             _ => None,
         };
