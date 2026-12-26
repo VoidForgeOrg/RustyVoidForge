@@ -482,10 +482,11 @@ def check_grafana_provisioning():
     rules = {r["uid"]: r.get("folderUID") for r in json.loads(body)} if status == 200 else {}
     # The two wanted rules (P7.5), serve's 5xx rule (P7.6a, D-081), the world behind
     # (P7.6b, D-082), serve's verifier's divergence (P7.6e, D-085) and Postgres's free space (the
-    # Phase 7 gate, D-086). A rule added to the repo loads only after
+    # Phase 7 gate, D-086), and slice 75's dex, restarts and start-time corruption (D-097). A rule added to the repo loads only after
     # `docker compose -f deploy/compose.yaml restart otel-lgtm` (README): this says it's missing.
     wanted = {"vf-serve-absent", "vf-pipeline-absent", "vf-api-5xx", "vf-world-behind",
-              "vf-replay-diverged", "vf-pg-disk-low"}
+              "vf-replay-diverged", "vf-pg-disk-low", "vf-dex-down", "vf-serve-restarts",
+              "vf-serve-start-corrupt"}
     if not wanted <= set(rules):
         fail("otel-lgtm: the rules aren't all provisioned (rules: %s, status %s); a rule new in "
              "the repo loads after `docker compose -f deploy/compose.yaml restart otel-lgtm` "
@@ -494,9 +495,10 @@ def check_grafana_provisioning():
         fail("otel-lgtm: the rules are in folder(s) %s, not the dashboards' %s"
              % (sorted({rules[u] for u in wanted}), folders[0]))
     else:
-        ok("otel-lgtm: the six rules are provisioned in the same folder (vf-serve-absent, "
+        ok("otel-lgtm: the nine rules are provisioned in the same folder (vf-serve-absent, "
            "vf-pipeline-absent, vf-api-5xx, vf-world-behind, vf-replay-diverged, "
-           "vf-pg-disk-low); they notify no one")
+           "vf-pg-disk-low, vf-dex-down, vf-serve-restarts, vf-serve-start-corrupt); they "
+           "notify no one")
 
 
 def main():

@@ -2753,7 +2753,7 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **G-5:** a panic on serve's control thread itself isn't inside the 3 s exit bound.
   - **G-6:** the `serve` span can be lost when a long recovery or start is interrupted; the exit stays prompt.
   - **The knob:** a `VOIDFORGE_PG_MIN_FREE_MB` holding a quote breaks the collector's query (an error each scrape, in `just logs collector`): the disk rule reads NoData, and the other Postgres series keep flowing. Any invalid value reads NoData, not firing; the healthcheck refuses it at the same time. The query accepts at most 9 digits (999,999,999 MiB) while the healthcheck takes longer values, so a 10-digit knob reads NoData with a working healthcheck (R1's N3; no disk is that big).
-  - **dex's outage is visible, not alerted:** the panel, not a rule. An alert belongs with the routing.
+  - **dex's outage is visible, not alerted:** the panel, not a rule. An alert belongs with the routing. *(Since slice 75, D-097, a rule fires on it too; routing it is still the deployment's.)*
   - **The panic's message is withheld everywhere in serve, stderr included:** the location is the clue, and reproducing it locally gives the message.
   - **The CLI keeps the stored detail** (above): the owner's offline surface.
   - **The guard checks database.sh's filter, not database.sh's call of it:** deleting the check's line from the script would pass, and only review sees it.
@@ -3001,3 +3001,24 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **The fixture:** the web's test_extra fixture is checked against the server's answer.
   - **CI's e2e job:** `catalog-check.sh` runs rules-only and the web on ports the OS picks, against the real dex, and reads test_extra's Foundry and Hauler rows through `/catalog`.
 - Where it's recorded: `crates/voidforge-web/src/{catalog/page.rs,pages.rs,routes.rs}`, `crates/voidforge-server/src/{rules_only.rs,api/mod.rs,main.rs}`, `.github/scripts/{catalog.sh,catalog-check.sh}`, the justfile, the CI workflow, docs/adding-content.md step 2.
+
+### D-097: alerts for dex, serve's restarts and a corruption at start (slice 75)
+
+- Date and package: 2026-12-26, slice 75 (mission voidforge-mvp, slice 75-alert-gaps; Tom, through the advisor: "Sure, but no deployment for now"). The design is slices/75-alert-gaps/PROPOSAL.md, with the lead's two rulings in PROGRESS.md. It closes three of the gaps D-086 left on panels only: dex's outage, a restart loop (dev-qa's gaps 2 and 3) and a corruption found at serve's start (gap 1).
+- Decision: three rules in `deploy/grafana/provisioning/alerting/voidforge.yaml`, each in its own group in folder Voidforge, notifying no one, `execErrState: Error`.
+  - **`vf-dex-down`** (`voidforge: dex`) reads the collector's existing dex probe. The probe's `http_status_class="2xx"` series is 1 when dex answered and 0 when it didn't (seen live: it doesn't vanish). A = `max(max_over_time(…[30s]))`, so the rule fires when no probe of 30 s answered, held for 30 s: about 70 s after dex stops or freezes. A 15 s pause stays quiet. A stopped collector leaves no probe at all: NoData, never "dex is down", with a summary naming the collector.
+  - **`vf-serve-restarts`** (`voidforge: restarts`) fires on 3 or more serve processes, or 3 or more logged stops, in 15 minutes.
+    - A, from Prometheus, counts processes by the host's gauge (`voidforge_host_inbox_depth`). `voidforge_process_start_time_seconds` was the first choice, but `seed` and `rules-only` are the same binary and job, and the proof counted a seed.
+    - B, from Loki, counts `serve stopped` and `stopped cleanly`. A start that fails before its host has only its stop line; a process killed outright has only its gauge. So each leg covers what the other misses.
+    - A falls back to 0 while the pipeline reports (`or on() (otelcol uptime * 0)`, vf-api-5xx's form), so it's empty, and the rule NoData, only with the pipeline gone.
+  - **`vf-serve-start-corrupt`** (`voidforge: corruption`) fires on any `serve stopped` with `cause="recovery_failed"` in 15 minutes and clears 15 minutes after the last. `recovery_refused` (other rules, no snapshot) is a setting, so it doesn't count.
+  - **Two non-absence queries may end in `or vector(0)`** (the lead's ruling): restarts' B and corruption's A. Each counts log lines over 15 minutes, where no line is a real 0; without it Grafana reads the empty count as NoData all the time. A missing Loki stays vf-pipeline-absent's. check-grafana names them in `ZERO_IS_REAL`, and refuses `or vector(0)` in every other non-absence rule, Prometheus or Loki, disk and replay included: before, only the errors, progress and replay kinds were checked. *After R1 (LOW):* every kind but absence must read `noDataState: NoData`, restarts and disk included (the disk rule's gap predates this slice).
+- Tested by effect:
+  - **check-grafana:** a planted break for each new refusal (the exception in another query or under another uid, vector(0) in the disk and replay rules and in a second corruption query, a dex rule whose missing probe fires, `noDataState: OK` on the restarts, corruption and disk rules, a Loki query with no exact service, an unknown kind).
+  - **promtool** (`deploy/grafana/tests/alerts.test.yaml`): the dex query answering, failing and gone; the restart count by process, its 15-minute window, and empty with the pipeline gone.
+  - **A portless scratch stack** (slices/75-alert-gaps/PROOF.md): every case fires or stays quiet as designed, read from Grafana's rule API every 10 s.
+- Known limits:
+  - **With otel-lgtm's own collector dead, vf-serve-start-corrupt reads 0** (Normal) once its window has aged, not NoData: the price of the exception, by the ruling. vf-pipeline-absent fires at the same time.
+  - **A serve killed within 10 s of its start**, before its first export, and writing no stop line, isn't counted.
+  - **Locally nothing restarts serve**, so the loop rule fires on a person or script. Routing all nine rules, and the supervisor G1.4 needs, are still the deployment's.
+- Where it's recorded: `deploy/grafana/provisioning/alerting/voidforge.yaml`, `deploy/grafana/tests/alerts.test.yaml`, `.github/scripts/check-grafana.py`, `deploy/verify_stack.py`, `deploy/README.md`, `deploy/RUNBOOK.md`.

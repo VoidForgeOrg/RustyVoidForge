@@ -69,6 +69,14 @@ import tempfile
 import yaml
 
 DATASOURCES = {"prometheus", "loki", "tempo", "__expr__"}
+KINDS = ("absence", "errors", "progress", "replay", "disk", "dex", "restarts", "corruption")
+# The only non-absence queries allowed `or vector(0)` (slice 75, D-097, the lead's ruling): each
+# counts serve's log lines over 15 minutes, where no line is a real 0, not missing data (Grafana
+# would read an empty count as NoData all the time). Loki itself gone is vf-pipeline-absent's.
+ZERO_IS_REAL = {
+    "vf-serve-restarts": "B",       # serve's logged stops
+    "vf-serve-start-corrupt": "A",  # serve's stops on recovery_failed
+}
 FOLDER = "Voidforge"
 # otel-lgtm 0.36.0's Prometheus datasource sets `timeInterval: 60s`: the step Grafana renders a
 # panel at, unless the panel sets a shorter `interval` (QA's F1).
@@ -364,10 +372,12 @@ def check(root, queries=None):
                 kind = (r.get("labels") or {}).get("voidforge")
                 absence = kind == "absence"
                 # replay: serve's verifier's verdict (P7.6e, D-085), a symptom rule like these.
-                symptom = kind in ("errors", "progress", "replay")
-                if kind not in ("absence", "errors", "progress", "replay", "disk"):
-                    errors.append("%s: label voidforge isn't absence, errors, progress, replay or disk"
-                                  % here)
+                # Every kind but absence reads NoData when there's nothing to read: slice 75's
+                # three (D-097), and the disk rule (D-086), which R1 found unchecked on #109.
+                symptom = kind in ("errors", "progress", "replay", "disk", "dex", "restarts",
+                                   "corruption")
+                if kind not in KINDS:
+                    errors.append("%s: label voidforge isn't one of %s" % (here, ", ".join(KINDS)))
                 if absence and r.get("noDataState") != "Alerting":
                     errors.append("%s: an absence rule's noDataState isn't Alerting: a Prometheus "
                                   "with no answer must not read as present (R1's G-8)" % here)
@@ -379,15 +389,23 @@ def check(root, queries=None):
                     if d.get("datasourceUid") not in DATASOURCES:
                         errors.append("%s %s: datasource %r isn't a built-in one"
                                       % (here, d.get("refId"), d.get("datasourceUid")))
+                    expr = (d.get("model") or {}).get("expr", "").strip()
+                    # No non-absence query turns nothing into 0, on Prometheus or Loki, but the
+                    # one named in ZERO_IS_REAL (the lead's ruling on slice 75's design).
+                    if (not absence and re.search(r"\bvector\(0\)", expr)
+                            and ZERO_IS_REAL.get(uid) != d.get("refId")):
+                        errors.append("%s %s: %s %s query has vector(0): no data would "
+                                      "read as healthy (D-081)"
+                                      % (here, d.get("refId"),
+                                         "an" if str(kind)[:1] in "aeiou" else "a", kind))
+                    if d.get("datasourceUid") == "loki":
+                        if not re.search(r'\{service_name="[a-z-]+"\}', expr):
+                            errors.append("%s %s: a Loki query without an exact service_name "
+                                          "selector" % (here, d.get("refId")))
+                        continue
                     if d.get("datasourceUid") != "prometheus":
                         continue
-                    expr = (d.get("model") or {}).get("expr", "").strip()
                     promql("%s %s" % (here, d.get("refId")), expr)
-                    if symptom and re.search(r"\bvector\(0\)", expr):
-                        errors.append("%s %s: %s %s query has vector(0): no traffic would "
-                                      "read as healthy (D-081)"
-                                      % (here, d.get("refId"), "an" if kind == "errors" else "a",
-                                         kind))
                     if absence and not re.search(r"\bor\s+vector\(0\)$", expr):
                         errors.append("%s %s: an absence query must end in `or vector(0)`, so "
                                       "absence fires through the condition" % (here, d.get("refId")))
@@ -452,7 +470,11 @@ def born_tests(root):
                ("panel_5xx", grafana_vars(panel["targets"][0]["expr"])),
                ("panel_turns", grafana_vars(turns["targets"][0]["expr"])),
                ("behind_a", behind_a)]
-    files = ["born.test.yaml", "progress.test.yaml"]
+    # Slice 75 (D-097): the dex rule's A and the restart rule's Prometheus A.
+    for uid, name in (("vf-dex-down", "dex_a"), ("vf-serve-restarts", "restarts_a")):
+        r = next(r for grp in rules["groups"] for r in grp["rules"] if r["uid"] == uid)
+        records.append((name, next(d["model"]["expr"] for d in r["data"] if d["refId"] == "A")))
+    files = ["born.test.yaml", "progress.test.yaml", "alerts.test.yaml"]
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "rules.yaml"), "w") as f:
             yaml.safe_dump({"groups": [{"name": "born", "interval": "10s", "rules": [
@@ -464,7 +486,8 @@ def born_tests(root):
                               "promtool", "-v", "%s:/r:ro" % d, "-w", "/r", PROMTOOL, "test",
                               "rules", *files], capture_output=True, text=True)
     if out.returncode != 0:
-        return ["born.test.yaml, progress.test.yaml: promtool test rules failed (D-081, D-082):\n%s"
+        return ["born.test.yaml, progress.test.yaml, alerts.test.yaml: promtool test rules failed "
+                "(D-081, D-082, D-097):\n%s"
                 % (out.stdout + out.stderr).strip()]
     return []
 
@@ -513,6 +536,9 @@ def self_test():
         """The birth form as D-081 first wrote it: no process guard (QA's F1's mutant)."""
         return re.sub(r"\s*and\s+on\s*\(instance\)\s*\(\(time\(\) - %s < [^()]*\) or %s "
                       r"offset [-$\w]+\)" % (START, START), "", expr)
+
+    def by_uid(data, uid):
+        return next(r for g in data["groups"] for r in g["rules"] if r.get("uid") == uid)
 
     def errors_rule(data):
         return next(r for g in data["groups"] for r in g["rules"]
@@ -592,6 +618,36 @@ def self_test():
         ("an errors rule with or vector(0)", "an errors query has vector(0)",
          lambda d: edit_yaml(rules(d), lambda r: errors_rule(r)["data"][0]["model"].update(
              expr=errors_rule(r)["data"][0]["model"]["expr"] + " or vector(0)"))),
+        # Slice 75 (D-097): the one exception stays one rule's one query.
+        ("vector(0) in vf-serve-restarts's other query", "vf-serve-restarts A: a restarts query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-restarts")["data"][0]["model"].update(
+             expr=by_uid(r, "vf-serve-restarts")["data"][0]["model"]["expr"] + " or vector(0)"))),
+        ("vector(0) in a disk rule", "vf-pg-disk-low A: a disk query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-pg-disk-low")["data"][0]["model"].update(
+             expr=by_uid(r, "vf-pg-disk-low")["data"][0]["model"]["expr"] + " or vector(0)"))),
+        ("vector(0) in the replay rule", "vf-replay-diverged A: a replay query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-replay-diverged")["data"][0]["model"].update(
+             expr=by_uid(r, "vf-replay-diverged")["data"][0]["model"]["expr"] + " or vector(0)"))),
+        # The corruption rule's own exception is its A alone: a second query with vector(0) fails.
+        ("vector(0) in the corruption rule's other query", "vf-serve-start-corrupt B: a corruption query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-start-corrupt")["data"].insert(1, dict(
+             by_uid(r, "vf-serve-start-corrupt")["data"][0], refId="B",
+             model=dict(by_uid(r, "vf-serve-start-corrupt")["data"][0]["model"], refId="B"))))),
+        ("the exception moved to another rule's uid", "a restarts query has vector(0)",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-restarts").update(uid="vf-serve-restart"))),
+        ("a dex rule whose missing probe fires", "a dex rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-dex-down").update(noDataState="Alerting"))),
+        ("a Loki rule query with no exact service", "without an exact service_name",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-start-corrupt")["data"][0]["model"].update(
+             expr='sum(count_over_time({service_name=~".+"} |= "serve stopped" [15m]))'))),
+        ("a restarts rule whose missing data is healthy", "a restarts rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-restarts").update(noDataState="OK"))),
+        ("a disk rule whose missing data is healthy", "a disk rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-pg-disk-low").update(noDataState="OK"))),
+        ("a corruption rule whose missing data is healthy", "a corruption rule's noDataState isn't NoData",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-serve-start-corrupt").update(noDataState="OK"))),
+        ("an unknown rule kind", "label voidforge isn't one of",
+         lambda d: edit_yaml(rules(d), lambda r: by_uid(r, "vf-dex-down")["labels"].update(voidforge="auth"))),
         ("an errors rule whose no traffic fires", "noDataState isn't NoData",
          lambda d: edit_yaml(rules(d), lambda r: errors_rule(r).update(noDataState="Alerting"))),
         ("a progress rule with or vector(0)", "a progress query has vector(0)",
