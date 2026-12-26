@@ -157,10 +157,14 @@ fn a_resource_the_homeworld_consumes_faster_than_it_makes_is_no_net() {
         "{s}"
     );
     assert!(s.contains("never: the homeworld makes no net ore"), "{s}");
-    assert!(
-        s.contains("Starts with 1 Drill, Refinery × 2"),
-        "no plural: name then count, never `2 Refinery`: {s}"
-    );
+    assert!(s.contains("Starts with 1 Drill, 2 Refineries"), "{s}");
+    // A kind with no plural: name then count, never `2 Refinery`.
+    let mut bare = v0_edited("buildings.toml", "plural = \"Refineries\"\n", "");
+    bare.homeworld
+        .buildings
+        .insert(Id::new("refinery").unwrap(), 2);
+    let s = sheet(&bare, "x", HASH, false);
+    assert!(s.contains("Starts with 1 Drill, Refinery × 2"), "{s}");
 }
 
 #[test]
