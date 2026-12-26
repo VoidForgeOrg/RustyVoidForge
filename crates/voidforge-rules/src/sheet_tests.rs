@@ -196,17 +196,9 @@ fn a_fast_sets_homeworld_time_is_never_zero() {
         .catalog;
     let s = sheet(&c, "rules/v0-fast", HASH, false);
     // 3,600 times v0's rates: v0's 9.4 h for a Drill is 9.375 s, rounded up.
-    let drill = s
-        .lines()
-        .filter(|l| l.starts_with("Drill "))
-        .last()
-        .unwrap();
+    let drill = s.lines().rfind(|l| l.starts_with("Drill ")).unwrap();
     assert!(drill.ends_with("150 t ingots    10 s"), "{drill}");
-    let yard = s
-        .lines()
-        .filter(|l| l.starts_with("Shipyard "))
-        .last()
-        .unwrap();
+    let yard = s.lines().rfind(|l| l.starts_with("Shipyard ")).unwrap();
     assert!(
         yard.ends_with(" 75 s") || yard.ends_with(" 2 min"),
         "{yard}"
