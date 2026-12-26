@@ -3,69 +3,157 @@ source: crates/voidforge-server/tests/routes.rs
 expression: want
 ---
 {
-  "buildings": {
-    "drill": {
+  "buildings": [
+    {
       "build_time_ms": 10800000,
-      "cost_g": 150000000,
+      "cost": {
+        "iron_ingot": 150000000
+      },
       "demolition_time_ms": 3600000,
-      "output_g_per_h": 10000000
+      "id": "drill",
+      "names": {
+        "description": "",
+        "name": "Drill",
+        "order": 10,
+        "plural": "Drill",
+        "short": "Drill"
+      },
+      "role": {
+        "kind": "extractor",
+        "rate_g_per_h": 10000000,
+        "resource": "iron_ore"
+      },
+      "score": 100
     },
-    "refinery": {
+    {
       "build_time_ms": 14400000,
-      "cost_g": 250000000,
+      "cost": {
+        "iron_ingot": 250000000
+      },
       "demolition_time_ms": 3600000,
-      "ingots_per_ore": 2,
-      "intake_g_per_h": 8000000,
-      "output_g_per_h": 16000000
+      "id": "refinery",
+      "names": {
+        "description": "",
+        "name": "Refinery",
+        "order": 20,
+        "plural": "Refinery",
+        "short": "Refinery"
+      },
+      "role": {
+        "a": 1,
+        "b": 2,
+        "input": "iron_ore",
+        "intake_g_per_h": 8000000,
+        "kind": "converter",
+        "output": "iron_ingot",
+        "output_g_per_h": 16000000
+      },
+      "score": 150
     },
-    "shipyard": {
+    {
       "build_time_ms": 43200000,
-      "cost_g": 1200000000,
+      "cost": {
+        "iron_ingot": 1200000000
+      },
       "demolition_time_ms": 7200000,
-      "parallel_builds": 3
+      "id": "shipyard",
+      "names": {
+        "description": "",
+        "name": "Shipyard",
+        "order": 30,
+        "plural": "Shipyard",
+        "short": "Shipyard"
+      },
+      "role": {
+        "kind": "shipyard",
+        "parallel_builds": 3
+      },
+      "score": 500
     }
-  },
+  ],
   "homeworld": {
-    "drills": 1,
-    "ingots_g": 1500000000,
-    "ore_g": 2000000000,
-    "refineries": 1
+    "buildings": {
+      "drill": 1,
+      "refinery": 1
+    },
+    "stocks": {
+      "iron_ingot": 1500000000,
+      "iron_ore": 2000000000
+    }
   },
   "name": "v0",
-  "planet": {
-    "ingot_cap_g": 5000000000,
-    "ore_cap_g": 10000000000,
-    "slots": 8
-  },
-  "scoring": {
-    "cargo_vessel": 150,
-    "colony_ship": 400,
-    "drill": 100,
-    "ingots": {
-      "per_g": 10000000,
-      "points": 2
+  "planet_score": 1000,
+  "resources": [
+    {
+      "cap_g": 10000000000,
+      "id": "iron_ore",
+      "names": {
+        "description": "",
+        "name": "Iron ore",
+        "order": 10,
+        "plural": "Iron ore",
+        "short": "ore"
+      },
+      "score": {
+        "per_g": 10000000,
+        "points": 1
+      }
     },
-    "ore": {
-      "per_g": 10000000,
-      "points": 1
-    },
-    "planet": 1000,
-    "refinery": 150,
-    "shipyard": 500
-  },
-  "ships": {
-    "cargo_vessel": {
-      "build_time_ms": 14400000,
-      "cargo_capacity_g": 500000000,
-      "cost_g": 300000000,
-      "speed_du_per_h": 15000
-    },
-    "colony_ship": {
+    {
+      "cap_g": 5000000000,
+      "id": "iron_ingot",
+      "names": {
+        "description": "",
+        "name": "Iron ingots",
+        "order": 20,
+        "plural": "Iron ingots",
+        "short": "ingots"
+      },
+      "score": {
+        "per_g": 10000000,
+        "points": 2
+      }
+    }
+  ],
+  "rules_hash": "abe40f51465150c6b42b1d1c6b41f7f61e81ebd4423d2871bcb6fbb6ad31dec8",
+  "ships": [
+    {
       "build_time_ms": 36000000,
       "cargo_capacity_g": 0,
-      "cost_g": 800000000,
+      "colonizes": true,
+      "cost": {
+        "iron_ingot": 800000000
+      },
+      "id": "colony_ship",
+      "names": {
+        "description": "",
+        "name": "Colony Ship",
+        "order": 10,
+        "plural": "Colony Ships",
+        "short": "Colony Ship"
+      },
+      "score": 400,
       "speed_du_per_h": 10000
+    },
+    {
+      "build_time_ms": 14400000,
+      "cargo_capacity_g": 500000000,
+      "colonizes": false,
+      "cost": {
+        "iron_ingot": 300000000
+      },
+      "id": "cargo_vessel",
+      "names": {
+        "description": "",
+        "name": "Cargo Vessel",
+        "order": 20,
+        "plural": "Cargo Vessels",
+        "short": "Cargo Vessel"
+      },
+      "score": 150,
+      "speed_du_per_h": 15000
     }
-  },
+  ],
+  "slots": 8,
   "version": 0
 }

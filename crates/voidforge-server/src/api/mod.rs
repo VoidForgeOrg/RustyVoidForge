@@ -66,9 +66,11 @@ pub struct AppState {
     pub leaderboard: crate::leaderboard::Board,
     /// The per-principal rate limits (P3.8), checked by the [`Player`] extractor.
     pub limiter: Arc<Limiter>,
-    /// `GET /rules`'s answer (P4.1r): the loaded rules' view as JSON, built once by
+    /// `GET /rules`'s answer (P4.1r): the loaded catalog's view as JSON, built once by
     /// [`crate::rules_view::body`].
     pub rules: axum::body::Bytes,
+    /// The engine's rules, for checking a request's ids (D-092): the host's own.
+    pub engine_rules: Arc<voidforge_host::Rules>,
     /// `POST /register` (P6.3): the invite, the cap, the username rows and dex.
     pub registrar: Arc<crate::register::Registrar>,
     /// `GET /version`'s answer (P7.1, D-076): the server's identity as JSON, built once by
@@ -260,9 +262,9 @@ async fn commands(
     headers: HeaderMap,
     ApiJson(request): ApiJson<CommandRequest>,
 ) -> Result<axum::Json<CommandAccepted>, ApiError> {
+    // The ids first: an unknown one was refused at decode, before the key, and still is (D-092).
+    let action = wire::action(request, &s.engine_rules)?;
     let key = idempotency_key(&headers)?;
-    let action = wire::action(request)
-        .map_err(|code| ApiError::new(code, "the command names a ship more than once"))?;
     let receipt = s
         .host
         .submit_with_key(

@@ -726,9 +726,9 @@ async fn dex_down_at_startup_answers_503_until_the_keys_load(pool: PgPool) {
     assert_eq!(s.exit(PATIENCE).0, 0);
 }
 
-/// `GET /rules` from the real binary is the rules file it was started with, key for key, read as
-/// plain TOML without worldgen (P4.1r, D-058): the body is built from the rules `serve` loaded and
-/// verified, and it's public, so no token is sent.
+/// `GET /rules` from the real binary is the view of the rule set it was started with (P4.1r,
+/// D-058, D-092): the body is built from the catalog `serve` loaded and verified, and it's public,
+/// so no token is sent. tests/rules_view.rs checks that view against the set's files.
 #[sqlx::test(migrations = false)]
 #[ignore = "needs Postgres: just db-test"]
 async fn rules_answers_the_loaded_rules_file(pool: PgPool) {
@@ -736,12 +736,16 @@ async fn rules_answers_the_loaded_rules_file(pool: PgPool) {
     let s = serve(&url, &dex.issuer, &[]);
     let r = call("GET", s.url("/rules"), None, None);
     assert_eq!(r.status, 200, "{:?}", r.body);
-    // The view still has the legacy file's shape, and rules/v0/ equals that file (D-088).
-    let legacy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0.toml");
-    let text = std::fs::read_to_string(legacy).unwrap();
-    let mut file: toml::Table = toml::from_str(&text).unwrap();
-    file.remove("worldgen");
-    assert_eq!(r.body, serde_json::to_value(file).unwrap());
+    let set = voidforge_rules::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0"))
+        .unwrap();
+    let want: Value =
+        serde_json::from_slice(&voidforge_server::rules_view::body(&set.catalog, &set.hash))
+            .unwrap();
+    assert_eq!(r.body, want);
+    assert_eq!(
+        r.body["rules_hash"].as_str(),
+        Some(voidforge_rules::hash::hex(&set.hash).as_str())
+    );
     s.signal("TERM");
     assert_eq!(s.exit(PATIENCE).0, 0);
 }

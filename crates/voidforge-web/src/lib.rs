@@ -8,6 +8,7 @@
 //! `main.rs` wires these together; tests drive [`routes::app`] directly.
 
 pub mod api;
+pub mod catalog;
 pub mod config;
 pub mod format;
 pub mod forms;

@@ -22,7 +22,7 @@ fn planet(edit: impl FnOnce(&mut Value)) -> PlanetView {
         "planet_id": 7, "owner": null, "as_of": AS_OF, "valid_until": LATER,
         "stocks": { "iron_ore": stock(10, 100), "iron_ingot": stock(0, 50) },
         "buildings": [
-            { "state": "under_construction", "id": 1, "type": "drill", "delivered_g": 0, "cost_g": 10, "rate_g_per_h": 1, "eta": LATER },
+            { "state": "under_construction", "id": 1, "type": "drill", "parts": { "iron_ingot": { "delivered_g": 0, "cost_g": 10, "rate_g_per_h": 1 } }, "eta": LATER },
             { "state": "operational", "id": 2, "type": "shipyard" }
         ],
         "position": { "x": 0, "y": 0, "z": 0 }, "slots": 2,
@@ -38,9 +38,9 @@ fn fleets(edit: impl FnOnce(&mut Value)) -> FleetsView {
         "as_of": AS_OF, "valid_until": null,
         "fleets": [
             { "state": "stationed", "fleet_id": 1, "ships": [ { "ship_id": 5, "ship_type": "cargo_vessel" } ],
-              "cargo": { "iron_ore_g": 0, "iron_ingot_g": 40 }, "capacity_g": 50, "speed_du_per_h": 1, "at_planet_id": 7 },
+              "cargo": { "iron_ingot": 40 }, "capacity_g": 50, "speed_du_per_h": 1, "at_planet_id": 7 },
             { "state": "in_transit", "fleet_id": 2, "ships": [ { "ship_id": 6, "ship_type": "colony_ship" } ],
-              "cargo": { "iron_ore_g": 0, "iron_ingot_g": 0 }, "capacity_g": 0, "speed_du_per_h": 1,
+              "cargo": {}, "capacity_g": 0, "speed_du_per_h": 1,
               "origin_planet_id": 7, "target_planet_id": 8, "mission": "colonize",
               "departed_at": EARLIER, "arrives_at": LATER }
         ]
@@ -85,7 +85,7 @@ fn a_time_before_the_view_s_as_of_breaks_the_planet() {
     assert!(
         check_planet(&planet(|v| v["ship_builds"] = json!([{
             "id": 3, "shipyard_id": 2, "ship_type": "colony_ship", "state": "active",
-            "delivered_g": 0, "cost_g": 1, "rate_g_per_h": 1, "eta": EARLIER
+            "parts": { "iron_ingot": { "delivered_g": 0, "cost_g": 1, "rate_g_per_h": 1 } }, "eta": EARLIER
         }])))
         .is_err()
     );
@@ -112,18 +112,22 @@ fn a_ship_in_two_fleets_breaks_the_fleets() {
 fn cargo_over_capacity_or_negative_breaks_the_fleets() {
     assert!(
         check_fleets(&fleets(
-            |v| v["fleets"][0]["cargo"]["iron_ingot_g"] = json!(51)
+            |v| v["fleets"][0]["cargo"]["iron_ingot"] = json!(51)
         ))
         .is_err()
     );
+    assert!(check_fleets(&fleets(|v| v["fleets"][0]["cargo"]["iron_ore"] = json!(-1))).is_err());
+    // A view never lists a zero, so one is a broken view.
+    assert!(check_fleets(&fleets(|v| v["fleets"][0]["cargo"]["iron_ore"] = json!(0))).is_err());
+    // Two resources count together against the hold.
     assert!(
-        check_fleets(&fleets(
-            |v| v["fleets"][0]["cargo"]["iron_ore_g"] = json!(-1)
-        ))
+        check_fleets(&fleets(|v| {
+            v["fleets"][0]["cargo"]["iron_ore"] = json!(11);
+        }))
         .is_err()
     );
     check_fleets(&fleets(|v| {
-        v["fleets"][0]["cargo"]["iron_ingot_g"] = json!(50)
+        v["fleets"][0]["cargo"]["iron_ingot"] = json!(50)
     }))
     .unwrap();
 }

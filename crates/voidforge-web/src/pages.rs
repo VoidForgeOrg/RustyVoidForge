@@ -9,19 +9,24 @@
 //! its `return_to` and its `action`. The four irreversible actions are links to their confirm
 //! pages (§5.4), which carry the real form. §4.3's lines that explain why an action isn't offered
 //! stay where it's hidden, and §5.7's cost lines show when `/rules` answered.
+//!
+//! Slice 72 PR 3 (D-092; phase4-ux §10): every kind and resource is named from `/rules`, through
+//! [`Catalog`]. The pages that name one take it; when `/rules` fails they answer the page retry
+//! instead, and Home and the landing leave out what needs it.
 
 use maud::{DOCTYPE, Markup, html};
 use voidforge_api_types::error::ErrorCode;
-use voidforge_api_types::rules::RulesView;
+use voidforge_api_types::rules::RoleRules;
 use voidforge_api_types::view::{
     BuildingView, FleetShip, FleetView, FleetsView, FlowStatus, Leaderboard, PlanetView,
     PlanetsNearView, PlayerView, ShipBuildState, ShipBuildView,
 };
 use voidforge_api_types::wire::{
-    BuildingId, BuildingType, Cargo, Mission, PlayerId, Position, ShipType, Timestamp,
+    BuildingId, BuildingType, Cargo, Mission, PlayerId, Position, ResourceId, Timestamp,
 };
 
-use crate::format::{self, Flow};
+use crate::catalog::{Catalog, Flow, and_list, raised};
+use crate::format;
 use crate::forms::{self, Posted};
 use crate::messages::{self, Context, Fill, Message};
 use crate::session::{Banner, LoggedIn};
@@ -241,7 +246,12 @@ pub const LANDING_REGISTER: &str = "Voidforge is in a closed pre-alpha, so you n
 /// Home, logged out: the landing page (phase6-ux §3; P6.5). A one-shot notice, if any, is above
 /// the `<h1>`.
 #[must_use]
-pub fn home_logged_out(notice: Option<Notice>, login_href: &str, fast: bool) -> Markup {
+pub fn home_logged_out(
+    notice: Option<Notice>,
+    login_href: &str,
+    fast: bool,
+    names: Option<&Catalog>,
+) -> Markup {
     layout(
         "Home",
         Frame {
@@ -259,7 +269,8 @@ pub fn home_logged_out(notice: Option<Notice>, login_href: &str, fast: bool) -> 
             }
             h1 { "Voidforge" }
             p { (LANDING_WHAT) }
-            p { (LANDING_START) }
+            // phase4-ux §10.5: from the catalog, and left out without it.
+            @if let Some(n) = names { p { (n.landing_start()) } }
             p { (LANDING_AWAY) }
             h2 { (LANDING_HOW) }
             p { (LANDING_REGISTER) }
@@ -361,6 +372,7 @@ pub fn home_logged_in(
     me: &PlayerView,
     fast: bool,
     banner: Option<&Banner>,
+    names: Option<&Catalog>,
 ) -> Markup {
     let home = me.homeworld_id.0;
     let mut others: Vec<u64> = me
@@ -384,7 +396,13 @@ pub fn home_logged_in(
         html! {
             h1 { "Your empire" }
             @if owns_home && others.is_empty() {
-                p { "Welcome. Planet #" (home) " is your homeworld: a Drill mines iron ore and a Refinery turns it into ingots. Build more, then a Shipyard to make ships." }
+                // §10.5; without `/rules`, the note without its names (§10.3).
+                p {
+                    @match names {
+                        Some(n) => (n.welcome(home)),
+                        None => { "Welcome. Planet #" (home) " is your homeworld." }
+                    }
+                }
             }
             p { "Score: " (format::thousands(me.score)) " (current)" }
             p { "Score as of " (format::clock(&me.as_of, &me.as_of)) "." }
@@ -405,55 +423,67 @@ pub fn home_logged_in(
     )
 }
 
-/// The flow words for an operational building of this type.
-fn flow_of(t: BuildingType) -> Flow {
-    match t {
-        BuildingType::Drill => Flow::Drill,
-        BuildingType::Refinery => Flow::Refinery,
-        BuildingType::Shipyard => Flow::Shipyard,
-    }
+/// The resources of a build's parts, in the view's map.
+fn part_ids(parts: &voidforge_api_types::view::Parts) -> Vec<ResourceId> {
+    parts.keys().cloned().collect()
 }
 
 /// A construction's or a build's status after its progress, only when it isn't running: the
-/// rate already says that (§4.6, E2).
-fn receiving(status: Option<FlowStatus>) -> String {
+/// rate already says that (§4.6, E2). It names the item's own cost resources (§10.3).
+fn receiving(status: Option<FlowStatus>, of: Vec<ResourceId>, names: &Catalog) -> String {
     match status {
         Some(s @ (FlowStatus::Throttled | FlowStatus::Halted)) => {
-            format!("; {}", format::flow(s, Flow::Receiving))
+            format!("; {}", names.flow(s, &Flow::Receiving(of)))
         }
         Some(FlowStatus::Running) | None => String::new(),
     }
 }
 
+/// The resources a Shipyard's active builds draw, in order (§10.3).
+fn yard_draws(p: &PlanetView, yard: BuildingId, names: &Catalog) -> Vec<ResourceId> {
+    let ids: std::collections::BTreeSet<&ResourceId> = p
+        .ship_builds
+        .iter()
+        .filter(|s| s.shipyard_id == yard && s.state == ShipBuildState::Active)
+        .flat_map(|s| s.parts.keys())
+        .collect();
+    names.in_order(ids).into_iter().cloned().collect()
+}
+
 /// A building's State cell (§4.2; §4.6's E1 and E2). An operational Shipyard with no builds is
 /// idle, whatever its status: D-025 reports it `halted`, and §3's "halted: no ingots" would
 /// blame its ingots (P4.3 QA's F1).
-fn building_state(b: &BuildingView, p: &PlanetView) -> String {
+fn building_state(b: &BuildingView, p: &PlanetView, names: &Catalog) -> String {
     let as_of = &p.as_of;
     match b {
         BuildingView::Operational {
-            id,
-            building_type: BuildingType::Shipyard,
-            ..
-        } if !p.ship_builds.iter().any(|s| s.shipyard_id == *id) => IDLE_SHIPYARD.to_owned(),
+            id, building_type, ..
+        } if names.is_shipyard(building_type)
+            && !p.ship_builds.iter().any(|s| s.shipyard_id == *id) =>
+        {
+            IDLE_SHIPYARD.to_owned()
+        }
         BuildingView::Operational {
+            id,
             building_type,
             status,
-            ..
-        } => status
-            .map_or("operational", |s| format::flow(s, flow_of(*building_type)))
-            .to_owned(),
+        } => status.map_or_else(
+            || "operational".to_owned(),
+            |s| {
+                let of = if names.is_shipyard(building_type) {
+                    Flow::Shipyard(yard_draws(p, *id, names))
+                } else {
+                    Flow::Building(building_type.clone())
+                };
+                names.flow(s, &of)
+            },
+        ),
         BuildingView::UnderConstruction {
-            status,
-            delivered_g,
-            cost_g,
-            rate_g_per_h,
-            eta,
-            ..
+            status, parts, eta, ..
         } => format!(
             "under construction: {}{}",
-            format::progress(*delivered_g, *cost_g, *rate_g_per_h, eta.as_ref(), as_of),
-            receiving(*status)
+            names.progress(parts, eta.as_ref(), as_of),
+            receiving(*status, part_ids(parts), names)
         ),
         BuildingView::Demolishing {
             demolition_ends_at, ..
@@ -474,19 +504,19 @@ fn building_parts(b: &BuildingView) -> (BuildingId, BuildingType) {
         }
         | BuildingView::Demolishing {
             id, building_type, ..
-        } => (*id, *building_type),
+        } => (*id, building_type.clone()),
     }
 }
 
 /// The Shipyards that get a block (§4.2): each one operational or with builds, in view order,
 /// then any build's Shipyard the buildings don't list, so no build is ever hidden.
-fn shipyards(p: &PlanetView) -> Vec<BuildingId> {
+fn shipyards(p: &PlanetView, names: &Catalog) -> Vec<BuildingId> {
     let mut ids: Vec<BuildingId> = p
         .buildings
         .iter()
         .filter(|b| {
             let (id, t) = building_parts(b);
-            t == BuildingType::Shipyard
+            names.is_shipyard(&t)
                 && (matches!(b, BuildingView::Operational { .. })
                     || p.ship_builds.iter().any(|s| s.shipyard_id == id))
         })
@@ -502,7 +532,11 @@ fn shipyards(p: &PlanetView) -> Vec<BuildingId> {
 
 /// One Shipyard's builds in view order, each with its State cell: `building: …` with progress,
 /// or `waiting (Nth in line)`, numbering the waiting ones from 1 (§4.2).
-fn yard_rows(p: &PlanetView, yard: BuildingId) -> Vec<(&ShipBuildView, String)> {
+fn yard_rows<'a>(
+    p: &'a PlanetView,
+    yard: BuildingId,
+    names: &Catalog,
+) -> Vec<(&'a ShipBuildView, String)> {
     let mut waiting = 0;
     p.ship_builds
         .iter()
@@ -511,14 +545,8 @@ fn yard_rows(p: &PlanetView, yard: BuildingId) -> Vec<(&ShipBuildView, String)> 
             let state = match s.state {
                 ShipBuildState::Active => format!(
                     "building: {}{}",
-                    format::progress(
-                        s.delivered_g,
-                        s.cost_g,
-                        s.rate_g_per_h,
-                        s.eta.as_ref(),
-                        &p.as_of
-                    ),
-                    receiving(s.status)
+                    names.progress(&s.parts, s.eta.as_ref(), &p.as_of),
+                    receiving(s.status, part_ids(&s.parts), names)
                 ),
                 ShipBuildState::Waiting => {
                     waiting += 1;
@@ -530,50 +558,28 @@ fn yard_rows(p: &PlanetView, yard: BuildingId) -> Vec<(&ShipBuildView, String)> 
         .collect()
 }
 
-/// The types in the order pages list them.
-const SHIP_TYPES: [ShipType; 2] = [ShipType::ColonyShip, ShipType::CargoVessel];
-
-/// Ships summarized by type: `1 Colony Ship, 2 Cargo Vessels`.
-fn ship_summary(ships: &[FleetShip]) -> String {
-    SHIP_TYPES
-        .iter()
-        .filter_map(|t| {
-            let n = ships.iter().filter(|s| s.ship_type == *t).count();
-            (n > 0).then(|| format::ships(n, *t))
+/// Ships summarized by kind in catalog order: `1 Colony Ship, 2 Cargo Vessels` (§10.6).
+fn ship_summary(ships: &[FleetShip], names: &Catalog) -> String {
+    let mut kinds: Vec<_> = ships.iter().map(|s| &s.ship_type).collect();
+    kinds.sort_by_key(|t| (names.ship_rank(t), (*t).clone()));
+    kinds.dedup();
+    kinds
+        .into_iter()
+        .map(|t| {
+            let n = ships.iter().filter(|s| &s.ship_type == t).count();
+            names.ship_count(n, t)
         })
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// A fleet's cargo, by resource, leaving out an empty one; None when there's none.
-fn cargo_parts(c: &Cargo) -> Option<String> {
-    let parts: Vec<String> = [(c.iron_ore_g, "ore"), (c.iron_ingot_g, "ingots")]
-        .iter()
-        .filter(|(g, _)| *g != 0)
-        .map(|(g, what)| format!("{} of {what}", format::mass(*g)))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(", "))
+/// A fleet's cargo, by resource in order, leaving out an empty one; None when there's none.
+fn cargo_parts(c: &Cargo, names: &Catalog) -> Option<String> {
+    names.amounts_summary(&c.0)
 }
 
 fn has_cargo(c: &Cargo) -> bool {
-    c.iron_ore_g != 0 || c.iron_ingot_g != 0
-}
-
-/// The API's name of a building type, as a form sends it.
-fn wire_building(t: BuildingType) -> &'static str {
-    match t {
-        BuildingType::Drill => "drill",
-        BuildingType::Refinery => "refinery",
-        BuildingType::Shipyard => "shipyard",
-    }
-}
-
-/// The API's name of a ship type, as a form sends it.
-fn wire_ship(t: ShipType) -> &'static str {
-    match t {
-        ShipType::ColonyShip => "colony_ship",
-        ShipType::CargoVessel => "cargo_vessel",
-    }
+    c.0.values().any(|g| *g != 0)
 }
 
 /// The missions in the order forms offer them, with the API's names.
@@ -585,11 +591,11 @@ const MISSIONS: [(Mission, &str); 3] = [
 
 /// A form that posts an order (§5.1): the page's key, where to return, the action, its hidden
 /// fields, then what the player sets.
-fn act_form(
+fn act_form<S: AsRef<str>>(
     key: &str,
     return_to: &str,
     action: &str,
-    hidden: &[(&str, String)],
+    hidden: &[(S, String)],
     body: &Markup,
 ) -> Markup {
     html! {
@@ -598,57 +604,10 @@ fn act_form(
             input type="hidden" name="key" value=(key);
             input type="hidden" name="return_to" value=(return_to);
             @for (name, value) in hidden {
-                input type="hidden" name=(name) value=(value);
+                input type="hidden" name=(name.as_ref()) value=(value);
             }
             (body)
         }
-    }
-}
-
-/// A cost spread over a build: `150.0 t over 3 h (50.0 t/h)` (§5.7).
-fn cost_over(cost_g: i64, build_time_ms: i64, what: &str) -> String {
-    let rate = format::per_hour(cost_g, build_time_ms)
-        .map(|r| format!(" ({r})"))
-        .unwrap_or_default();
-    format!(
-        "{}{what} over {}{rate}",
-        format::mass(cost_g),
-        format::duration(build_time_ms)
-    )
-}
-
-/// A Build radio's words, with §5.7's line when `/rules` answered.
-fn build_choice(t: BuildingType, rules: Option<&RulesView>) -> String {
-    let name = format::building(t);
-    let Some(r) = rules else {
-        return name.to_owned();
-    };
-    let b = &r.buildings;
-    match t {
-        BuildingType::Drill => format!(
-            "{name}: {} · mines {} t of ore per hour",
-            cost_over(b.drill.cost_g, b.drill.build_time_ms, " of ingots"),
-            format::tonnes(b.drill.output_g_per_h)
-        ),
-        BuildingType::Refinery => format!(
-            "{name}: {} · turns {} t of ore into {} t of ingots per hour",
-            cost_over(b.refinery.cost_g, b.refinery.build_time_ms, ""),
-            format::tonnes(b.refinery.intake_g_per_h),
-            format::tonnes(b.refinery.output_g_per_h)
-        ),
-        BuildingType::Shipyard => format!(
-            "{name}: {} · builds up to {} ships at once",
-            cost_over(b.shipyard.cost_g, b.shipyard.build_time_ms, ""),
-            b.shipyard.parallel_builds
-        ),
-    }
-}
-
-/// A ship type's rules.
-fn ship_rules(r: &RulesView, t: ShipType) -> &voidforge_api_types::rules::ShipKindRules {
-    match t {
-        ShipType::ColonyShip => &r.ships.colony_ship,
-        ShipType::CargoVessel => &r.ships.cargo_vessel,
     }
 }
 
@@ -661,32 +620,54 @@ fn carries(capacity_g: i64) -> String {
     }
 }
 
-/// A Queue radio's words: `Cargo Vessel: 300.0 t over 4 h · 15.0 u/h · carries 500.0 t` (§5.7).
-fn ship_choice(t: ShipType, rules: Option<&RulesView>) -> String {
-    let name = format::ship(t);
-    match rules.map(|r| ship_rules(r, t)) {
-        Some(s) => format!(
-            "{name}: {} over {} · {} · {}",
-            format::mass(s.cost_g),
-            format::duration(s.build_time_ms),
-            format::speed(s.speed_du_per_h),
-            carries(s.cargo_capacity_g)
-        ),
-        None => name.to_owned(),
+/// A Build radio's words (§5.7, §10.2, §10.3): `Drill: 150.0 t of ingots over 3 h (50.0 t/h) ·
+/// mines 10.0 t of ore per hour`. In one-resource mode only the first radio names the resource.
+fn build_choice(
+    b: &voidforge_api_types::rules::BuildingRules,
+    first: bool,
+    names: &Catalog,
+) -> String {
+    format!(
+        "{}: {} · {}{}",
+        b.names.name,
+        names.cost_over(&b.cost, b.build_time_ms, first, true),
+        names.role_words(&b.role),
+        description(&b.names.description)
+    )
+}
+
+/// A description after a radio's line, as its own sentence, when there is one (§10.1).
+fn description(d: &str) -> String {
+    if d.is_empty() {
+        String::new()
+    } else {
+        format!(". {d}")
     }
+}
+
+/// A Queue radio's words: `Cargo Vessel: 300.0 t over 4 h · 15.0 u/h · carries 500.0 t` (§5.7).
+fn ship_choice(s: &voidforge_api_types::rules::ShipRules, names: &Catalog) -> String {
+    format!(
+        "{}: {} · {} · {}{}",
+        s.names.name,
+        names.cost_over(&s.cost, s.build_time_ms, false, false),
+        format::speed(s.speed_du_per_h),
+        carries(s.cargo_capacity_g),
+        description(&s.names.description)
+    )
 }
 
 /// A Buildings row's Action cell on your planet (§4.2): a link to the confirm page, the reason
 /// Demolish isn't offered on a Shipyard with builds, or nothing while demolishing.
-fn building_action(b: &BuildingView, p: &PlanetView) -> Markup {
+fn building_action(b: &BuildingView, p: &PlanetView, names: &Catalog) -> Markup {
     let planet = p.planet_id.0;
     html! {
         @match b {
             BuildingView::UnderConstruction { id, .. } => {
                 a href={ "/planets/" (planet) "/cancel-construction/" (id.0) } { "Cancel construction…" }
             }
-            BuildingView::Operational { id, building_type: BuildingType::Shipyard, .. }
-                if p.ship_builds.iter().any(|s| s.shipyard_id == *id) => { "Cancel its ship builds first" }
+            BuildingView::Operational { id, building_type, .. }
+                if names.is_shipyard(building_type) && p.ship_builds.iter().any(|s| s.shipyard_id == *id) => { "Cancel its ship builds first" }
             BuildingView::Operational { id, .. } => {
                 a href={ "/planets/" (planet) "/demolish/" (id.0) } { "Demolish…" }
             }
@@ -696,7 +677,7 @@ fn building_action(b: &BuildingView, p: &PlanetView) -> Markup {
 }
 
 /// Planet (§4.2). Owned by the viewer when the planet's owner is their player. The forms carry
-/// `key` (§5.1); the cost lines come from `rules` when it answered (§5.7).
+/// `key` (§5.1); the names and cost lines come from the catalog (§5.7, §10).
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -708,18 +689,18 @@ pub fn planet(
     me: &PlayerView,
     p: &PlanetView,
     fleets: &FleetsView,
-    rules: Option<&RulesView>,
+    names: &Catalog,
     key: &str,
 ) -> Markup {
     let id = p.planet_id.0;
     let you = &me.player_id;
     let mine = p.owner.as_ref() == Some(you);
     let as_of = &p.as_of;
-    let blocks = shipyards(p);
+    let blocks = shipyards(p, names);
     let full = p.buildings.len() >= usize::try_from(p.slots).unwrap_or(usize::MAX);
     // The server lists only the viewer's ships (D-049); "your ships" keeps to them regardless.
     let mut roster: Vec<_> = p.roster.iter().filter(|s| &s.owner == you).collect();
-    roster.sort_by_key(|s| (SHIP_TYPES.iter().position(|t| *t == s.ship_type), s.ship_id));
+    roster.sort_by_key(|s| (names.ship_rank(&s.ship_type), s.ship_id));
     let mut here_fleets: Vec<_> = fleets
         .fleets
         .iter()
@@ -773,8 +754,9 @@ pub fn planet(
             table {
                 thead { tr { th scope="col" { "Resource" } th scope="col" { "Stored" } th scope="col" { "Rate" } } }
                 tbody {
-                    @for (name, s) in [("Iron ore", &stocks.iron_ore), ("Iron ingots", &stocks.iron_ingot)] {
-                        tr { th scope="row" { (name) } td { (format::stock(s)) } td { (format::rate(s.rate_g_per_h)) } }
+                    @for r in names.in_order(stocks.0.keys()) {
+                        @let s = &stocks.0[r];
+                        tr { th scope="row" { (names.resource_name(r)) } td { (format::stock(s)) } td { (format::rate(s.rate_g_per_h)) } }
                     }
                 }
             }
@@ -794,9 +776,9 @@ pub fn planet(
                         @for b in &p.buildings {
                             @let (bid, t) = building_parts(b);
                             tr {
-                                th scope="row" { (format::building(t)) " #" (bid.0) }
-                                td { (building_state(b, p)) }
-                                @if mine { td { (building_action(b, p)) } }
+                                th scope="row" { (names.building_name(&t)) " #" (bid.0) }
+                                td { (building_state(b, p, names)) }
+                                @if mine { td { (building_action(b, p, names)) } }
                             }
                         }
                     }
@@ -805,8 +787,8 @@ pub fn planet(
             @if mine {
                 h3 { "Build" }
                 (act_form(key, here, "build_building", &[("planet_id", id.to_string())], &html! {
-                    @for t in [BuildingType::Drill, BuildingType::Refinery, BuildingType::Shipyard] {
-                        p { label { input type="radio" name="building_type" value=(wire_building(t)); " " (build_choice(t, rules)) } }
+                    @for (i, b) in names.buildings().enumerate() {
+                        p { label { input type="radio" name="building_type" value=(b.id.as_str()); " " (build_choice(b, i == 0, names)) } }
                     }
                     @if full {
                         p { "Every slot is taken: demolish or cancel a building to free one." }
@@ -815,15 +797,16 @@ pub fn planet(
                         p { button type="submit" { "Build" } }
                     }
                 }))
-                p { "Ingots in storage: " (format::mass(stocks.iron_ingot.amount_g)) " (" (format::rate(stocks.iron_ingot.rate_g_per_h)) ")." }
-                p { "A building takes a slot at once and draws ingots from storage until it's complete." }
+                p { (in_storage(stocks, names)) }
+                p { "A building takes a slot at once and draws " (names.shorts_and(&names.building_cost_resources())) " from storage until it's complete." }
             }
 
             @if !blocks.is_empty() {
                 h2 { "Shipyards" }
                 @for yard in &blocks {
-                    @let rows = yard_rows(p, *yard);
-                    h3 { "Shipyard #" (yard.0) }
+                    @let rows = yard_rows(p, *yard, names);
+                    @let yard_kind = p.buildings.iter().map(building_parts).find(|(b, _)| b == yard).map(|(_, t)| t);
+                    h3 { (yard_kind.as_ref().map_or_else(|| "Shipyard".to_owned(), |t| names.building_name(t))) " #" (yard.0) }
                     @if rows.is_empty() {
                         p { "No ships building." }
                     } @else {
@@ -838,7 +821,7 @@ pub fn planet(
                                 @for (s, state) in &rows {
                                     tr {
                                         th scope="row" { "build #" (s.id.0) }
-                                        td { (format::ship(s.ship_type)) }
+                                        td { (names.ship_name(&s.ship_type)) }
                                         td { (state) }
                                         @if mine {
                                             td { a href={ "/planets/" (id) "/cancel-build/" (s.id.0) } { "Cancel…" } }
@@ -849,15 +832,15 @@ pub fn planet(
                         }
                     }
                     @if mine && operational(yard) {
-                        (act_form(key, here, "queue_ship", &[("shipyard_id", yard.0.to_string())], &html! {
+                        (act_form(key, here, "queue_ship", &queue_hidden(*yard, yard_kind.as_ref(), names), &html! {
                             p { "Queue a ship:" }
-                            @for t in SHIP_TYPES {
-                                p { label { input type="radio" name="ship_type" value=(wire_ship(t)); " " (ship_choice(t, rules)) } }
+                            @for s in names.ships() {
+                                p { label { input type="radio" name="ship_type" value=(s.id.as_str()); " " (ship_choice(s, names)) } }
                             }
                             p { button type="submit" { "Queue" } }
                         }))
-                        @if let Some(r) = rules {
-                            p { "Up to " (r.buildings.shipyard.parallel_builds) " ships build at once; the rest wait their turn." }
+                        @if let Some(RoleRules::Shipyard { parallel_builds }) = yard_kind.as_ref().and_then(|t| names.building(t)).map(|b| &b.role) {
+                            p { "Up to " (parallel_builds) " ships build at once; the rest wait their turn." }
                         }
                     }
                 }
@@ -870,22 +853,16 @@ pub fn planet(
                         p {
                             label {
                                 input type="checkbox" name="ship" value=(s.ship_id.0);
-                                " " (format::ship(s.ship_type)) " #" (s.ship_id.0)
-                                @if let Some(k) = rules.map(|r| ship_rules(r, s.ship_type)) {
+                                " " (names.ship_name(&s.ship_type)) " #" (s.ship_id.0)
+                                @if let Some(k) = names.ship(&s.ship_type) {
                                     " (" (carries(k.cargo_capacity_g)) ", " (format::speed(k.speed_du_per_h)) ")"
                                 }
                             }
                         }
                     }
-                    p { "A fleet carries the total of its Cargo Vessels and flies at its slowest ship's speed." }
+                    p { "A fleet carries the total of its " (names.carriers_list("and")) " and flies at its slowest ship's speed." }
                     @if mine {
-                        p {
-                            "Cargo to load: "
-                            label { "Iron ore " input type="text" name="ore" size="10"; " t" }
-                            " (" (format::mass(stocks.iron_ore.amount_g)) " in storage) "
-                            label { "Iron ingots " input type="text" name="ingots" size="10"; " t" }
-                            " (" (format::mass(stocks.iron_ingot.amount_g)) " in storage)"
-                        }
+                        (cargo_inputs(stocks, names))
                     } @else {
                         p { "You can load cargo only at your own planets." }
                     }
@@ -898,8 +875,8 @@ pub fn planet(
                 ul {
                     @for (fid, ships, cargo) in &here_fleets {
                         li {
-                            "Fleet #" (fid) ": " (ship_summary(ships)) ", "
-                            @match cargo_parts(cargo) {
+                            "Fleet #" (fid) ": " (ship_summary(ships, names)) ", "
+                            @match cargo_parts(cargo, names) {
                                 Some(c) => { "carrying " (c) "." }
                                 None => "carrying no cargo.",
                             }
@@ -918,7 +895,7 @@ pub fn planet(
                             select name="fleet_id" {
                                 option value="" { "Choose a fleet" }
                                 @for (fid, at, ships) in &elsewhere {
-                                    option value=(fid) { "Fleet #" (fid) " at Planet #" (at) " (" (ship_summary(ships)) ")" }
+                                    option value=(fid) { "Fleet #" (fid) " at Planet #" (at) " (" (ship_summary(ships, names)) ")" }
                                 }
                             }
                         }
@@ -926,14 +903,94 @@ pub fn planet(
                     (mission_radios())
                     p { button type="submit" { "Send" } }
                 }))
-                p { (MISSION_HINT) }
+                p { (names.mission_hint()) }
             }
         },
     )
 }
 
-/// The line under every Send form: the planet page's (§4.2) and each fleet's on Fleets (§4.3).
-const MISSION_HINT: &str = "Colonize needs a Colony Ship and an unowned planet. Transport needs a Cargo Vessel and one of your planets. Move goes anywhere.";
+/// The Queue form's hidden fields: the Shipyard, and its kind when the rules have more than one
+/// shipyard kind (so a refusal can name it, §10.3).
+fn queue_hidden(
+    yard: BuildingId,
+    kind: Option<&BuildingType>,
+    names: &Catalog,
+) -> Vec<(&'static str, String)> {
+    let mut v = vec![("shipyard_id", yard.0.to_string())];
+    if let Some(k) = kind.filter(|_| names.sole_shipyard().is_none()) {
+        v.push(("shipyard_type", k.as_str().to_owned()));
+    }
+    v
+}
+
+/// The line under the Build form (§10.2): `Ingots in storage: 1,234.5 t (+16.0 t/h).` in
+/// one-resource mode, else `In storage: 1,234.5 t of ingots (+16.0 t/h), 50.0 t of steel
+/// (−2.0 t/h).`, every resource some building cost uses.
+fn in_storage(stocks: &voidforge_api_types::view::Stocks, names: &Catalog) -> String {
+    let amount = |r: &ResourceId| {
+        stocks
+            .0
+            .get(r)
+            .map_or((0, 0), |s| (s.amount_g, s.rate_g_per_h))
+    };
+    if let Some(r) = names.one_resource() {
+        let (g, rate) = amount(r);
+        format!(
+            "{} in storage: {} ({}).",
+            raised(&names.short(r)),
+            format::mass(g),
+            format::rate(rate)
+        )
+    } else {
+        let each: Vec<String> = names
+            .building_cost_resources()
+            .into_iter()
+            .map(|r| {
+                let (g, rate) = amount(r);
+                format!(
+                    "{} of {} ({})",
+                    format::mass(g),
+                    names.short(r),
+                    format::rate(rate)
+                )
+            })
+            .collect();
+        format!("In storage: {}.", each.join(", "))
+    }
+}
+
+/// The Assemble form's cargo inputs (§10.6): one per resource in the catalog, on one line up to
+/// two, one line each from three.
+fn cargo_inputs(stocks: &voidforge_api_types::view::Stocks, names: &Catalog) -> Markup {
+    let rows: Vec<(String, String, String)> = names
+        .resources()
+        .map(|r| {
+            let have = stocks.0.get(&r.id).map_or(0, |s| s.amount_g);
+            (
+                r.names.name.clone(),
+                format!("{}{}", forms::CARGO_FIELD, r.id.as_str()),
+                format::mass(have),
+            )
+        })
+        .collect();
+    html! {
+        @if rows.len() <= 2 {
+            p {
+                "Cargo to load: "
+                @for (i, (name, field, have)) in rows.iter().enumerate() {
+                    label { (name) " " input type="text" name=(field) size="10"; " t" }
+                    " (" (have) " in storage)"
+                    @if i + 1 < rows.len() { " " }
+                }
+            }
+        } @else {
+            p { "Cargo to load:" }
+            @for (name, field, have) in &rows {
+                p { label { (name) " " input type="text" name=(field) size="10"; " t" } " (" (have) " in storage)" }
+            }
+        }
+    }
+}
 
 /// The three missions as radios, none preselected (§5.3).
 fn mission_radios() -> Markup {
@@ -964,6 +1021,7 @@ pub fn fleets(
     here: &str,
     me: &PlayerView,
     view: &FleetsView,
+    names: &Catalog,
     key: &str,
     target: Option<u64>,
 ) -> Markup {
@@ -981,7 +1039,7 @@ pub fn fleets(
                 p { "You have no fleets. Assemble one from ships on a planet's roster." }
             }
             @for f in list {
-                (fleet(f, me, as_of, &acts))
+                (fleet(f, me, as_of, &acts, names))
             }
         },
     )
@@ -994,7 +1052,13 @@ struct Acts<'a> {
     target: Option<u64>,
 }
 
-fn fleet(f: &FleetView, me: &PlayerView, as_of: &Timestamp, acts: &Acts<'_>) -> Markup {
+fn fleet(
+    f: &FleetView,
+    me: &PlayerView,
+    as_of: &Timestamp,
+    acts: &Acts<'_>,
+    names: &Catalog,
+) -> Markup {
     let (FleetView::Stationed {
         fleet_id,
         ships,
@@ -1028,7 +1092,10 @@ fn fleet(f: &FleetView, me: &PlayerView, as_of: &Timestamp, acts: &Acts<'_>) -> 
         .collect::<Vec<_>>()
         .join(", ");
     // §8 allows a sum of a view's own amounts.
-    let total = cargo.iron_ore_g.checked_add(cargo.iron_ingot_g);
+    let total = cargo
+        .0
+        .values()
+        .try_fold(0i64, |sum, g| sum.checked_add(*g));
     html! {
         section {
             h2 id={ "fleet-" (fid) } {
@@ -1050,10 +1117,10 @@ fn fleet(f: &FleetView, me: &PlayerView, as_of: &Timestamp, acts: &Acts<'_>) -> 
                 }
                 FleetView::Stationed { .. } => {}
             }
-            p { "Ships: " (ship_summary(ships)) " (" (ids) ")" }
+            p { "Ships: " (ship_summary(ships, names)) " (" (ids) ")" }
             p {
                 "Cargo: "
-                @match (cargo_parts(cargo), total) {
+                @match (cargo_parts(cargo, names), total) {
                     (Some(c), Some(total)) => { (c) " (" (format::mass(total)) " of " (format::mass(*capacity_g)) " capacity)" }
                     (Some(c), None) => { (c) " (" (format::mass(*capacity_g)) " capacity)" }
                     (None, _) if *capacity_g > 0 => { "none (" (format::mass(*capacity_g)) " capacity)" }
@@ -1074,15 +1141,10 @@ fn fleet(f: &FleetView, me: &PlayerView, as_of: &Timestamp, acts: &Acts<'_>) -> 
                         (mission_radios())
                         p { button type="submit" { "Send" } }
                     }))
-                    p { (MISSION_HINT) }
+                    p { (names.mission_hint()) }
                     @if has_cargo(cargo) {
                         @if me.planet_ids.contains(at_planet_id) {
-                            (act_form(acts.key, acts.here, "trigger_unload", &[
-                                ("fleet_id", fid.to_string()),
-                                ("planet_id", at_planet_id.0.to_string()),
-                                ("aboard_ore_g", cargo.iron_ore_g.to_string()),
-                                ("aboard_ingots_g", cargo.iron_ingot_g.to_string()),
-                            ], &html! {
+                            (act_form(acts.key, acts.here, "trigger_unload", &unload_hidden(fid, at_planet_id.0, cargo, names), &html! {
                                 p { button type="submit" { "Unload cargo" } }
                             }))
                         } @else {
@@ -1105,6 +1167,22 @@ fn fleet(f: &FleetView, me: &PlayerView, as_of: &Timestamp, acts: &Acts<'_>) -> 
             }
         }
     }
+}
+
+/// The Unload form's hidden fields: the fleet, the planet, and what the page shows aboard, one
+/// `aboard_{resource id}_g` per resource in order, in grams.
+fn unload_hidden(fleet: u64, planet: u64, cargo: &Cargo, names: &Catalog) -> Vec<(String, String)> {
+    let mut v = vec![
+        ("fleet_id".to_owned(), fleet.to_string()),
+        ("planet_id".to_owned(), planet.to_string()),
+    ];
+    for r in names.in_order(cargo.0.keys()) {
+        v.push((
+            format!("{}{}_g", forms::ABOARD_FIELD, r.as_str()),
+            cargo.0[r].to_string(),
+        ));
+    }
+    v
 }
 
 /// A Universe search as its form shows it: the fields' text, as typed or pre-filled.
@@ -1375,7 +1453,7 @@ fn confirm(
                 }
                 Offer::Gone(code) => {
                     @let m = Message {
-                        copy: messages::copy(code, Context::Command, fill),
+                        copy: messages::copy(code, Context::Command, &fill),
                         code: Some(code.as_str()),
                         kind: messages::Kind::Banner,
                     };
@@ -1404,36 +1482,34 @@ pub fn confirm_cancel_construction(
     frame: Frame<'_>,
     me: &PlayerView,
     p: &PlanetView,
+    names: &Catalog,
     b: u64,
     key: &str,
 ) -> Markup {
     let planet = p.planet_id.0;
     let back = format!("/planets/{planet}");
-    let fill = Fill {
-        planet: Some(planet),
-        target: None,
-    };
+    let fill = fill_for(planet, names, None);
     let found = find_building(p, b);
     let name = found.map_or_else(
         || format!("building #{b}"),
-        |x| format!("{} #{b}", format::building(building_parts(x).1)),
+        |x| format!("{} #{b}", names.building_name(&building_parts(x).1)),
     );
     let offer = match found {
         None => Offer::Gone(ErrorCode::UnknownBuilding),
         Some(_) if !owns(p, me) => Offer::Gone(ErrorCode::NotOwner),
         Some(BuildingView::UnderConstruction {
             building_type,
-            delivered_g,
+            parts,
             ..
         }) => Offer::Form {
             line: format!(
-                "Planet #{planet}. The {} of ingots delivered so far are lost, and the slot frees now.",
-                format::mass(*delivered_g)
+                "Planet #{planet}. {}, and the slot frees now.",
+                lost(parts, names)
             ),
             action: "cancel_construction",
             hidden: vec![
                 ("building_id", b.to_string()),
-                ("building_type", wire_building(*building_type).to_owned()),
+                ("building_type", building_type.as_str().to_owned()),
             ],
             button: format!("Cancel construction of {name}"),
         },
@@ -1449,12 +1525,36 @@ pub fn confirm_cancel_construction(
     )
 }
 
-/// The demolition time of a building type (§5.7).
-fn demolition_ms(r: &RulesView, t: BuildingType) -> i64 {
-    match t {
-        BuildingType::Drill => r.buildings.drill.demolition_time_ms,
-        BuildingType::Refinery => r.buildings.refinery.demolition_time_ms,
-        BuildingType::Shipyard => r.buildings.shipyard.demolition_time_ms,
+/// What a cancel loses (§10.2): `The 504.0 t of ingots delivered so far are lost`, a resource
+/// with nothing delivered left out; `Nothing has been delivered yet, so nothing is lost` when
+/// none was.
+fn lost(parts: &voidforge_api_types::view::Parts, names: &Catalog) -> String {
+    let delivered = parts
+        .iter()
+        .map(|(r, p)| (r.clone(), p.delivered_g))
+        .collect();
+    match names.amounts_and(&delivered) {
+        Some(d) => format!("The {d} delivered so far are lost"),
+        None if names.one_resource().is_some() => format!(
+            "The {} delivered so far are lost",
+            and_list(
+                &names
+                    .in_order(parts.keys())
+                    .into_iter()
+                    .map(|r| format!("{} of {}", format::mass(0), names.short(r)))
+                    .collect::<Vec<_>>()
+            )
+        ),
+        None => "Nothing has been delivered yet, so nothing is lost".to_owned(),
+    }
+}
+
+/// A confirm page's fill: the planet, and the catalog's phrases (§10.3).
+fn fill_for(planet: u64, names: &Catalog, yard: Option<&BuildingType>) -> Fill {
+    Fill {
+        planet: Some(planet),
+        target: None,
+        names: Some(std::sync::Arc::new(messages::Phrases::of(names, yard))),
     }
 }
 
@@ -1465,36 +1565,33 @@ pub fn confirm_demolish(
     frame: Frame<'_>,
     me: &PlayerView,
     p: &PlanetView,
-    rules: Option<&RulesView>,
+    names: &Catalog,
     b: u64,
     key: &str,
 ) -> Markup {
     let planet = p.planet_id.0;
     let back = format!("/planets/{planet}");
-    let fill = Fill {
-        planet: Some(planet),
-        target: None,
-    };
     let found = find_building(p, b);
+    let fill = fill_for(planet, names, found.map(|x| building_parts(x).1).as_ref());
     let name = found.map_or_else(
         || format!("building #{b}"),
-        |x| format!("{} #{b}", format::building(building_parts(x).1)),
+        |x| format!("{} #{b}", names.building_name(&building_parts(x).1)),
     );
     let offer = match found {
         None => Offer::Gone(ErrorCode::UnknownBuilding),
         Some(_) if !owns(p, me) => Offer::Gone(ErrorCode::NotOwner),
         Some(BuildingView::Operational {
-            id,
-            building_type: BuildingType::Shipyard,
-            ..
-        }) if p.ship_builds.iter().any(|s| s.shipyard_id == *id) => {
+            id, building_type, ..
+        }) if names.is_shipyard(building_type)
+            && p.ship_builds.iter().any(|s| s.shipyard_id == *id) =>
+        {
             Offer::Gone(ErrorCode::ShipyardHasBuilds)
         }
         Some(BuildingView::Operational { building_type, .. }) => Offer::Form {
-            line: match rules {
-                Some(r) => format!(
+            line: match names.building(building_type) {
+                Some(k) => format!(
                     "Planet #{planet}. It stops working now, and nothing is refunded. The slot frees in {}, when demolition ends.",
-                    format::duration(demolition_ms(r, *building_type))
+                    format::duration(k.demolition_time_ms)
                 ),
                 None => format!(
                     "Planet #{planet}. It stops working now, and nothing is refunded. The slot frees when demolition ends."
@@ -1503,7 +1600,7 @@ pub fn confirm_demolish(
             action: "demolish_building",
             hidden: vec![
                 ("building_id", b.to_string()),
-                ("building_type", wire_building(*building_type).to_owned()),
+                ("building_type", building_type.as_str().to_owned()),
             ],
             button: format!("Demolish {name}"),
         },
@@ -1525,22 +1622,25 @@ pub fn confirm_cancel_build(
     frame: Frame<'_>,
     me: &PlayerView,
     p: &PlanetView,
+    names: &Catalog,
     n: u64,
     key: &str,
 ) -> Markup {
     let planet = p.planet_id.0;
     let back = format!("/planets/{planet}");
-    let fill = Fill {
-        planet: Some(planet),
-        target: None,
-    };
+    let fill = fill_for(planet, names, None);
     let found = p.ship_builds.iter().find(|s| s.id.0 == n);
     let question = found.map_or_else(
         || format!("Cancel build #{n}?"),
         |s| {
             format!(
-                "Cancel build #{n} ({}) at Shipyard #{}?",
-                format::ship(s.ship_type),
+                "Cancel build #{n} ({}) at {} #{}?",
+                names.ship_name(&s.ship_type),
+                p.buildings
+                    .iter()
+                    .map(building_parts)
+                    .find(|(b, _)| *b == s.shipyard_id)
+                    .map_or_else(|| "Shipyard".to_owned(), |(_, t)| names.building_name(&t)),
                 s.shipyard_id.0
             )
         },
@@ -1549,12 +1649,18 @@ pub fn confirm_cancel_build(
         None => Offer::Gone(ErrorCode::UnknownShipBuild),
         Some(_) if !owns(p, me) => Offer::Gone(ErrorCode::NotOwner),
         Some(s) => Offer::Form {
-            line: format!(
-                "Planet #{planet}. The {} of ingots delivered so far are lost.",
-                format::mass(s.delivered_g)
-            ),
+            line: format!("Planet #{planet}. {}.", lost(&s.parts, names)),
             action: "cancel_ship_build",
-            hidden: vec![("ship_build_id", n.to_string())],
+            // The ship's kind only when costs are in more than one resource, for the banner's
+            // "the … delivered are lost" (§10.2).
+            hidden: if names.one_resource().is_some() {
+                vec![("ship_build_id", n.to_string())]
+            } else {
+                vec![
+                    ("ship_build_id", n.to_string()),
+                    ("ship_type", s.ship_type.as_str().to_owned()),
+                ]
+            },
             button: format!("Cancel build #{n}"),
         },
     };
@@ -1737,7 +1843,7 @@ mod tests {
 
     #[test]
     fn logout_is_a_post_form() {
-        let page = home_logged_in(&login(None), &me(&[7]), false, None).into_string();
+        let page = home_logged_in(&login(None), &me(&[7]), false, None, None).into_string();
         assert!(
             page.contains(r#"<form method="post" action="/logout">"#),
             "{page}"
@@ -1759,20 +1865,26 @@ mod tests {
 
     #[test]
     fn a_name_is_escaped() {
-        let page = home_logged_in(&login(Some("<script>x</script>")), &me(&[7]), false, None)
-            .into_string();
+        let page = home_logged_in(
+            &login(Some("<script>x</script>")),
+            &me(&[7]),
+            false,
+            None,
+            None,
+        )
+        .into_string();
         assert!(!page.contains("<script>"), "{page}");
     }
 
     #[test]
     fn the_planets_list_the_homeworld_first_then_ascending() {
-        let page = home_logged_in(&login(None), &me(&[12, 7, 9]), false, None).into_string();
+        let page = home_logged_in(&login(None), &me(&[12, 7, 9]), false, None, None).into_string();
         let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s}: {page}"));
         assert!(page.contains("Your planets (3)"), "{page}");
         assert!(at(r#"Planet #7</a> (homeworld)"#) < at(r#"Planet #9</a>"#));
         assert!(at(r#"Planet #9</a>"#) < at(r#"Planet #12</a>"#));
         assert!(!page.contains("Welcome."), "{page}");
-        let first = home_logged_in(&login(None), &me(&[7]), false, None).into_string();
+        let first = home_logged_in(&login(None), &me(&[7]), false, None, None).into_string();
         assert!(
             first.contains("Welcome. Planet #7 is your homeworld"),
             "{first}"
@@ -1783,12 +1895,12 @@ mod tests {
     /// D3: the current page is plain text, the others links; no navigation logged out.
     #[test]
     fn the_navigation_marks_the_current_page() {
-        let page = home_logged_in(&login(None), &me(&[7]), false, None).into_string();
+        let page = home_logged_in(&login(None), &me(&[7]), false, None, None).into_string();
         assert!(
             page.contains(r#"<strong>Voidforge</strong> Home · <a href="/fleets">Fleets</a> · <a href="/universe">Universe</a> · <a href="/leaderboard">Leaderboard</a> · You:"#),
             "{page}"
         );
-        let out = home_logged_out(None, "/login", false).into_string();
+        let out = home_logged_out(None, "/login", false, None).into_string();
         assert!(
             !out.contains("<nav>") && !out.contains(r#"href="/fleets""#),
             "{out}"

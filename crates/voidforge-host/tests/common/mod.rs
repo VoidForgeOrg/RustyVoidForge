@@ -220,7 +220,10 @@ pub async fn drive(
     for (at, k) in script {
         clock.set(EPOCH + at);
         settle(handle, clock).await;
-        let command = e.command(k, &handle.read().world);
+        let command = {
+            let read = handle.read();
+            e.command(k, &read.world, &read.rules)
+        };
         // Every command carries a key; every third is retried at once, and the retry must get
         // the first receipt back (D-037), changing nothing.
         let key = key_for(k);

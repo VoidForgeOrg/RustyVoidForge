@@ -19,13 +19,62 @@ pub enum Context {
     Command,
 }
 
-/// The numbers some copy names, when the page or form has them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The numbers and names some copy names, when the page or form has them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fill {
     /// The planet acted on: `{p}`.
     pub planet: Option<u64>,
     /// The fleet's target: `{t}`.
     pub target: Option<u64>,
+    /// The kinds' phrases (phase4-ux §10.3), from `/rules`; §10.3's generic ones without.
+    pub names: Option<std::sync::Arc<Phrases>>,
+}
+
+/// The phrases §6.1's copy takes from the catalog (phase4-ux §10.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phrases {
+    /// `{a colonizer}`: `a Colony Ship`.
+    pub a_colonizer: String,
+    /// `{a carrier}`: `a Cargo Vessel`.
+    pub a_carrier: String,
+    /// `{carriers}` as an "or" list: `Cargo Vessels`.
+    pub carriers: String,
+    /// `{a shipyard}`: `a Shipyard`.
+    pub a_shipyard: String,
+    /// `{Name}` of the Shipyard acted on: `Shipyard`.
+    pub shipyard: String,
+}
+
+impl Phrases {
+    /// The phrases of a catalog; `yard` is the Shipyard's kind when the form named it.
+    #[must_use]
+    pub fn of(
+        names: &crate::catalog::Catalog,
+        yard: Option<&voidforge_api_types::wire::BuildingType>,
+    ) -> Self {
+        Self {
+            a_colonizer: names.a_colonizer(),
+            a_carrier: names.a_carrier(),
+            carriers: names.carriers_list("or"),
+            a_shipyard: names.a_shipyard(),
+            shipyard: yard.map_or_else(
+                || names.sole_shipyard().unwrap_or("Shipyard").to_owned(),
+                |y| names.building_name(y),
+            ),
+        }
+    }
+
+    /// §10.3's words when `/rules` failed.
+    #[must_use]
+    pub fn generic() -> Self {
+        Self {
+            a_colonizer: crate::catalog::A_COLONIZER.to_owned(),
+            a_carrier: crate::catalog::A_CARRIER.to_owned(),
+            carriers: crate::catalog::CARRIERS.to_owned(),
+            a_shipyard: crate::catalog::A_SHIPYARD.to_owned(),
+            shipyard: "Shipyard".to_owned(),
+        }
+    }
 }
 
 /// What the page does with a failure.
@@ -85,7 +134,7 @@ pub fn order_retry_heading(e: &ApiError) -> &'static str {
 
 /// The message for a failed call.
 #[must_use]
-pub fn for_error(e: &ApiError, ctx: Context, fill: Fill) -> Message {
+pub fn for_error(e: &ApiError, ctx: Context, fill: &Fill) -> Message {
     match *e {
         ApiError::Refused {
             code,
@@ -253,8 +302,16 @@ fn planet(n: Option<u64>, known: impl FnOnce(u64) -> String, unknown: &str) -> S
     clippy::too_many_lines,
     reason = "one arm per code, with no wildcard, is the point"
 )]
-pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
+pub fn copy(code: ErrorCode, ctx: Context, fill: &Fill) -> String {
     let command = ctx == Context::Command;
+    let generic;
+    let names = match fill.names.as_deref() {
+        Some(n) => n,
+        None => {
+            generic = Phrases::generic();
+            &generic
+        }
+    };
     let s = match code {
         // 400.
         ErrorCode::MalformedBody => {
@@ -319,14 +376,22 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
             "That building isn't working: it's under construction or being demolished."
         }
         ErrorCode::ShipyardHasBuilds => {
-            "That Shipyard still has ships building or waiting. Cancel them before demolishing it."
+            return format!(
+                "That {} still has ships building or waiting. Cancel them before demolishing it.",
+                names.shipyard
+            );
         }
-        ErrorCode::NotAShipyard => "That building isn't a Shipyard.",
+        ErrorCode::NotAShipyard => {
+            return format!("That building isn't {}.", names.a_shipyard);
+        }
         ErrorCode::UnknownKind => {
             "The game doesn't have that kind of building or ship. This is a bug in the web client, not something you did; please report it."
         }
         ErrorCode::ShipyardNotOperational => {
-            "That Shipyard isn't working: it's under construction or being demolished."
+            return format!(
+                "That {} isn't working: it's under construction or being demolished.",
+                names.shipyard
+            );
         }
         ErrorCode::UnknownFleet => {
             "That fleet no longer exists. It may have been disbanded, or used its last ship to colonize."
@@ -341,7 +406,10 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
         }
         ErrorCode::InsufficientStock => "This planet doesn't have that much in storage. Load less.",
         ErrorCode::InsufficientCapacity => {
-            "Those ships can't carry that much. Load less, or add Cargo Vessels."
+            return format!(
+                "Those ships can't carry that much. Load less, or add {}.",
+                names.carriers
+            );
         }
         ErrorCode::FleetNotStationed => {
             "That fleet is flying, so it can't do that now. Wait until it's stationed."
@@ -359,7 +427,9 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
                 "The fleet is already at that planet. Choose another target.",
             );
         }
-        ErrorCode::NoColonyShip => "Colonizing needs a Colony Ship in the fleet.",
+        ErrorCode::NoColonyShip => {
+            return format!("Colonizing needs {} in the fleet.", names.a_colonizer);
+        }
         ErrorCode::TargetOwned => {
             return planet(
                 fill.target,
@@ -371,7 +441,9 @@ pub fn copy(code: ErrorCode, ctx: Context, fill: Fill) -> String {
                 "That planet is already owned. Colonize needs an unowned planet; Move goes anywhere.",
             );
         }
-        ErrorCode::NoCargoVessel => "Transport needs a Cargo Vessel in the fleet.",
+        ErrorCode::NoCargoVessel => {
+            return format!("Transport needs {} in the fleet.", names.a_carrier);
+        }
         ErrorCode::TargetNotOwned => {
             "Transport goes only to your own planets. To go elsewhere, use Move."
         }
@@ -447,7 +519,7 @@ mod tests {
 
     #[test]
     fn each_failure_has_its_kind() {
-        let page = |e: &ApiError| for_error(e, Context::Page, Fill::default()).kind;
+        let page = |e: &ApiError| for_error(e, Context::Page, &Fill::default()).kind;
         assert_eq!(page(&refused(ErrorCode::InvalidToken, None)), Kind::Login);
         assert_eq!(page(&refused(ErrorCode::MissingToken, None)), Kind::Login);
         assert_eq!(
@@ -458,7 +530,7 @@ mod tests {
             for_error(
                 &refused(ErrorCode::NoFreeHomeworld, None),
                 Context::Command,
-                Fill::default()
+                &Fill::default()
             )
             .kind,
             Kind::Banner
@@ -512,7 +584,7 @@ mod tests {
                     _ => Kind::Banner,
                 };
                 assert_eq!(
-                    for_error(&e, ctx, Fill::default()).kind,
+                    for_error(&e, ctx, &Fill::default()).kind,
                     want,
                     "{code:?} {ctx:?}"
                 );
@@ -527,8 +599,8 @@ mod tests {
             ApiError::UnexpectedStatus(418),
             ApiError::Undecodable { status: 200 },
         ] {
-            let page = for_error(&e, Context::Page, Fill::default());
-            let order = for_error(&e, Context::Command, Fill::default());
+            let page = for_error(&e, Context::Page, &Fill::default());
+            let order = for_error(&e, Context::Command, &Fill::default());
             assert_eq!((page.code, order.code), (None, None));
             assert!(
                 order.copy.contains("may or may not have gone through"),
@@ -546,7 +618,7 @@ mod tests {
         let mut retried = Vec::new();
         for code in ErrorCode::ALL {
             let e = refused(code, None);
-            let m = for_error(&e, Context::Command, Fill::default());
+            let m = for_error(&e, Context::Command, &Fill::default());
             if !matches!(m.kind, Kind::Retry { .. }) {
                 continue;
             }
@@ -587,7 +659,14 @@ mod tests {
 
     #[test]
     fn a_wait_over_two_seconds_is_named() {
-        let copy = |n| for_error(&refused(ErrorCode::Busy, n), Context::Page, Fill::default()).copy;
+        let copy = |n| {
+            for_error(
+                &refused(ErrorCode::Busy, n),
+                Context::Page,
+                &Fill::default(),
+            )
+            .copy
+        };
         assert_eq!(copy(None), "The game is busy. Try again in a moment.");
         assert_eq!(copy(Some(2)), "The game is busy. Try again in a moment.");
         assert_eq!(copy(Some(3)), "The game is busy. Try again in 3 seconds.");
@@ -595,9 +674,10 @@ mod tests {
 
     #[test]
     fn numbers_are_filled_when_known() {
-        let fill = Fill {
+        let fill = &Fill {
             planet: Some(4),
             target: Some(9),
+            names: None,
         };
         assert_eq!(
             copy(ErrorCode::NotOwner, Context::Command, fill),

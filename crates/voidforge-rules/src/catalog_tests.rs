@@ -461,6 +461,53 @@ fn a_colonizer_carries_nothing_and_the_game_loop_needs_its_kinds() {
     );
 }
 
+/// phase4-ux §10.1: two kinds with one name, or two resources with one short, read as one.
+#[test]
+fn names_and_shorts_tell_kinds_apart() {
+    let message = refused(&edited(
+        "buildings.toml",
+        "name = \"Refinery\"",
+        "name = \"Drill\"",
+    ));
+    assert!(
+        message.contains(
+            "buildings.drill and buildings.refinery have the same name \"Drill\"; a player tells them apart by it (D-092)"
+        ),
+        "{message}"
+    );
+    let message = refused(&edited(
+        "ships.toml",
+        "name = \"Cargo Vessel\"",
+        "name = \"Colony Ship\"",
+    ));
+    assert!(
+        message.contains("the same name \"Colony Ship\""),
+        "{message}"
+    );
+    let message = refused(&edited(
+        "resources.toml",
+        "name = \"Iron ingots\"",
+        "name = \"Iron ore\"",
+    ));
+    assert!(message.contains("the same name \"Iron ore\""), "{message}");
+    let message = refused(&edited(
+        "resources.toml",
+        "short = \"ingots\"",
+        "short = \"ore\"",
+    ));
+    assert!(
+        message.contains("resources.iron_ingot and resources.iron_ore have the same short \"ore\""),
+        "{message}"
+    );
+    // A short left out reads as the name, so it can collide with another resource's short.
+    let message = refused(&edited(
+        "resources.toml",
+        "name = \"Iron ingots\"\nshort = \"ingots\"",
+        "name = \"ore\"",
+    ));
+    assert!(message.contains("the same short \"ore\""), "{message}");
+}
+
 #[test]
 fn optional_fields_take_their_documented_defaults() {
     let c = v0_catalog();

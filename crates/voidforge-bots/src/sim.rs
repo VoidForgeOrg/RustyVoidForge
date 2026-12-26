@@ -7,7 +7,8 @@
 //!
 //! Every check here holds in any interleaving of the bots: it reads one view at a time and never
 //! asserts a value that depends on timing. A game refusal (422) of a valid command is counted, not
-//! failed: the bots don't read the rules, so a build without the ingots is a fair try. The exact
+//! failed: the bots read the kinds from `/rules` but not their costs, so a build without the
+//! ingots is a fair try. The exact
 //! checks (replay from every snapshot, the core's invariants after every record) run after the
 //! simulation, on its log.
 
@@ -23,12 +24,12 @@ use voidforge_api_types::command::{
 use voidforge_api_types::error::ErrorCode;
 use voidforge_api_types::view::{BuildingView, FleetView, FleetsView, PlanetView, PlayerView};
 use voidforge_api_types::wire::{
-    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, ShipBuildId, ShipId, ShipType,
-    Timestamp,
+    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, ShipBuildId, ShipId, Timestamp,
 };
 
 use crate::Failure;
 use crate::client::{Player, Reply};
+use crate::kinds::Kinds;
 use crate::login::{self, TestUser};
 use crate::wait::unix_ms;
 
@@ -202,10 +203,7 @@ fn at_or_after(what: &str, t: &Timestamp, as_of: &Timestamp) -> Result<(), Strin
 /// The first rule the view breaks.
 pub fn check_planet(v: &PlanetView) -> Result<(), String> {
     let p = v.planet_id.0;
-    for (name, s) in [
-        ("iron_ore", &v.stocks.iron_ore),
-        ("iron_ingot", &v.stocks.iron_ingot),
-    ] {
+    for (name, s) in &v.stocks.0 {
         if s.amount_g < 0 || s.amount_g > s.cap_g {
             return Err(format!(
                 "planet {p}: {name} {} g outside [0, {}]",
@@ -317,10 +315,16 @@ pub fn check_fleets(v: &FleetsView) -> Result<(), String> {
             }
             FleetView::Stationed { .. } => {}
         }
-        if cargo.iron_ore_g < 0 || cargo.iron_ingot_g < 0 {
-            return Err(format!("fleet {id}: negative cargo {cargo:?}"));
+        // A view lists what a fleet carries, never a zero (D-092).
+        if cargo.0.values().any(|g| *g <= 0) {
+            return Err(format!(
+                "fleet {id}: cargo {cargo:?} lists a non-positive amount"
+            ));
         }
-        let load = cargo.iron_ore_g.checked_add(cargo.iron_ingot_g);
+        let load = cargo
+            .0
+            .values()
+            .try_fold(0i64, |sum, g| sum.checked_add(*g));
         if load.is_none_or(|g| g > capacity) {
             return Err(format!(
                 "fleet {id}: cargo {cargo:?} over its capacity {capacity} g"
@@ -447,7 +451,7 @@ fn kind(b: &BuildingView) -> BuildingType {
     match b {
         BuildingView::UnderConstruction { building_type, .. }
         | BuildingView::Operational { building_type, .. }
-        | BuildingView::Demolishing { building_type, .. } => *building_type,
+        | BuildingView::Demolishing { building_type, .. } => building_type.clone(),
     }
 }
 
@@ -481,6 +485,8 @@ fn view<T>(bot: &str, what: &str, reply: Reply<T>) -> Result<T, Failure> {
 
 struct Bot {
     player: Player,
+    /// The kinds of the rules the universe runs, from `/rules`.
+    kinds: std::sync::Arc<Kinds>,
     rng: Rng,
     run: String,
     sent: u64,
@@ -561,11 +567,12 @@ impl Bot {
     fn valid(&mut self, seen: &Seen) -> Option<CommandRequest> {
         let mut options: Vec<(u64, CommandRequest)> = Vec::new();
         let rng = &mut self.rng;
+        let k = &*self.kinds;
         for p in &seen.planets {
             let shipyards = p
                 .buildings
                 .iter()
-                .filter(|b| kind(b) == BuildingType::Shipyard)
+                .filter(|b| k.shipyards.contains(&kind(b)))
                 .count();
             // One construction at a time per planet: they share the planet's ingots, so more at
             // once starve each other (the first runs built and cancelled without end).
@@ -574,14 +581,11 @@ impl Bot {
                 .iter()
                 .any(|b| matches!(b, BuildingView::UnderConstruction { .. }));
             if !constructing && p.buildings.len() < p.slots as usize {
+                // A Shipyard first (the first in display order), then any building.
                 let building_type = if shipyards == 0 {
-                    BuildingType::Shipyard
+                    k.shipyards[0].clone()
                 } else {
-                    [
-                        BuildingType::Drill,
-                        BuildingType::Refinery,
-                        BuildingType::Shipyard,
-                    ][rng.below(3)]
+                    k.buildings[rng.below(k.buildings.len())].clone()
                 };
                 options.push((
                     30,
@@ -597,17 +601,15 @@ impl Bot {
                     // queue grows every tick and its builds starve each other of ingots (the
                     // first runs queued 1,320 ships and assembled 22 fleets).
                     BuildingView::Operational {
-                        id,
-                        building_type: BuildingType::Shipyard,
-                        ..
-                    } if p
-                        .ship_builds
-                        .iter()
-                        .filter(|s| s.shipyard_id == *id)
-                        .count()
-                        < BUILDS_PER_SHIPYARD =>
+                        id, building_type, ..
+                    } if k.shipyards.contains(building_type)
+                        && p.ship_builds
+                            .iter()
+                            .filter(|s| s.shipyard_id == *id)
+                            .count()
+                            < BUILDS_PER_SHIPYARD =>
                     {
-                        let ship_type = [ShipType::ColonyShip, ShipType::CargoVessel][rng.below(2)];
+                        let ship_type = k.ships[rng.below(k.ships.len())].clone();
                         options.push((
                             30,
                             CommandRequest::QueueShip(QueueShip {
@@ -663,12 +665,12 @@ impl Bot {
                 .collect();
             if !mine.is_empty() {
                 let n = 1 + rng.below(mine.len().min(4));
-                let ingots = p.stocks.iron_ingot.amount_g.max(0);
+                // Half the time, a tenth of the product's stock (on v0, the ingots, as when
+                // cargo was ingots only), up to 100 t.
                 let cargo = if rng.chance(500) {
-                    Cargo {
-                        iron_ore_g: 0,
-                        iron_ingot_g: (ingots / 10).min(100_000_000),
-                    }
+                    let resource = k.product.clone();
+                    let have = p.stocks.0.get(&resource).map_or(0, |s| s.amount_g.max(0));
+                    Cargo([(resource, (have / 10).min(100_000_000))].into())
                 } else {
                     Cargo::default()
                 };
@@ -691,8 +693,8 @@ impl Bot {
                     at_planet_id,
                     ..
                 } => {
-                    let colony = ships.iter().any(|s| s.ship_type == ShipType::ColonyShip);
-                    let cargo_vessel = ships.iter().any(|s| s.ship_type == ShipType::CargoVessel);
+                    let colony = ships.iter().any(|s| k.colonizers.contains(&s.ship_type));
+                    let cargo_vessel = ships.iter().any(|s| k.carriers.contains(&s.ship_type));
                     let owned: Vec<PlanetId> = seen
                         .me
                         .planet_ids
@@ -703,7 +705,7 @@ impl Bot {
                     let target = if colony && !self.free.is_empty() {
                         rng.pick(&self.free).map(|t| (*t, Mission::Colonize))
                     } else if !owned.is_empty() {
-                        // A Transport needs a Cargo Vessel; without one, the fleet moves (the first
+                        // A Transport needs a ship with a hold; without one, the fleet moves (the first
                         // full runs sent 1,165 transports the game refused for want of one).
                         let mission = if cargo_vessel {
                             Mission::Transport
@@ -735,7 +737,7 @@ impl Bot {
                             fleet_id: *fleet_id,
                         }),
                     ));
-                    if cargo.iron_ore_g > 0 || cargo.iron_ingot_g > 0 {
+                    if !cargo.0.is_empty() {
                         options.push((
                             20,
                             CommandRequest::TriggerUnload(FleetRef {
@@ -778,7 +780,7 @@ impl Bot {
             (
                 CommandRequest::BuildBuilding(BuildBuilding {
                     planet_id: PlanetId(NO_SUCH_ID),
-                    building_type: BuildingType::Drill,
+                    building_type: self.kinds.buildings[0].clone(),
                 }),
                 (422, ErrorCode::UnknownPlanet),
                 false,
@@ -802,6 +804,16 @@ impl Bot {
                 (422, ErrorCode::UnknownFleet),
                 false,
             ),
+            // A kind not in `/rules`: refused at decode, naming it (D-092, RULING-12).
+            (
+                CommandRequest::BuildBuilding(BuildBuilding {
+                    planet_id: seen.me.homeworld_id,
+                    building_type: BuildingType::try_from("no_such_kind".to_owned())
+                        .expect("of the id form"),
+                }),
+                (400, ErrorCode::MalformedBody),
+                false,
+            ),
             // A well-formed command with a key the API refuses (a space): 400.
             (
                 CommandRequest::RecallFleet(FleetRef { fleet_id: none() }),
@@ -813,7 +825,7 @@ impl Bot {
             options.push((
                 CommandRequest::BuildBuilding(BuildBuilding {
                     planet_id: *theirs,
-                    building_type: BuildingType::Drill,
+                    building_type: self.kinds.buildings[0].clone(),
                 }),
                 (422, ErrorCode::NotOwner),
                 false,
@@ -930,6 +942,7 @@ pub async fn run(
     wall: Duration,
 ) -> Result<Tally, Failure> {
     let mut bots = Vec::new();
+    let mut kinds = None;
     for (i, user) in PLAYERS.iter().enumerate() {
         let player = Player::new(
             user.name,
@@ -937,9 +950,18 @@ pub async fn run(
             api,
             login::password(http, issuer, *user).await?,
         );
+        // The kinds come from `/rules`, read once: the rules are fixed for the process.
+        if kinds.is_none() {
+            let rules = view(user.name, "GET /rules", player.rules().await?)?;
+            kinds = Some(std::sync::Arc::new(
+                Kinds::of(&rules).map_err(|e| fail("sim", e))?,
+            ));
+        }
+        let kinds = kinds.as_ref().expect("read above");
         crate::scenario::join(&player).await?;
         bots.push(Bot {
             player,
+            kinds: kinds.clone(),
             rng: Rng::new(seed ^ ((i as u64 + 1) << 32)),
             run: run.to_owned(),
             sent: 0,

@@ -371,7 +371,7 @@ async fn api_with(
     ));
     let c = clock.clone();
     let (board, leaderboard) = voidforge_server::leaderboard::channel();
-    let rules_body = voidforge_server::rules_view::body(&v0_rules()).unwrap();
+    let rules_body = v0_rules_body();
     let state = AppState {
         verifier,
         players,
@@ -382,6 +382,7 @@ async fn api_with(
         limiter: limiter
             .unwrap_or_else(|| Arc::new(Limiter::new(GENEROUS, Arc::new(Instant::now)))),
         rules: rules_body,
+        engine_rules: Arc::new(v0_rules()),
         // Registration closed: tests/register.rs covers `/register` itself.
         registrar: Arc::new(voidforge_server::register::for_serve(
             None,
@@ -768,8 +769,16 @@ async fn every_malformed_body_is_400_and_applies_nothing(pool: PgPool) {
         ("integral float ID", format!(r#"{{"type":"build_building","payload":{{"planet_id":{home}.0,"building_type":"drill"}}}}"#)),
         ("ID beyond u64", r#"{"type":"build_building","payload":{"planet_id":18446744073709551616,"building_type":"drill"}}"#.to_owned()),
         ("negative ID", r#"{"type":"build_building","payload":{"planet_id":-1,"building_type":"drill"}}"#.to_owned()),
-        ("integral float ship", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1.0],"cargo":{{"iron_ore_g":0,"iron_ingot_g":0}}}}}}"#)),
-        ("integral float cargo", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"iron_ore_g":0.0,"iron_ingot_g":0}}}}}}"#)),
+        ("integral float ship", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1.0],"cargo":{{}}}}}}"#)),
+        ("integral float cargo", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"iron_ore":0.0}}}}}}"#)),
+        // An id is a catalog id (D-092): one not in /rules is refused at decode, naming it
+        // (RULING-12), as an unknown kind always was; so is one not of the id form.
+        ("unknown building type", format!(r#"{{"type":"build_building","payload":{{"planet_id":{home},"building_type":"warp_gate"}}}}"#)),
+        ("building type not an id", format!(r#"{{"type":"build_building","payload":{{"planet_id":{home},"building_type":"Drill"}}}}"#)),
+        ("unknown ship type", r#"{"type":"queue_ship","payload":{"shipyard_id":1,"ship_type":"hauler"}}"#.to_owned()),
+        ("unknown resource", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"unobtainium":1}}}}}}"#)),
+        // The cargo before RULING-14 names no resource: refused, never read as nothing.
+        ("the old cargo shape", format!(r#"{{"type":"assemble_fleet","payload":{{"planet_id":{home},"ship_ids":[1],"cargo":{{"iron_ore_g":0,"iron_ingot_g":0}}}}}}"#)),
         ("over the body limit", big),
     ];
     for (name, body) in &cases {
@@ -783,10 +792,30 @@ async fn every_malformed_body_is_400_and_applies_nothing(pool: PgPool) {
             )
             .await;
         assert_error(&r, 400, "malformed_body");
+        let named = match *name {
+            "unknown building type" => Some("warp_gate"),
+            "unknown ship type" => Some("hauler"),
+            "unknown resource" => Some("unobtainium"),
+            "the old cargo shape" => Some("iron_ingot_g"),
+            _ => None,
+        };
+        if let Some(id) = named {
+            let message = r.body["message"].as_str().unwrap();
+            assert!(message.contains(&format!("`{id}`")), "{name}: {message}");
+        }
         if *name == "join_game" {
             insta::assert_json_snapshot!("malformed_body_join_game", r.body["code"]);
         }
     }
+    // The body is decoded, and its ids checked, before the key: an unknown id without a key is
+    // the body's 400, as serde's refusal of an unknown kind was (D-092).
+    let unknown = format!(
+        r#"{{"type":"build_building","payload":{{"planet_id":{home},"building_type":"warp_gate"}}}}"#
+    );
+    let r = api
+        .send(Method::POST, "/commands", Some(&token), &[], Some(&unknown))
+        .await;
+    assert_error(&r, 400, "malformed_body");
     let body = build_drill(api.ids.alice_home).to_string();
     for content_type in ["text/plain", "application/x-www-form-urlencoded"] {
         let r = api
@@ -814,7 +843,7 @@ async fn every_malformed_body_is_400_and_applies_nothing(pool: PgPool) {
         .unwrap();
     assert_eq!(no_type.status().as_u16(), 400);
     let dup = json!({"type": "assemble_fleet", "payload": {"planet_id": home, "ship_ids": [5, 5],
-        "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}}});
+        "cargo": {}}});
     let r = api.command(ALICE_SUB, "dup", &dup).await;
     assert_error(&r, 400, "duplicate_ship_ids");
     insta::assert_json_snapshot!("duplicate_ship_ids", r.body);
@@ -973,9 +1002,9 @@ async fn another_players_fleet_or_ship_answers_byte_for_byte_as_an_unknown_one(p
     let ship_actions = |s: u64| {
         vec![
             json!({"type": "assemble_fleet", "payload": {"planet_id": home, "ship_ids": [s],
-                "cargo": {"iron_ore_g": 0, "iron_ingot_g": 0}}}),
+                "cargo": {}}}),
             json!({"type": "assemble_fleet", "payload": {"planet_id": home, "ship_ids": [s],
-                "cargo": {"iron_ore_g": -1, "iron_ingot_g": 0}}}),
+                "cargo": {"iron_ore": -1}}}),
         ]
     };
     let pairs = fleet_actions(bobs_fleet)
@@ -1340,6 +1369,15 @@ async fn the_version_is_public_exact_and_joins_nobody(pool: PgPool) {
     assert_eq!(body["commit"], voidforge_telemetry::BUILD.commit);
 }
 
+/// `/rules`'s answer for the harness's rules, v0, built as `serve` builds it.
+fn v0_rules_body() -> axum::body::Bytes {
+    let set = voidforge_rules::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/v0"),
+    )
+    .expect("rules/v0 loads");
+    voidforge_server::rules_view::body(&set.catalog, &set.hash)
+}
+
 /// `/rules` is public, the loaded rules exactly, and reading it joins nobody (P4.1r, D-058).
 #[sqlx::test(migrator = "MIGRATOR")]
 #[ignore = "needs Postgres: just db-test"]
@@ -1348,8 +1386,7 @@ async fn the_rules_are_public_exact_and_join_nobody(pool: PgPool) {
     let accounts = api.accounts().await;
     // The harness's host runs v0, so the answer is v0's view (the field-by-field check against
     // the file is tests/rules_view.rs).
-    let want =
-        serde_json::to_value(voidforge_server::rules_view::view(&v0_rules()).unwrap()).unwrap();
+    let want: Value = serde_json::from_slice(&v0_rules_body()).unwrap();
     for token in [None, Some("not-a-token")] {
         let r = api.send(Method::GET, "/rules", token, &[], None).await;
         assert_eq!(r.status, 200, "{r:?}");

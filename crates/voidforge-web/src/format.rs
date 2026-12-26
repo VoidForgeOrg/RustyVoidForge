@@ -9,8 +9,8 @@
 //!   exactly what held at the moment it shows. [`unix_ms`] reads the fixed shape api-types
 //!   already checked (T3).
 
-use voidforge_api_types::view::{FlowStatus, Stock};
-use voidforge_api_types::wire::{BuildingType, Mission, PlayerId, Position, ShipType, Timestamp};
+use voidforge_api_types::view::Stock;
+use voidforge_api_types::wire::{Mission, PlayerId, Position, Timestamp};
 
 /// The minus sign shown in text (§3).
 pub const MINUS: char = '\u{2212}';
@@ -300,33 +300,6 @@ pub fn duration(ms: i64) -> String {
     out
 }
 
-/// Progress towards a cost: `42% (63.0 of 150.0 t), +50.0 t/h, done at 18:04:15 UTC (in 3 s)`.
-/// The percent is rounded down, so it says 100% only when done. A null `eta` (nothing flows)
-/// reads `waiting for ingots`; the web never computes an ETA of its own (§3, D-030).
-#[must_use]
-pub fn progress(
-    delivered_g: i64,
-    cost_g: i64,
-    rate_g_per_h: i64,
-    eta: Option<&Timestamp>,
-    as_of: &Timestamp,
-) -> String {
-    let percent = if cost_g > 0 {
-        (i128::from(delivered_g) * 100 / i128::from(cost_g)).clamp(0, 100)
-    } else {
-        100
-    };
-    let head = format!(
-        "{percent}% ({} of {} t)",
-        tonnes(delivered_g),
-        tonnes(cost_g)
-    );
-    match eta {
-        Some(eta) => format!("{head}, {}, done at {}", rate(rate_g_per_h), at(eta, as_of)),
-        None => format!("{head}, waiting for ingots"),
-    }
-}
-
 /// The public short form of a player's ID (phase4-ux Q1): `player` and the UUID's last 8 hex
 /// digits, since a UUIDv7 starts with its creation time.
 #[must_use]
@@ -355,32 +328,6 @@ pub fn owner(owner: Option<&PlayerId>, me: &PlayerId) -> String {
     owner.map_or_else(|| "unowned".to_owned(), |o| player(o, me))
 }
 
-/// A building type's name: `Drill`, `Refinery`, `Shipyard` (§3).
-#[must_use]
-pub fn building(t: BuildingType) -> &'static str {
-    match t {
-        BuildingType::Drill => "Drill",
-        BuildingType::Refinery => "Refinery",
-        BuildingType::Shipyard => "Shipyard",
-    }
-}
-
-/// A ship type's name: `Colony Ship`, `Cargo Vessel` (§3).
-#[must_use]
-pub fn ship(t: ShipType) -> &'static str {
-    match t {
-        ShipType::ColonyShip => "Colony Ship",
-        ShipType::CargoVessel => "Cargo Vessel",
-    }
-}
-
-/// A count of ships of one type: `1 Colony Ship`, `2 Cargo Vessels`.
-#[must_use]
-pub fn ships(n: usize, t: ShipType) -> String {
-    let s = if n == 1 { "" } else { "s" };
-    format!("{n} {}{s}", ship(t))
-}
-
 /// A mission's name: `Colonize`, `Transport`, `Move` (§3).
 #[must_use]
 pub fn mission(m: Mission) -> &'static str {
@@ -388,35 +335,6 @@ pub fn mission(m: Mission) -> &'static str {
         Mission::Colonize => "Colonize",
         Mission::Transport => "Transport",
         Mission::Move => "Move",
-    }
-}
-
-/// What a flow belongs to, which decides its words (§3's flow table).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Flow {
-    /// An operational Drill.
-    Drill,
-    /// An operational Refinery.
-    Refinery,
-    /// An operational Shipyard.
-    Shipyard,
-    /// A building under construction, or a ship build: receiving ingots.
-    Receiving,
-}
-
-/// §3's flow status copy. The view doesn't say which input limits a flow, so the words name the
-/// likely causes without claiming one.
-#[must_use]
-pub fn flow(status: FlowStatus, of: Flow) -> &'static str {
-    match (of, status) {
-        (Flow::Receiving, FlowStatus::Running) => "receiving ingots",
-        (_, FlowStatus::Running) => "running",
-        (Flow::Drill, FlowStatus::Throttled) => "slowed: ore storage is full",
-        (Flow::Drill, FlowStatus::Halted) => "halted: ore storage is full",
-        (Flow::Refinery, FlowStatus::Throttled) => "slowed: short of ore, or ingot storage is full",
-        (Flow::Refinery, FlowStatus::Halted) => "halted: no ore, or ingot storage is full",
-        (Flow::Shipyard | Flow::Receiving, FlowStatus::Throttled) => "slowed: short of ingots",
-        (Flow::Shipyard | Flow::Receiving, FlowStatus::Halted) => "halted: no ingots",
     }
 }
 
@@ -799,33 +717,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_floors_its_percent_and_never_invents_an_eta() {
-        let as_of = ts("2026-10-20T18:04:12.000Z");
-        let eta = ts("2026-10-20T18:04:15.000Z");
-        assert_eq!(
-            progress(63_000_000, 150_000_000, 50_000_000, Some(&eta), &as_of),
-            "42% (63.0 of 150.0 t), +50.0 t/h, done at 18:04:15 UTC (in 3 s)"
-        );
-        assert_eq!(
-            progress(149_999_999, 150_000_000, 50_000_000, Some(&eta), &as_of),
-            "99% (149.9 of 150.0 t), +50.0 t/h, done at 18:04:15 UTC (in 3 s)"
-        );
-        assert_eq!(
-            progress(150_000_000, 150_000_000, 0, Some(&as_of), &as_of),
-            "100% (150.0 of 150.0 t), 0 t/h, done at 18:04:12 UTC"
-        );
-        assert_eq!(
-            progress(0, 150_000_000, 0, None, &as_of),
-            "0% (0 of 150.0 t), waiting for ingots"
-        );
-        assert_eq!(
-            progress(i64::MAX, i64::MAX, 0, None, &as_of).get(..4),
-            Some("100%")
-        );
-        assert_eq!(progress(5, 0, 0, None, &as_of).get(..4), Some("100%"));
-    }
-
-    #[test]
     fn players_names_and_words() {
         let me = PlayerId::try_from("01890a5d-ac96-774b-bcce-b302099a8057".to_owned()).unwrap();
         let other = PlayerId::try_from("01928c5e-7a3b-7c2d-9e4f-5a6b7c8d9e0f".to_owned()).unwrap();
@@ -834,9 +725,6 @@ mod tests {
         assert_eq!(owner(None, &me), "unowned");
         assert_eq!(owner(Some(&other), &me), "player 7c8d9e0f");
         assert_eq!(short_name("abc"), "player abc");
-        assert_eq!(ships(1, ShipType::ColonyShip), "1 Colony Ship");
-        assert_eq!(ships(2, ShipType::CargoVessel), "2 Cargo Vessels");
-        assert_eq!(building(BuildingType::Shipyard), "Shipyard");
         assert_eq!(mission(Mission::Transport), "Transport");
         for (n, s) in [
             (1, "1st"),
@@ -852,35 +740,6 @@ mod tests {
             (111, "111th"),
         ] {
             assert_eq!(ordinal(n), s);
-        }
-    }
-
-    #[test]
-    fn flow_copy_is_section_3s_table() {
-        use FlowStatus::{Halted, Running, Throttled};
-        for (of, status, s) in [
-            (Flow::Drill, Running, "running"),
-            (Flow::Drill, Throttled, "slowed: ore storage is full"),
-            (Flow::Drill, Halted, "halted: ore storage is full"),
-            (Flow::Refinery, Running, "running"),
-            (
-                Flow::Refinery,
-                Throttled,
-                "slowed: short of ore, or ingot storage is full",
-            ),
-            (
-                Flow::Refinery,
-                Halted,
-                "halted: no ore, or ingot storage is full",
-            ),
-            (Flow::Shipyard, Running, "running"),
-            (Flow::Shipyard, Throttled, "slowed: short of ingots"),
-            (Flow::Shipyard, Halted, "halted: no ingots"),
-            (Flow::Receiving, Running, "receiving ingots"),
-            (Flow::Receiving, Throttled, "slowed: short of ingots"),
-            (Flow::Receiving, Halted, "halted: no ingots"),
-        ] {
-            assert_eq!(flow(status, of), s, "{of:?} {status:?}");
         }
     }
 

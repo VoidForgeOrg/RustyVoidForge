@@ -15,6 +15,7 @@ Library. P3.1 filled it ([D-045](../../docs/decision-log.md#d-045-the-public-api
 
 - The wire format is JSON. Game times leave the API as RFC 3339 UTC timestamps with milliseconds, always (universe epoch plus game time); amounts as integer grams; entity IDs as integers; player IDs as lowercase hyphenated UUIDs (D-045).
 - Every continuous value carries `rate_g_per_h`, `as_of` and `valid_until`, and stocks carry `cap_g`.
+- Kinds and resources are the rules' ids, never closed enums (D-092): `BuildingType`, `ShipType` and `ResourceId` are string newtypes of the id form, and stocks, cargo and a build's `parts` are maps keyed by them. Whether `/rules` has an id is the server's check, not this crate's; the web and the bots read every name from the `/rules` view (`rules::RulesView`).
 - A command body names one of the **ten player actions** and never names the player; the player comes from the auth token. Join game isn't public: the server issues it on a player's first call (Decision 9), so `join_game` is a 400 `malformed_body`.
 - **A command's response carries its own events only**, never the events of advancing time to it: those can be other players' owner-only information (D-030). This is a privacy requirement (D-045), not a choice the server may revisit.
 - Every error is `{"code", "message"}`, and `code` is a closed list (`ErrorCode`, with its status). The 31 game codes are the core's reason codes verbatim; the server's `tests/api_codes.rs` checks that.

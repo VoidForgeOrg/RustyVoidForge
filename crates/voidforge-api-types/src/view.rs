@@ -3,12 +3,14 @@
 //! scheduled), every continuous value its `rate_g_per_h`, and every stock its `cap_g`
 //! (Architectural Design, Read side and API).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::wire::{
-    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, PlayerId, Position, ShipBuildId,
-    ShipId, ShipType, Timestamp,
+    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, PlayerId, Position, ResourceId,
+    ShipBuildId, ShipId, ShipType, Timestamp,
 };
 
 /// One resource in a planet's storage, valid from `as_of` until `valid_until`.
@@ -23,15 +25,27 @@ pub struct Stock {
     pub cap_g: i64,
 }
 
-/// A planet's storage, per resource.
+/// A planet's storage: every resource in `/rules`, by id (D-092). On Rules v0 the keys are
+/// `iron_ore` and `iron_ingot`, as before; serialized in id order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(transparent)]
+pub struct Stocks(pub BTreeMap<ResourceId, Stock>);
+
+/// One resource of a construction's or a ship build's cost (D-092, RULING-14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Stocks {
-    /// Iron ore.
-    pub iron_ore: Stock,
-    /// Iron ingots.
-    pub iron_ingot: Stock,
+pub struct Part {
+    /// Grams delivered at `as_of`.
+    pub delivered_g: i64,
+    /// Grams of it the cost names.
+    pub cost_g: i64,
+    /// Grams per hour being delivered until `valid_until`; 0 once it has all arrived.
+    pub rate_g_per_h: i64,
 }
+
+/// What a construction or a ship build has been delivered, per resource in its cost: one entry
+/// for every resource the cost names, including one that has all arrived (D-092, RULING-14).
+pub type Parts = BTreeMap<ResourceId, Part>;
 
 /// How a working building or a build is doing: running at its rated speed, throttled by its
 /// supply, or halted.
@@ -62,12 +76,9 @@ pub enum BuildingView {
         /// How its flow is doing; absent when it has none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<FlowStatus>,
-        /// Grams of ingots delivered at `as_of`.
-        delivered_g: i64,
-        /// Grams it costs.
-        cost_g: i64,
-        /// Grams per hour being delivered until `valid_until`.
-        rate_g_per_h: i64,
+        /// What it has been delivered, per resource in its cost.
+        #[schema(inline)]
+        parts: Parts,
         /// When it completes at the current rate, exactly; null while nothing flows.
         #[schema(required = true)]
         #[serde(deserialize_with = "Option::deserialize")]
@@ -125,12 +136,9 @@ pub struct ShipBuildView {
     /// How its flow is doing; absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<FlowStatus>,
-    /// Grams of ingots delivered at `as_of`.
-    pub delivered_g: i64,
-    /// Grams it costs.
-    pub cost_g: i64,
-    /// Grams per hour being delivered until `valid_until`.
-    pub rate_g_per_h: i64,
+    /// What it has been delivered, per resource in its cost.
+    #[schema(inline)]
+    pub parts: Parts,
     /// When it completes at the current rate, exactly; null while nothing flows.
     #[schema(required = true)]
     #[serde(deserialize_with = "Option::deserialize")]
@@ -230,7 +238,7 @@ pub struct PlayerView {
 }
 
 /// A ship in a fleet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FleetShip {
     /// The ship.

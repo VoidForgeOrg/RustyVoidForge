@@ -880,6 +880,41 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
         }
     }
 
+    // A reader tells kinds apart by name, and amounts by short (phase4-ux §10.1): `Drill #2` and
+    // `Drill #9` are never two kinds, and `500.0 t of ore` never two resources.
+    distinct(
+        "resources",
+        "name",
+        c.resources
+            .iter()
+            .map(|(id, r)| (id, r.display.name.as_str())),
+    )?;
+    distinct(
+        "resources",
+        "short",
+        c.resources.iter().map(|(id, r)| {
+            (
+                id,
+                r.display
+                    .short
+                    .as_deref()
+                    .unwrap_or(r.display.name.as_str()),
+            )
+        }),
+    )?;
+    distinct(
+        "buildings",
+        "name",
+        c.buildings
+            .iter()
+            .map(|(id, b)| (id, b.display.name.as_str())),
+    )?;
+    distinct(
+        "ships",
+        "name",
+        c.ships.iter().map(|(id, s)| (id, s.display.name.as_str())),
+    )?;
+
     let mut colonizers = 0_usize;
     let mut carriers = 0_usize;
     for (id, s) in &c.ships {
@@ -940,6 +975,28 @@ pub fn validate(c: &Catalog) -> Result<(), CatalogError> {
             ));
         }
         not_negative(&format!("homeworld.stocks.{id}"), *grams)?;
+    }
+    Ok(())
+}
+
+/// Refuses two entries of one category whose `field` reads the same, naming both ids. A `short`
+/// left out reads as the name, as the view gives it.
+fn distinct<'a>(
+    category: &str,
+    field: &str,
+    entries: impl Iterator<Item = (&'a Id, &'a str)>,
+) -> Result<(), CatalogError> {
+    let mut seen: BTreeMap<&str, &Id> = BTreeMap::new();
+    for (id, text) in entries {
+        if let Some(first) = seen.insert(text.trim(), id) {
+            return Err(err(
+                None,
+                format!(
+                    "{category}.{first} and {category}.{id} have the same {field} \"{}\"; a player tells them apart by it (D-092)",
+                    text.trim()
+                ),
+            ));
+        }
     }
     Ok(())
 }

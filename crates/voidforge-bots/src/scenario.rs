@@ -5,8 +5,9 @@
 //! place is preceded by a check that the case is really there. Under `serve`'s default rate limits
 //! neither bot may meet a 429 (D-054).
 //!
-//! The bots never read the rules file: every wait's deadline comes from the views' own `eta`,
-//! `arrives_at` and `valid_until` ([`crate::wait`]).
+//! The bots read only the kinds from `/rules`, by role and capability (D-092): the Shipyard, a
+//! colonizer, a ship with a hold, and the product they carry. Every wait's deadline comes from
+//! the views' own `eta`, `arrives_at` and `valid_until` ([`crate::wait`]).
 
 use std::time::Duration;
 
@@ -18,12 +19,13 @@ use voidforge_api_types::command::{
 use voidforge_api_types::error::ErrorCode;
 use voidforge_api_types::view::{BuildingView, FleetView, FleetsView, PlanetView, PlayerView};
 use voidforge_api_types::wire::{
-    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, PlayerId, Position, ShipId,
-    ShipType, Timestamp,
+    BuildingId, BuildingType, Cargo, FleetId, Mission, PlanetId, PlayerId, Position, ResourceId,
+    ShipId, ShipType, Timestamp,
 };
 
 use crate::Failure;
 use crate::client::{Player, Refused, Reply};
+use crate::kinds::Kinds;
 use crate::login::{self, ALICE, BOB};
 use crate::wait::{self, Poll, between, deadline_after, unix_ms};
 
@@ -89,6 +91,36 @@ pub async fn run(
         "alice and bob have ID tokens from dex's password grant ({})",
         login::CLIENT_ID
     );
+    let rules = view(alice.rules().await?, step)?;
+    let kinds = Kinds::of(&rules).map_err(|detail| Failure::Assertion {
+        step: step.to_owned(),
+        detail,
+    })?;
+    // The roles the scenario plays, the first of each in display order; on v0, the Shipyard,
+    // the Drill, the Colony Ship, the Cargo Vessel and the ingots.
+    let yard_kind = kinds.shipyards[0].clone();
+    let other_kind = kinds
+        .buildings
+        .iter()
+        .find(|b| **b != yard_kind)
+        .cloned()
+        .ok_or_else(|| Failure::Assertion {
+            step: step.to_owned(),
+            detail: format!("the rules {} have no building but the Shipyard", rules.name),
+        })?;
+    let (colonizer, carrier) = match (kinds.colonizers.first(), kinds.carriers.first()) {
+        (Some(c), Some(v)) => (c.clone(), v.clone()),
+        _ => {
+            return Err(Failure::Assertion {
+                step: step.to_owned(),
+                detail: format!(
+                    "the rules {} lack a colonizer or a ship with a hold",
+                    rules.name
+                ),
+            });
+        }
+    };
+    let product = kinds.product.clone();
 
     // 2. Join.
     let a = join(&alice).await?;
@@ -117,7 +149,7 @@ pub async fn run(
     let shipyard = |planet_id| {
         CommandRequest::BuildBuilding(BuildBuilding {
             planet_id,
-            building_type: BuildingType::Shipyard,
+            building_type: yard_kind.clone(),
         })
     };
     let key = keys.of("alice", "build-shipyard");
@@ -128,7 +160,7 @@ pub async fn run(
     })?;
     let drill = CommandRequest::BuildBuilding(BuildBuilding {
         planet_id: a.homeworld_id,
-        building_type: BuildingType::Drill,
+        building_type: other_kind,
     });
     let conflict = alice.command(&drill, &key).await?;
     ensure(
@@ -150,7 +182,7 @@ pub async fn run(
     let yards = home
         .buildings
         .iter()
-        .filter(|b| kind(b) == BuildingType::Shipyard)
+        .filter(|b| kind(b) == yard_kind)
         .count();
     ensure(yards == 1, step, || {
         format!(
@@ -158,8 +190,8 @@ pub async fn run(
             home.buildings
         )
     })?;
-    let yard_a = operational_shipyard(&alice, a.homeworld_id).await?;
-    let yard_b = operational_shipyard(&bob, b.homeworld_id).await?;
+    let yard_a = operational_shipyard(&alice, a.homeworld_id, &yard_kind).await?;
+    let yard_b = operational_shipyard(&bob, b.homeworld_id, &yard_kind).await?;
     info!(
         step,
         "both Shipyards are operational; the repeated key returned the first answer and built nothing more"
@@ -176,7 +208,7 @@ pub async fn run(
     accepted(
         alice
             .command(
-                &queue(yard_a, ShipType::ColonyShip),
+                &queue(yard_a, colonizer.clone()),
                 &keys.of("alice", "queue-colony-ship"),
             )
             .await?,
@@ -185,7 +217,7 @@ pub async fn run(
     accepted(
         alice
             .command(
-                &queue(yard_a, ShipType::CargoVessel),
+                &queue(yard_a, carrier.clone()),
                 &keys.of("alice", "queue-cargo-vessel"),
             )
             .await?,
@@ -193,7 +225,7 @@ pub async fn run(
     )?;
     accepted(
         bob.command(
-            &queue(yard_b, ShipType::ColonyShip),
+            &queue(yard_b, colonizer.clone()),
             &keys.of("bob", "queue-colony-ship"),
         )
         .await?,
@@ -204,13 +236,13 @@ pub async fn run(
     // run (dev-qa's F3).
     accepted(
         bob.command(
-            &queue(yard_b, ShipType::CargoVessel),
+            &queue(yard_b, carrier.clone()),
             &keys.of("bob", "queue-cargo-vessel"),
         )
         .await?,
         step,
     )?;
-    let fleet_ships = [ShipType::ColonyShip, ShipType::CargoVessel];
+    let fleet_ships = [colonizer, carrier];
     let ships_a = ships(&alice, a.homeworld_id, &fleet_ships).await?;
     let ships_b = ships(&bob, b.homeworld_id, &fleet_ships).await?;
     info!(step, "the ships are on the rosters");
@@ -439,19 +471,16 @@ pub async fn run(
     let step = "transport";
     let home = won.0.homeworld_id;
     let vessel = won.2;
-    ingots_at_least(winner, home, CARGO_INGOTS_G).await?;
-    let colony = view(winner.planet(target).await?, step)?.stocks.iron_ingot;
+    ingots_at_least(winner, home, &product, CARGO_INGOTS_G).await?;
+    let colony = stock(&view(winner.planet(target).await?, step)?, &product, step)?;
     ensure(colony.rate_g_per_h == 0, step, || {
         format!(
             "the colony's ingots change by themselves ({colony:?}), so a delivery can't be measured exactly"
         )
     })?;
-    let load = Cargo {
-        iron_ore_g: 0,
-        iron_ingot_g: CARGO_INGOTS_G,
-    };
+    let load = Cargo([(product.clone(), CARGO_INGOTS_G)].into());
     let before = view(winner.planet(home).await?, step)?;
-    let fleet = assemble(winner, &keys, home, vessel, load, "cargo").await?;
+    let fleet = assemble(winner, &keys, home, vessel, load.clone(), "cargo").await?;
     ensure(fleet.cargo == load, step, || {
         format!("the cargo fleet carries {:?}, not {load:?}", fleet.cargo)
     })?;
@@ -463,7 +492,10 @@ pub async fn run(
     // below 3,600,000. That holds only while the flow is constant, which the setup checks below
     // establish from the views themselves.
     let after = view(winner.planet(home).await?, step)?;
-    let (was, now) = (before.stocks.iron_ingot, after.stocks.iron_ingot);
+    let (was, now) = (
+        stock(&before, &product, step)?,
+        stock(&after, &product, step)?,
+    );
     ensure(
         was.rate_g_per_h == now.rate_g_per_h
             && before
@@ -527,7 +559,7 @@ pub async fn run(
     ensure(landed == Cargo::default(), step, || {
         format!("the cargo fleet still carries {landed:?} at the colony")
     })?;
-    let delivered = view(winner.planet(target).await?, step)?.stocks.iron_ingot;
+    let delivered = stock(&view(winner.planet(target).await?, step)?, &product, step)?;
     ensure(
         delivered.amount_g == colony.amount_g + CARGO_INGOTS_G,
         step,
@@ -658,7 +690,7 @@ fn kind(building: &BuildingView) -> BuildingType {
     match building {
         BuildingView::UnderConstruction { building_type, .. }
         | BuildingView::Operational { building_type, .. }
-        | BuildingView::Demolishing { building_type, .. } => *building_type,
+        | BuildingView::Demolishing { building_type, .. } => building_type.clone(),
     }
 }
 
@@ -758,8 +790,31 @@ async fn board_after(
     .await
 }
 
+/// A planet's stock of `resource`: every planet has one of each resource of the rules.
+fn stock(
+    v: &PlanetView,
+    resource: &ResourceId,
+    step: &str,
+) -> Result<voidforge_api_types::view::Stock, Failure> {
+    v.stocks
+        .0
+        .get(resource)
+        .copied()
+        .ok_or_else(|| Failure::Assertion {
+            step: step.to_owned(),
+            detail: format!(
+                "planet {:?} has no {resource} stock: {:?}",
+                v.planet_id, v.stocks
+            ),
+        })
+}
+
 /// Waits until the homeworld's Shipyard is operational, by its `eta`.
-async fn operational_shipyard(player: &Player, planet: PlanetId) -> Result<BuildingId, Failure> {
+async fn operational_shipyard(
+    player: &Player,
+    planet: PlanetId,
+    yard: &BuildingType,
+) -> Result<BuildingId, Failure> {
     let step = "build";
     let first = view(player.planet(planet).await?, step)?;
     let left = first
@@ -767,10 +822,10 @@ async fn operational_shipyard(player: &Player, planet: PlanetId) -> Result<Build
         .iter()
         .find_map(|b| match b {
             BuildingView::UnderConstruction {
-                building_type: BuildingType::Shipyard,
+                building_type,
                 eta: Some(eta),
                 ..
-            } => Some(between(&first.as_of, eta)),
+            } if building_type == yard => Some(between(&first.as_of, eta)),
             _ => None,
         })
         .unwrap_or_default();
@@ -781,10 +836,8 @@ async fn operational_shipyard(player: &Player, planet: PlanetId) -> Result<Build
             let v = view(player.planet(planet).await?, step)?;
             let done = v.buildings.iter().find_map(|b| match b {
                 BuildingView::Operational {
-                    id,
-                    building_type: BuildingType::Shipyard,
-                    ..
-                } => Some(*id),
+                    id, building_type, ..
+                } if building_type == yard => Some(*id),
                 _ => None,
             });
             Ok(match done {
@@ -836,20 +889,26 @@ async fn ships(
     .await
 }
 
-/// Waits until the planet holds at least `grams` of ingots.
-async fn ingots_at_least(player: &Player, planet: PlanetId, grams: i64) -> Result<(), Failure> {
+/// Waits until the planet holds at least `grams` of `resource`.
+async fn ingots_at_least(
+    player: &Player,
+    planet: PlanetId,
+    resource: &ResourceId,
+    grams: i64,
+) -> Result<(), Failure> {
     let step = "transport";
     wait::until(
         "transport: ingots for the cargo",
         Instant::now() + INGOTS_WITHIN,
         || async {
             let v = view(player.planet(planet).await?, step)?;
-            Ok(if v.stocks.iron_ingot.amount_g >= grams {
+            let s = stock(&v, resource, step)?;
+            Ok(if s.amount_g >= grams {
                 Poll::Ready(())
             } else {
                 Poll::Pending {
                     next: None,
-                    last: format!("{}: {:?}", player.name, v.stocks.iron_ingot),
+                    last: format!("{}: {s:?}", player.name),
                 }
             })
         },
@@ -894,7 +953,7 @@ async fn assemble(
                     id: *fleet_id,
                     ship,
                     speed_du_per_h: *speed_du_per_h,
-                    cargo: *cargo,
+                    cargo: cargo.clone(),
                 })
             }
             _ => None,

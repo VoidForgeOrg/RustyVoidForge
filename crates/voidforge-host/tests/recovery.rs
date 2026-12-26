@@ -81,7 +81,10 @@ async fn interrupted(e: &Economy, rules: &Rules, split: usize, crash: bool, ever
     for &(at, k) in &script[..split] {
         clock.set(EPOCH + at);
         common::settle(&mut handle, &clock).await;
-        let command = e.command(k, &handle.read().world);
+        let command = {
+            let read = handle.read();
+            e.command(k, &read.world, &read.rules)
+        };
         timeout(handle.submit_with_key(command, key_for(k)))
             .await
             .unwrap();
@@ -91,7 +94,10 @@ async fn interrupted(e: &Economy, rules: &Rules, split: usize, crash: bool, ever
         let (at, k) = script[split];
         clock.set(EPOCH + at);
         common::settle(&mut handle, &clock).await;
-        let command = e.command(k, &handle.read().world);
+        let command = {
+            let read = handle.read();
+            e.command(k, &read.world, &read.rules)
+        };
         assert_eq!(
             timeout(handle.submit_with_key(command, key_for(k))).await,
             Err(HostError::Stopped)
@@ -109,7 +115,10 @@ async fn interrupted(e: &Economy, rules: &Rules, split: usize, crash: bool, ever
     for &(at, k) in &script[split..] {
         clock.set((EPOCH + at).max(clock_now(&clock)));
         common::settle(&mut handle, &clock).await;
-        let command = e.command(k, &handle.read().world);
+        let command = {
+            let read = handle.read();
+            e.command(k, &read.world, &read.rules)
+        };
         timeout(handle.submit_with_key(command, key_for(k)))
             .await
             .unwrap();
@@ -834,7 +843,10 @@ async fn economy_log() -> MemoryLog {
     for (at, k) in e.script() {
         clock.set(EPOCH + at);
         common::settle(&mut handle, &clock).await;
-        let command = e.command(k, &handle.read().world);
+        let command = {
+            let read = handle.read();
+            e.command(k, &read.world, &read.rules)
+        };
         if handle.submit_with_key(command, key_for(k)).await.is_err() {
             break;
         }

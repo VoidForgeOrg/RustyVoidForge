@@ -555,7 +555,7 @@ impl Economy {
     /// owner; otherwise the player is mostly Alice, sometimes Bob (joined only with fleets) or
     /// Carol (never joined at the start), and the target is any of its kind or, one time in
     /// eight, an ID nothing holds. Rejections follow from the mix.
-    pub fn command(&self, k: u64, w: &World) -> Command {
+    pub fn command(&self, k: u64, w: &World, rules: &Rules) -> Command {
         use voidforge_core::state::{BuildingId, FleetId, PlayerId, ShipBuildId, ShipId};
         let r = |i: u64| mix(self.seed ^ 0xc0de_0001 ^ (k << 8) ^ i);
         let mut player = [ALICE, ALICE, ALICE, BOB, CAROL][(r(1) % 5) as usize];
@@ -666,13 +666,10 @@ impl Economy {
                         .filter(|s| w.ships[s].owner == owner)
                         .take(1 + (r(62) % 3) as usize)
                         .collect();
-                    // Rules v0's capacities; under other rules a load may be rejected, which is fine.
+                    // The ships' holds, from the rules (slice 72 PR 3: no longer a copy of v0's).
                     let capacity: i64 = ships
                         .iter()
-                        .map(|s| match w.ships[s].kind {
-                            v0::CARGO_VESSEL => 500 * GRAMS_PER_TON,
-                            _ => 0,
-                        })
+                        .map(|s| rules.ships[&w.ships[s].kind].cargo_capacity_g)
                         .sum();
                     let now = w.time_ms;
                     let cargo = if p.owner == Some(owner) && capacity > 0 && r(63) % 2 == 0 {
@@ -916,7 +913,7 @@ pub fn run_economy(
         events.extend(world.advance_to(t, rules)?);
         recall_due(&mut world, &recalls)?;
         for &(_, k) in script.iter().filter(|(at, _)| *at == t) {
-            let command = e.command(k, &world);
+            let command = e.command(k, &world, rules);
             let before = canonical_bytes(&world);
             let applied = world.apply(&command, t, rules)?;
             events.extend(applied.advanced);

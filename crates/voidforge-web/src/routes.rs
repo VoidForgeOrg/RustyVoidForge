@@ -62,11 +62,11 @@ use tower_sessions::{Expiry, Session, SessionManagerLayer};
 use voidforge_api_types::command::IdempotencyKey;
 use voidforge_api_types::error::ErrorCode;
 use voidforge_api_types::register::RegisterRequest;
-use voidforge_api_types::rules::RulesView;
 use voidforge_api_types::view::{FleetView, PlanetView, PlanetsNearView};
 use voidforge_api_types::wire::{PlanetId, Position};
 
 use crate::api::{Api, ApiError};
+use crate::catalog::Catalog;
 use crate::format;
 use crate::forms::{self, Posted};
 use crate::messages::{self, Context, Fill, Kind, Message};
@@ -291,20 +291,46 @@ fn busy(s: &AppState) -> Response {
 /// The rules' name for the fast test rules: the frame says so (phase4-ux §2).
 pub const FAST_RULES: &str = "v0-fast";
 
-/// The public rules, or None when the read failed: a page then only drops what it would have
-/// shown from them (§5.7).
-async fn rules(s: &AppState) -> Option<RulesView> {
-    s.api.rules().await.ok()
+/// The public rules as the catalog the pages name kinds from (D-092), or the read's failure: a
+/// page that names a kind answers the page retry then (phase4-ux §10.3), and any other page only
+/// drops what it would have shown from them (§5.7).
+async fn rules(s: &AppState) -> Result<Catalog, ApiError> {
+    s.api.rules().await.map(Catalog::new)
+}
+
+/// The catalog, or None when the read failed.
+async fn catalog(s: &AppState) -> Option<Catalog> {
+    rules(s).await.ok()
 }
 
 /// Whether these rules are the fast test rules (§2).
-fn is_fast(rules: Option<&RulesView>) -> bool {
-    rules.is_some_and(|r| r.name == FAST_RULES)
+fn is_fast(rules: Option<&Catalog>) -> bool {
+    rules.is_some_and(|r| r.rules().name == FAST_RULES)
 }
 
 /// Whether the universe runs the fast test rules. A failed read only drops the line (§5.7).
 async fn fast_rules(s: &AppState) -> bool {
-    is_fast(rules(s).await.as_ref())
+    is_fast(catalog(s).await.as_ref())
+}
+
+/// The catalog when the read answered, or the page retry for a page that names kinds.
+async fn names_or_failed(
+    s: &AppState,
+    session: &Session,
+    frame: Frame<'_>,
+    rules: Result<Catalog, ApiError>,
+    fill: &Fill,
+    here: &str,
+) -> Result<Catalog, Box<Response>> {
+    match rules {
+        Ok(c) => Ok(c),
+        Err(e) => {
+            tracing::warn!(error = ?e, "GET /rules failed: a page that names kinds can't be shown");
+            Err(Box::new(
+                failed(s, session, frame, &e, fill.clone(), here).await,
+            ))
+        }
+    }
 }
 
 /// The Universe page's default radius: 100 u around the homeworld, a UI default (Q5).
@@ -341,7 +367,7 @@ async fn expired_with(
     s: &AppState,
     session: &Session,
     next: &str,
-    fast: bool,
+    names: Option<&Catalog>,
     notice: Notice,
 ) -> Response {
     if let Err(r) = end_login(s, session, Banner::line(pages::RENEWED)).await {
@@ -350,13 +376,13 @@ async fn expired_with(
     let next = local_path(next).unwrap_or("/");
     page(
         StatusCode::OK,
-        pages::home_logged_out(Some(notice), &login_href(next), fast),
+        pages::home_logged_out(Some(notice), &login_href(next), is_fast(names), names),
     )
 }
 
 /// Ends an expired login and says so (P4.1 A4).
-async fn expired(s: &AppState, session: &Session, next: &str, fast: bool) -> Response {
-    expired_with(s, session, next, fast, Notice::Expired).await
+async fn expired(s: &AppState, session: &Session, next: &str, names: Option<&Catalog>) -> Response {
+    expired_with(s, session, next, names, Notice::Expired).await
 }
 
 /// The page a request is on, path and query: Refresh and Try again link to it, and a login
@@ -390,11 +416,16 @@ async fn begin(
     };
     // `/rules` for the logged-out pages too, so they keep the fast-rules line (D3).
     let Some(login) = login else {
-        let fast = fast_rules(s).await;
+        let names = catalog(s).await;
         let next = local_path(here).unwrap_or("/");
         return Err(Box::new(page(
             StatusCode::OK,
-            pages::home_logged_out(notice, &login_href(next), fast),
+            pages::home_logged_out(
+                notice,
+                &login_href(next),
+                is_fast(names.as_ref()),
+                names.as_ref(),
+            ),
         )));
     };
     let Some(now) = oidc::unix_now() else {
@@ -403,8 +434,8 @@ async fn begin(
     if now >= login.exp {
         tracing::info!(outcome = "expired", "the login expired");
         count_login("page", LoginOutcome::SessionExpired);
-        let fast = fast_rules(s).await;
-        return Err(Box::new(expired(s, session, here, fast).await));
+        let names = catalog(s).await;
+        return Err(Box::new(expired(s, session, here, names.as_ref()).await));
     }
     let banner = match session.get::<Banner>(NOTICE_KEY).await {
         Ok(b) => b,
@@ -436,11 +467,13 @@ async fn failed(
     fill: Fill,
     here: &str,
 ) -> Response {
-    let m = messages::for_error(error, Context::Page, fill);
+    let m = messages::for_error(error, Context::Page, &fill);
     match m.kind {
         Kind::Login => {
             tracing::info!(outcome = "api_unauthorized", "the API refused the token");
-            expired(s, session, here, frame.fast).await
+            // The landing names the starting economy, so it reads the catalog (§10.5).
+            let names = catalog(s).await;
+            expired(s, session, here, names.as_ref()).await
         }
         Kind::UniverseFull => page(StatusCode::OK, pages::universe_full(frame.fast, &m)),
         Kind::Retry {
@@ -526,11 +559,18 @@ async fn home(State(s): State<AppState>, session: Session, uri: Uri) -> Response
         Ok(v) => v,
         Err(r) => return *r,
     };
-    let (fast, me) = tokio::join!(fast_rules(&s), s.api.me(&viewer.login.id_token));
+    let (names, me) = tokio::join!(catalog(&s), s.api.me(&viewer.login.id_token));
+    let fast = is_fast(names.as_ref());
     match me {
         Ok(me) => page(
             StatusCode::OK,
-            pages::home_logged_in(&viewer.login, &me, fast, viewer.banner.as_ref()),
+            pages::home_logged_in(
+                &viewer.login,
+                &me,
+                fast,
+                viewer.banner.as_ref(),
+                names.as_ref(),
+            ),
         ),
         Err(e) => {
             let frame = frame(fast, &viewer, Some(Nav::Home));
@@ -567,15 +607,19 @@ async fn planet(State(s): State<AppState>, session: Session, uri: Uri) -> Respon
         s.api.planet(token, PlanetId(id)),
         s.api.my_fleets(token)
     );
-    let fast = is_fast(rules.as_ref());
-    let fill = Fill {
+    let fast = is_fast(rules.as_ref().ok());
+    let mut fill = Fill {
         planet: Some(id),
         target: None,
+        names: None,
     };
+    if let Ok(c) = &rules {
+        fill.names = Some(Arc::new(messages::Phrases::of(c, None)));
+    }
     let frame = frame(fast, &viewer, None);
     let me = match me {
         Ok(me) => me,
-        Err(e) => return failed(&s, &session, frame, &e, fill, &here).await,
+        Err(e) => return failed(&s, &session, frame, &e, fill.clone(), &here).await,
     };
     let frame = Frame {
         me: Some(&me),
@@ -589,14 +633,18 @@ async fn planet(State(s): State<AppState>, session: Session, uri: Uri) -> Respon
                 ..
             },
         ) => {
-            let m = messages::for_error(&e, Context::Page, fill);
+            let m = messages::for_error(&e, Context::Page, &fill);
             return page(StatusCode::NOT_FOUND, pages::no_such_planet(frame, &m));
         }
-        Err(e) => return failed(&s, &session, frame, &e, fill, &here).await,
+        Err(e) => return failed(&s, &session, frame, &e, fill.clone(), &here).await,
     };
     let fleets = match fleets {
         Ok(f) => f,
-        Err(e) => return failed(&s, &session, frame, &e, fill, &here).await,
+        Err(e) => return failed(&s, &session, frame, &e, fill.clone(), &here).await,
+    };
+    let names = match names_or_failed(&s, &session, frame, rules, &fill, &here).await {
+        Ok(n) => n,
+        Err(r) => return *r,
     };
     let key = match form_key(&session).await {
         Ok(k) => k,
@@ -604,7 +652,7 @@ async fn planet(State(s): State<AppState>, session: Session, uri: Uri) -> Respon
     };
     page(
         StatusCode::OK,
-        pages::planet(frame, &here, &me, &planet, &fleets, rules.as_ref(), &key),
+        pages::planet(frame, &here, &me, &planet, &fleets, &names, &key),
     )
 }
 
@@ -616,8 +664,8 @@ async fn fleets(State(s): State<AppState>, session: Session, uri: Uri) -> Respon
         Err(r) => return *r,
     };
     let token = &viewer.login.id_token;
-    let (fast, me, fleets) = tokio::join!(fast_rules(&s), s.api.me(token), s.api.my_fleets(token));
-    let frame = frame(fast, &viewer, Some(Nav::Fleets));
+    let (rules, me, fleets) = tokio::join!(rules(&s), s.api.me(token), s.api.my_fleets(token));
+    let frame = frame(is_fast(rules.as_ref().ok()), &viewer, Some(Nav::Fleets));
     let me = match me {
         Ok(me) => me,
         Err(e) => return failed(&s, &session, frame, &e, Fill::default(), &here).await,
@@ -634,13 +682,17 @@ async fn fleets(State(s): State<AppState>, session: Session, uri: Uri) -> Respon
         Ok(k) => k,
         Err(r) => return *r,
     };
+    let names = match names_or_failed(&s, &session, frame, rules, &Fill::default(), &here).await {
+        Ok(n) => n,
+        Err(r) => return *r,
+    };
     // §4.3: `?target=` pre-fills every Send form; anything but a planet number is ignored.
     let target = query_pairs(uri.query())
         .get("target")
         .and_then(|t| planet_number(t));
     page(
         StatusCode::OK,
-        pages::fleets(frame, &here, &me, &fleets, &key, target),
+        pages::fleets(frame, &here, &me, &fleets, &names, &key, target),
     )
 }
 
@@ -823,13 +875,14 @@ async fn universe(State(s): State<AppState>, session: Session, uri: Uri) -> Resp
             let fill = Fill {
                 planet: around,
                 target: None,
+                names: None,
             };
             if let ApiError::Refused {
                 code: ErrorCode::UnknownPlanet,
                 ..
             } = e
             {
-                let m = messages::for_error(&e, Context::Page, fill);
+                let m = messages::for_error(&e, Context::Page, &fill);
                 return page(StatusCode::NOT_FOUND, pages::no_such_planet(frame, &m));
             }
             return failed(&s, &session, frame, &e, fill, &here).await;
@@ -915,10 +968,15 @@ async fn act(State(s): State<AppState>, session: Session, body: Bytes) -> Respon
     };
     let Some(login) = login else {
         tracing::info!(outcome = "not_logged_in", "a form without a login");
-        let fast = fast_rules(&s).await;
+        let names = catalog(&s).await;
         return page(
             StatusCode::OK,
-            pages::home_logged_out(Some(Notice::NotLoggedIn), &login_href(&return_to), fast),
+            pages::home_logged_out(
+                Some(Notice::NotLoggedIn),
+                &login_href(&return_to),
+                is_fast(names.as_ref()),
+                names.as_ref(),
+            ),
         );
     };
     let Some(now) = oidc::unix_now() else {
@@ -926,8 +984,15 @@ async fn act(State(s): State<AppState>, session: Session, body: Bytes) -> Respon
     };
     if now >= login.exp {
         tracing::info!(outcome = "expired", "a form on an expired login");
-        let fast = fast_rules(&s).await;
-        return expired_with(&s, &session, &return_to, fast, Notice::ActionExpired).await;
+        let names = catalog(&s).await;
+        return expired_with(
+            &s,
+            &session,
+            &return_to,
+            names.as_ref(),
+            Notice::ActionExpired,
+        )
+        .await;
     }
     let state = match posted.key() {
         Some(k) => match session::form_key_state(&session, k).await {
@@ -986,8 +1051,9 @@ async fn act(State(s): State<AppState>, session: Session, body: Bytes) -> Respon
             // fleet after it (the lead's T9); any failure here only makes the words neutral. A
             // replayed key's answer is the first unload's, which the fleet now can't describe:
             // no read, so the neutral line (review-r2's delta on 241e42a).
-            let aboard_now = match order.done {
+            let aboard_now = match &order.done {
                 forms::Done::Unloaded { fleet, .. } if !again => {
+                    let fleet = *fleet;
                     s.api.my_fleets(&login.id_token).await.ok().and_then(|v| {
                         v.fleets.into_iter().find_map(|f| match f {
                             FleetView::Stationed {
@@ -999,19 +1065,31 @@ async fn act(State(s): State<AppState>, session: Session, body: Bytes) -> Respon
                 }
                 _ => None,
             };
+            // The words name kinds from the catalog; a failed read names them by id (§10.1).
+            let names = catalog(&s).await.unwrap_or_else(Catalog::empty);
+            let after = order.after_success(&return_to).to_owned();
             let (text, mut more) =
-                forms::done_lines_after(order.done, &accepted, aboard_now.as_ref());
+                forms::done_lines_after(order.done, &accepted, aboard_now.as_ref(), &names);
             more.extend(already());
             let banner = Banner {
                 text,
                 code: None,
                 more,
             };
-            return banner_back(&session, order.after_success(&return_to), banner).await;
+            return banner_back(&session, &after, banner).await;
         }
         Err(e) => e,
     };
-    let m = messages::for_error(&error, Context::Command, order.fill);
+    let mut fill = order.fill.clone();
+    if let Some(c) = catalog(&s).await {
+        let yard = match &order.done {
+            forms::Done::Queued(_, _, kind) => kind.clone(),
+            forms::Done::Demolishing(t, _) => Some(t.clone()),
+            _ => None,
+        };
+        fill.names = Some(Arc::new(messages::Phrases::of(&c, yard.as_ref())));
+    }
+    let m = messages::for_error(&error, Context::Command, &fill);
     match m.kind {
         Kind::Login => {
             tracing::info!(
@@ -1136,11 +1214,15 @@ async fn planet_confirm(
     let fill = Fill {
         planet: Some(id),
         target: None,
+        names: rules
+            .as_ref()
+            .ok()
+            .map(|c| Arc::new(messages::Phrases::of(c, None))),
     };
-    let frame = frame(is_fast(rules.as_ref()), &viewer, None);
+    let frame = frame(is_fast(rules.as_ref().ok()), &viewer, None);
     let me = match me {
         Ok(me) => me,
-        Err(e) => return failed(&s, &session, frame, &e, fill, &here).await,
+        Err(e) => return failed(&s, &session, frame, &e, fill.clone(), &here).await,
     };
     let frame = Frame {
         me: Some(&me),
@@ -1154,10 +1236,14 @@ async fn planet_confirm(
                 ..
             },
         ) => {
-            let m = messages::for_error(&e, Context::Page, fill);
+            let m = messages::for_error(&e, Context::Page, &fill);
             return page(StatusCode::NOT_FOUND, pages::no_such_planet(frame, &m));
         }
         Err(e) => return failed(&s, &session, frame, &e, fill, &here).await,
+    };
+    let names = match names_or_failed(&s, &session, frame, rules, &fill, &here).await {
+        Ok(n) => n,
+        Err(r) => return *r,
     };
     let key = match form_key(&session).await {
         Ok(k) => k,
@@ -1165,12 +1251,14 @@ async fn planet_confirm(
     };
     let markup = match which {
         PlanetConfirm::CancelConstruction => {
-            pages::confirm_cancel_construction(frame, &me, &planet, thing, &key)
+            pages::confirm_cancel_construction(frame, &me, &planet, &names, thing, &key)
         }
         PlanetConfirm::Demolish => {
-            pages::confirm_demolish(frame, &me, &planet, rules.as_ref(), thing, &key)
+            pages::confirm_demolish(frame, &me, &planet, &names, thing, &key)
         }
-        PlanetConfirm::CancelBuild => pages::confirm_cancel_build(frame, &me, &planet, thing, &key),
+        PlanetConfirm::CancelBuild => {
+            pages::confirm_cancel_build(frame, &me, &planet, &names, thing, &key)
+        }
     };
     page(StatusCode::OK, markup)
 }

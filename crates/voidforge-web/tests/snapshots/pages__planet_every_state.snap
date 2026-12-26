@@ -30,9 +30,9 @@ expression: pretty(body)
 <tbody>
 <tr><th scope="row">Shipyard #19</th><td>being demolished; the slot frees at 2026-10-21 06:00:00 UTC (in 11 h 55 min)</td><td></td></tr>
 <tr><th scope="row">Drill #2</th><td>running</td><td><a href="/planets/7/demolish/2">Demolish…</a></td></tr>
-<tr><th scope="row">Refinery #3</th><td>slowed: short of ore, or ingot storage is full</td><td><a href="/planets/7/demolish/3">Demolish…</a></td></tr>
-<tr><th scope="row">Drill #4</th><td>halted: ore storage is full</td><td><a href="/planets/7/demolish/4">Demolish…</a></td></tr>
-<tr><th scope="row">Refinery #5</th><td>halted: no ore, or ingot storage is full</td><td><a href="/planets/7/demolish/5">Demolish…</a></td></tr>
+<tr><th scope="row">Refinery #3</th><td>slowed: short of ore, or storage for ingots is full</td><td><a href="/planets/7/demolish/3">Demolish…</a></td></tr>
+<tr><th scope="row">Drill #4</th><td>halted: storage for ore is full</td><td><a href="/planets/7/demolish/4">Demolish…</a></td></tr>
+<tr><th scope="row">Refinery #5</th><td>halted: no ore, or storage for ingots is full</td><td><a href="/planets/7/demolish/5">Demolish…</a></td></tr>
 <tr><th scope="row">Shipyard #15</th><td>running</td><td>Cancel its ship builds first</td></tr>
 <tr><th scope="row">Shipyard #16</th><td>idle: no ships building</td><td><a href="/planets/7/demolish/16">Demolish…</a></td></tr>
 <tr><th scope="row">Drill #13</th><td>operational</td><td><a href="/planets/7/demolish/13">Demolish…</a></td></tr>
@@ -114,6 +114,6 @@ expression: pretty(body)
 <input type="checkbox" name="ship" value="33"> Cargo Vessel #33 (carries 500.0 t, 15.0 u/h)</label></p>
 <p>A fleet carries the total of its Cargo Vessels and flies at its slowest ship's speed.</p>
 <p>Cargo to load: <label>Iron ore 
-<input type="text" name="ore" size="10"> t</label> (1,234.5 t in storage) <label>Iron ingots 
-<input type="text" name="ingots" size="10"> t</label> (5,000.0 t in storage)</p>
+<input type="text" name="cargo_iron_ore" size="10"> t</label> (1,234.5 t in storage) <label>Iron ingots 
+<input type="text" name="cargo_iron_ingot" size="10"> t</label> (5,000.0 t in storage)</p>
 <p><button type="submit">Assemble fleet</button></p></form></body></html>

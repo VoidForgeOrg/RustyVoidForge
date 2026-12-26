@@ -731,7 +731,7 @@ fn solved_audit<'a>(e: &Economy, rules: &'a Rules) -> Audit<'a> {
         events.extend(w.advance_with(t, &mut audit).unwrap());
         recall_due(&mut w, &recalls).unwrap();
         for &(_, k) in script.iter().filter(|(at, _)| *at == t) {
-            let command = e.command(k, &w);
+            let command = e.command(k, &w, rules);
             audit.command(&mut w, &command);
         }
     }

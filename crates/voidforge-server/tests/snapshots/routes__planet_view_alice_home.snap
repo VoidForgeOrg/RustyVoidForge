@@ -18,11 +18,15 @@ expression: alice.body
       "type": "refinery"
     },
     {
-      "cost_g": 150000000,
-      "delivered_g": 0,
       "eta": "2025-10-09T11:53:20.000Z",
       "id": 8,
-      "rate_g_per_h": 50000000,
+      "parts": {
+        "iron_ingot": {
+          "cost_g": 150000000,
+          "delivered_g": 0,
+          "rate_g_per_h": 50000000
+        }
+      },
       "state": "under_construction",
       "status": "running",
       "type": "drill"

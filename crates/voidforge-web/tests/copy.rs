@@ -27,10 +27,33 @@ fn doc() -> Doc {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-const FILL: Fill = Fill {
-    planet: Some(4),
-    target: Some(9),
-};
+/// Rules v0's phrases: §6.1's rows are v0's text, the copy extractor substituting v0's names
+/// (phase4-ux §10.3).
+fn v0_names() -> Option<std::sync::Arc<voidforge_web::messages::Phrases>> {
+    let rules: voidforge_api_types::rules::RulesView =
+        serde_json::from_str(include_str!("fixtures/rules_v0.json")).unwrap();
+    let catalog = voidforge_web::catalog::Catalog::new(rules);
+    Some(std::sync::Arc::new(voidforge_web::messages::Phrases::of(
+        &catalog, None,
+    )))
+}
+
+/// The numbers and v0's names.
+fn fill() -> Fill {
+    Fill {
+        planet: Some(4),
+        target: Some(9),
+        names: v0_names(),
+    }
+}
+
+/// v0's names without the numbers.
+fn no_numbers() -> Fill {
+    Fill {
+        names: v0_names(),
+        ..Fill::default()
+    }
+}
 
 fn filled(s: &str) -> String {
     s.replace("{p}", "4").replace("{t}", "9")
@@ -47,12 +70,12 @@ fn every_code_has_its_section_6_1_copy_for_a_page_and_an_order() {
     for code in ErrorCode::ALL {
         let want = &doc.codes[code.as_str()];
         assert_eq!(
-            copy(code, Context::Page, FILL),
+            copy(code, Context::Page, &fill()),
             filled(&want.page),
             "{code:?}"
         );
         assert_eq!(
-            copy(code, Context::Command, FILL),
+            copy(code, Context::Command, &fill()),
             filled(&want.command),
             "{code:?}"
         );
@@ -63,12 +86,12 @@ fn every_code_has_its_section_6_1_copy_for_a_page_and_an_order() {
 fn copy_with_a_number_reads_without_it_when_the_page_has_none() {
     let doc = doc();
     for code in ErrorCode::ALL {
-        let page = copy(code, Context::Page, Fill::default());
+        let page = copy(code, Context::Page, &no_numbers());
         match doc.without_number.get(code.as_str()) {
             Some(want) => assert_eq!(&page, want, "{code:?}"),
             None => assert_eq!(page, doc.codes[code.as_str()].page, "{code:?}"),
         }
-        let order = copy(code, Context::Command, FILL);
+        let order = copy(code, Context::Command, &fill());
         assert!(
             !page.contains('§') && !order.contains('§'),
             "{code:?}: a document note would ship"
@@ -91,7 +114,7 @@ fn a_message_shows_the_copy_with_the_code_and_the_web_s_own_states_without_one()
                 retry_after: None,
             },
             Context::Page,
-            FILL,
+            &fill(),
         );
         assert_eq!(m.copy, filled(&doc.codes[code.as_str()].page));
         assert_eq!(m.code, Some(code.as_str()));
@@ -103,8 +126,8 @@ fn a_message_shows_the_copy_with_the_code_and_the_web_s_own_states_without_one()
         ("unexpected", ApiError::Undecodable { status: 200 }),
     ] {
         let want = &doc.web[state];
-        let page = for_error(&e, Context::Page, FILL);
-        let order = for_error(&e, Context::Command, FILL);
+        let page = for_error(&e, Context::Page, &fill());
+        let order = for_error(&e, Context::Command, &fill());
         assert_eq!((page.copy.as_str(), page.code), (want.page.as_str(), None));
         assert_eq!(
             (order.copy.as_str(), order.code),
@@ -226,4 +249,33 @@ fn the_landing_page_s_copy_is_phase6_ux_section_7() {
             ("paragraph 4", LANDING_REGISTER),
         ])
     );
+}
+
+/// Without `/rules`, the copy that needs a list of kinds uses §10.3's words.
+#[test]
+fn without_the_rules_the_kind_lists_are_generic() {
+    for (code, want) in [
+        (
+            ErrorCode::NoColonyShip,
+            "Colonizing needs a ship that can colonize in the fleet.",
+        ),
+        (
+            ErrorCode::NoCargoVessel,
+            "Transport needs a ship with a hold in the fleet.",
+        ),
+        (
+            ErrorCode::InsufficientCapacity,
+            "Those ships can't carry that much. Load less, or add ships with a hold.",
+        ),
+        (
+            ErrorCode::NotAShipyard,
+            "That building isn't a building that builds ships.",
+        ),
+    ] {
+        assert_eq!(
+            copy(code, Context::Command, &Fill::default()),
+            want,
+            "{code:?}"
+        );
+    }
 }

@@ -409,7 +409,10 @@ async fn recovery_through_postgres_is_byte_identical(pool: PgPool) {
                 for &(at, k) in &script[range] {
                     clock.set((EPOCH + at).max(clock.now_unix_ms()));
                     common::settle(&mut handle, &clock).await;
-                    let command = e.command(k, &handle.read().world);
+                    let command = {
+                        let read = handle.read();
+                        e.command(k, &read.world, &read.rules)
+                    };
                     handle.submit_with_key(command, key_for(k)).await.unwrap();
                 }
                 handle
