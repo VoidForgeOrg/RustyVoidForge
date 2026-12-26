@@ -383,7 +383,12 @@ fn exact(steps: &[(i64, i64)]) -> Option<Balance> {
         if out == 0 || intake == 0 {
             return None;
         }
-        // (n·out)/(d·intake), reduced across before multiplying.
+        // (n·out)/(d·intake): reduce the new pair, then each factor against the other side, so
+        // the product is in lowest terms and overflows only when the reduced result does
+        // (R2 on #107: equal rates must cancel, not multiply).
+        let g0 = gcd(out, intake);
+        out = out.checked_div(g0)?;
+        intake = intake.checked_div(g0)?;
         let g1 = gcd(n, intake);
         let g2 = gcd(out, d);
         let (n, d) = (n.checked_div(g1)?, d.checked_div(g2)?);

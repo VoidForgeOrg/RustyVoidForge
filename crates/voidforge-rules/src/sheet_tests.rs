@@ -237,3 +237,68 @@ fn a_balance_beyond_128_bits_is_never_clamped() {
         other => panic!("{other:?}"),
     }
 }
+
+/// R2 on #107: the balance is the smallest whole counts giving every step's ratio, whatever the
+/// rates' size, and "too large" only when those don't fit. Each chain is built from counts `c`
+/// chosen first: step k makes `L·c(k+1)·r` and step k+1 takes `L·c(k)·r`, so `c` balances it, and
+/// the answer is `c` divided by its gcd (or its ratios, past 99), never too large. `r` and `L`
+/// are large and often prime, so an unreduced product would overflow.
+#[test]
+fn the_balance_is_the_smallest_exact_counts_for_any_chain() {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = |below: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % below
+    };
+    let big = [
+        1_000_000_007_i64,
+        1_000_000_009,
+        999_999_937,
+        2_147_483_647,
+        1,
+    ];
+    for _ in 0..3_000 {
+        let len = usize::try_from(next(8)).unwrap() + 2;
+        let c: Vec<i64> = (0..len)
+            .map(|_| i64::try_from(next(140)).unwrap() + 1)
+            .collect();
+        let mut steps: Vec<(i64, i64)> = Vec::new();
+        let prev_out_for = |k: usize, steps: &mut Vec<(i64, i64)>, r: i64, l: i64| {
+            // step k's output into step k+1, and step k+1's intake.
+            let out = l * c[k + 1] * r;
+            let intake = l * c[k] * r;
+            if let Some(last) = steps.last_mut() {
+                last.1 = out;
+            }
+            steps.push((intake, 0));
+        };
+        steps.push((0, 0));
+        for k in 0..len - 1 {
+            let r = big[usize::try_from(next(5)).unwrap()];
+            let l = i64::try_from(next(3)).unwrap() + 1;
+            prev_out_for(k, &mut steps, r, l);
+        }
+        if let Some(last) = steps.last_mut() {
+            last.1 = 1;
+        }
+        let g = c.iter().fold(0, |g, n| gcd(g, *n));
+        let want: Vec<u128> = c.iter().map(|n| u128::try_from(n / g).unwrap()).collect();
+        let expected = if want.iter().all(|n| *n <= 99) {
+            sheet::Balance::Counts(want)
+        } else {
+            let c0 = u128::try_from(c[0]).unwrap();
+            sheet::Balance::Ratios(
+                c.iter()
+                    .map(|n| (200 * u128::try_from(*n).unwrap() + c0) / (2 * c0))
+                    .collect(),
+            )
+        };
+        assert_eq!(sheet::balanced(&steps), expected, "{c:?} {steps:?}");
+    }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
