@@ -5,7 +5,9 @@ A crate with tests/*.rs is one test binary (`autotests = false`, one [[test]] na
 no longer finds a test file by itself: a file without its `mod <file>;` line in tests/it.rs would
 never build or run, and nothing would say so. This fails when:
 - a crate has tests/*.rs but no tests/it.rs, or its Cargo.toml lacks `autotests = false`;
-- a tests/*.rs file has no `mod <file>;` in tests/it.rs, or it.rs names a file that isn't there.
+- a tests/*.rs file has no `mod <file>;` in tests/it.rs, or it.rs names a file that isn't there;
+- a tests/<dir>/main.rs exists: cargo's multi-file test layout, which autotests = false never
+  builds (QA's LOW-1 on S2). Make it a module of it.rs (tests/<dir>/mod.rs) instead.
 
     check-test-modules.py              check crates/*
     check-test-modules.py --self-test  the check's own cases
@@ -23,6 +25,11 @@ def problems(crates):
     out = []
     for crate in sorted(os.listdir(crates)):
         tests = os.path.join(crates, crate, "tests")
+        if os.path.isdir(tests):
+            for d in sorted(os.listdir(tests)):
+                if os.path.isfile(os.path.join(tests, d, "main.rs")):
+                    out.append("%s: tests/%s/main.rs is cargo's own test layout, which autotests = false never "
+                               "builds: make it tests/%s/mod.rs with `mod %s;` in tests/it.rs" % (crate, d, d, d))
         files = sorted(f[:-3] for f in os.listdir(tests) if f.endswith(".rs")) if os.path.isdir(tests) else []
         if not files:
             continue
@@ -34,8 +41,8 @@ def problems(crates):
             out.append("%s: Cargo.toml lacks `autotests = false`, so each file is a binary again" % crate)
         declared = set(MOD.findall(open(os.path.join(tests, "it.rs")).read()))
         present = set(files) - {"it"}
-        if os.path.isfile(os.path.join(tests, "common", "mod.rs")):
-            present.add("common")
+        # A module directory (tests/<dir>/mod.rs) is declared like a file; common is one.
+        present |= {d for d in os.listdir(tests) if os.path.isfile(os.path.join(tests, d, "mod.rs"))}
         for f in sorted(present - declared):
             out.append("%s: tests/%s.rs is not declared in tests/it.rs (`mod %s;`), so it never runs" % (crate, f, f))
         for f in sorted(declared - present):
@@ -62,6 +69,10 @@ def self_test():
         ("common not declared", {**good, "a/tests/it.rs": "mod x;\n"}, 1),
         ("no it.rs", {"c/Cargo.toml": ok_toml, "c/tests/x.rs": ""}, 1),
         ("autotests left on", {**good, "a/Cargo.toml": '[package]\nname = "a"\n'}, 1),
+        ("a tests/<dir>/main.rs", {**good, "a/tests/multi/main.rs": ""}, 1),
+        ("a tests/<dir>/mod.rs declared", {**good, "a/tests/it.rs": "mod common;\nmod multi;\nmod x;\n",
+                                           "a/tests/multi/mod.rs": ""}, 0),
+        ("a tests/<dir>/mod.rs not declared", {**good, "a/tests/multi/mod.rs": ""}, 1),
     ]
     failures = 0
     for name, files, want in cases:

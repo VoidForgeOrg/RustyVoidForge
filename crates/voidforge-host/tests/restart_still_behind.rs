@@ -1,7 +1,8 @@
 //! QA's F1 on c1c168c, RULING-3 (D-082): a restart's catch-up that is still running once reads
 //! are served is behind, counted from that moment. The catch-up's append is held; the API starts
 //! serving; 5 s pass; world behind reads 5 s (not the minute down plus 5 s), live, and holds
-//! that peak once released. Its own binary: the gauges are on the process's global meter.
+//! that peak once released. Its own process (nextest
+//! runs each test in one, D-101): the gauges are on the process's global meter.
 
 use crate::common;
 

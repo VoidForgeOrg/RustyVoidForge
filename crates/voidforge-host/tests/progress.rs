@@ -1,7 +1,8 @@
 //! P7.6b (D-082): a turn held in the database shows live. While the key lookup waits, the world
 //! falls behind and the turn's age grows, both read by the exporter without waiting for the turn;
 //! once it's released, the turn's age clears, the peak stays, and the turn's whole time (lookup
-//! included) is one observation. Its own binary: the gauges are on the process's global meter.
+//! included) is one observation. Its own process (nextest
+//! runs each test in one, D-101): the gauges are on the process's global meter.
 
 use crate::common;
 
