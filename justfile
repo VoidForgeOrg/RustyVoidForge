@@ -8,6 +8,19 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 compose := "docker compose -f deploy/compose.yaml"
 test_db_url := "postgres://voidforge:voidforge-local-test-password@localhost:5432/voidforge_test"
 
+# One heavy run at a time on this machine (slice 74, D-098): every recipe that builds the workspace
+# or runs a suite goes through .github/scripts/build-lock.sh, which waits for any other such run
+# (saying whose) and fails after VOIDFORGE_BUILD_LOCK_WAIT seconds (3600). The recipes that stay
+# running or build one small tool (serve, catalog, seed, rules-check, rules-show, replay) don't.
+lock := ".github/scripts/build-lock.sh"
+self := quote(just_executable()) + " -f " + quote(justfile())
+
+# At most 6 compile jobs and 6 test threads (fewer on a smaller machine), leaving room for the rest
+# of the host; a value already set wins.
+cores := `getconf _NPROCESSORS_ONLN 2> /dev/null || echo 6`
+export CARGO_BUILD_JOBS := env_var_or_default("CARGO_BUILD_JOBS", if cores =~ '^[1-5]$' { cores } else { "6" })
+export NEXTEST_TEST_THREADS := env_var_or_default("NEXTEST_TEST_THREADS", if cores =~ '^[1-5]$' { cores } else { "6" })
+
 # List the recipes.
 default:
     @just --list
@@ -36,6 +49,9 @@ logs *services:
 
 # The CI lint job.
 lint:
+    {{lock}} lint {{self}} _lint
+
+_lint:
     .github/scripts/check-no-managed-blocks.sh
     .github/scripts/test-check-no-managed-blocks.sh
     .github/scripts/test-docs-only.sh
@@ -65,6 +81,7 @@ lint:
     python3 .github/scripts/test-nightly-latency.py
     .github/scripts/test-scratch-db.sh
     .github/scripts/test-database-guard.sh
+    .github/scripts/test-build-lock.sh
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     python3 tests/guardrails/check_no_floats.py
@@ -77,12 +94,15 @@ supply-chain:
 
 # The CI test job.
 test:
-    cargo nextest run --workspace --locked
+    {{lock}} test cargo nextest run --workspace --locked
 
 # It uses only the dedicated voidforge_test database and the _sqlx_test_* databases it creates
 # and drops, never voidforge (decision log D-034).
 # The CI database job, against the local stack.
 db-test:
+    {{lock}} db-test {{self}} _db-test
+
+_db-test:
     .github/scripts/check-migrations-only-add.sh origin/main
     .github/scripts/test-check-migrations-only-add.sh
     PSQL="{{compose}} exec -T postgres psql -U voidforge" .github/scripts/test-database-lock.sh
@@ -97,7 +117,7 @@ migrate:
 
 # The CI determinism job: the suite, then the two-process double run (decision log D-024).
 determinism:
-    .github/scripts/determinism.sh
+    {{lock}} determinism .github/scripts/determinism.sh
 
 # Eight bots play through the API against serve on the fast rules, in a voidforge_nightly_* database
 # of the stack's Postgres only, never voidforge; then the log is replayed from its snapshots, the
@@ -114,12 +134,12 @@ determinism:
 # password-grant dex: E2E_ISSUER=http://localhost:5563/dex for a second stack of your own
 # (deploy/README.md#a-second-stack-of-your-own). About 8 minutes.
 backup-drill:
-    .github/scripts/backup-drill.sh
+    {{lock}} backup-drill .github/scripts/backup-drill.sh
 
 # The nightly's bot simulation (Technical Plan P5.3, D-066).
 nightly-sim:
     SIM_STEP_P99_MAX="${SIM_STEP_P99_MAX:-0.05}" SIM_APPEND_P99_MAX="${SIM_APPEND_P99_MAX:-0.25}" \
-        .github/scripts/nightly-sim.sh
+        {{lock}} nightly-sim .github/scripts/nightly-sim.sh
 
 # The file-store seeds run in their own nightly-file-<seed> directories, then the Postgres seeds
 # through the database stage: only voidforge_test and its _sqlx_test_* databases, never voidforge.
@@ -128,13 +148,13 @@ nightly-sim:
 # The nightly's crash-and-retry run (Technical Plan P5.3, D-066).
 nightly-crash:
     DATABASE_URL={{test_db_url}} PSQL="{{compose}} exec -T postgres psql -U voidforge" \
-        .github/scripts/nightly-crash.sh
+        {{lock}} nightly-crash .github/scripts/nightly-crash.sh
 
 # The three golden checks every PR runs, in a release build. It never blesses: tests/golden must
 # be unchanged afterwards.
 # The nightly's golden replays (Technical Plan P5.3, D-066).
 nightly-golden:
-    .github/scripts/nightly-golden.sh
+    {{lock}} nightly-golden .github/scripts/nightly-golden.sh
 
 # The replay tool (decision log D-041), for example `just replay golden tests/golden` or
 # `just replay postgres --rules rules/v0 --build <id>`. Exit codes: 0 verified, 1 diverged,
@@ -180,12 +200,12 @@ serve:
 # Records the slice 72 preservation oracle into tests/oracle/pre-catalog/ (decision log D-089), once:
 # it refuses a directory that already holds a recording, because the oracle is never re-blessed.
 oracle-record:
-    VOIDFORGE_ORACLE_RECORD=1 cargo nextest run -p voidforge-store --test oracle --locked --run-ignored only -E 'test(=record)' --no-capture
+    VOIDFORGE_ORACLE_RECORD=1 {{lock}} oracle-record cargo nextest run -p voidforge-store --test oracle --locked --run-ignored only -E 'test(=record)' --no-capture
 
 # Records every golden scenario through the host into tests/golden/ (decision log D-040). Golden
 # files change only this way, and a reviewer checks every change: call it out in the PR body.
 bless:
-    VOIDFORGE_BLESS=1 cargo nextest run -p voidforge-host --test golden --locked --run-ignored only -E 'test(=bless)' --no-capture
+    VOIDFORGE_BLESS=1 {{lock}} bless cargo nextest run -p voidforge-host --test golden --locked --run-ignored only -E 'test(=bless)' --no-capture
 
 # The CI e2e job's scenario (decision log D-052): bots log in through dex, join, build, race to
 # colonize and transport cargo, against a fresh universe and the real serve binary; then the
@@ -194,13 +214,16 @@ bless:
 # or DEX_CONFIG=config.ci.yaml just up when the stack's dex is yours to reconfigure. The web walk refuses a taken :8081. It uses
 # only its own voidforge_e2e_<time>_<pid> database, dropped on exit, never voidforge.
 e2e:
-    .github/scripts/e2e.sh
+    {{lock}} e2e .github/scripts/e2e.sh
 
 # The server and web images (Technical Plan P5.2, D-065), voidforge-server:local and
 # voidforge-web:local, from dockerfiles/Dockerfile, then their checks (user, size, nothing but the
 # binary). Nothing is pushed. `just images 1` builds with one job, for a small Docker VM: lower the
 # jobs, never resize the VM.
 images jobs="2":
+    {{lock}} images {{self}} _images {{jobs}}
+
+_images jobs:
     for target in server web; do \
         docker build -f dockerfiles/Dockerfile --target "$target" --build-arg CARGO_BUILD_JOBS={{jobs}} \
             --build-arg VOIDFORGE_GIT_SHA="$(git rev-parse HEAD)" --build-arg VOIDFORGE_BUILD=local \
@@ -235,7 +258,10 @@ images-compose:
 # `just smoke` against the images (D-065): seed from the server image, serve under compose, the
 # web walk against the web image, then `docker compose stop` must end in exit 0. The same needs
 # and owner safety as `smoke`.
-smoke-images: images
+smoke-images:
+    {{lock}} smoke-images {{self}} _images 2 _smoke-images
+
+_smoke-images:
     .github/scripts/e2e.sh --images --smoke
 
 # The smoke test (Technical Plan P4.5, D-062): the e2e job's web walk alone, on the fast rules
@@ -244,23 +270,23 @@ smoke-images: images
 # checked against the API's JSON. About two minutes. The same needs and owner safety as `e2e`,
 # whose CI run includes this walk.
 smoke:
-    .github/scripts/e2e.sh --smoke
+    {{lock}} smoke .github/scripts/e2e.sh --smoke
 
 # The smoke test on rules/test_extra_fast (slice 72 PR 4, D-093): v0 plus Steel, a Foundry and a
 # Hauler, which the web walk also builds, loads, flies and finds on its pages. It proves
 # docs/adding-content.md's recipe end to end with no code. The same needs and owner safety as
 # `smoke`; the CI e2e job runs it after the scenario.
 smoke-extra:
-    .github/scripts/e2e.sh --extra
+    {{lock}} smoke-extra .github/scripts/e2e.sh --extra
 
 # The token checks (decision log D-046) and the dex client (P6.2, D-072) against the real dex.
 # Needs the CI dex config, which has the password grant: DEX_CONFIG=config.ci.yaml just up. The
 # client's tests create dex logins (p62-*@voidforge.test), which stay in dex's database.
 dex-test:
-    cargo nextest run -p voidforge-server --test dex --test dex_grpc --locked --run-ignored only --no-capture
+    {{lock}} dex-test cargo nextest run -p voidforge-server --test dex --test dex_grpc --locked --run-ignored only --no-capture
 
 # Writes crates/voidforge-api-types/openapi.json from the API types (decision log D-045). The
 # public contract changes only this way, and a reviewer checks every change: call it out in the
 # PR body.
 openapi:
-    VOIDFORGE_BLESS_OPENAPI=1 cargo nextest run -p voidforge-api-types --test openapi_file --locked --run-ignored only -E 'test(=bless)' --no-capture
+    VOIDFORGE_BLESS_OPENAPI=1 {{lock}} openapi cargo nextest run -p voidforge-api-types --test openapi_file --locked --run-ignored only -E 'test(=bless)' --no-capture
