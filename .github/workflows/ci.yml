@@ -103,22 +103,6 @@ jobs:
         run: |
           python3 .github/scripts/check-grafana.py --promtool
           python3 .github/scripts/check-grafana.py --self-test --promtool
-      - name: The stack's collector and Postgres healthcheck, by effect, with planted breaks (P7.6d, D-084; the dex probe and the free-space knob, D-086)
-        run: |
-          python3 .github/scripts/dex-error-messages.py --check
-          python3 .github/scripts/test-dex-logs.py
-          python3 .github/scripts/test-dex-logs.py --mutants
-          python3 .github/scripts/test-pg-health.py
-          python3 .github/scripts/test-pg-health.py --mutants
-          python3 .github/scripts/test-collector-probes.py
-          python3 .github/scripts/test-collector-probes.py --mutants
-      - name: The nightly's permissions, report path and readiness waits, and their regression cases (P5.3, D-066)
-        run: |
-          python3 .github/scripts/check-nightly.py
-          python3 .github/scripts/check-nightly.py --self-test
-          .github/scripts/test-nightly-issue.sh
-          python3 .github/scripts/test-nightly-latency.py
-          .github/scripts/test-nightly-ready.sh
       # database.sh itself checks that its filter selects every Postgres test (check-db-filter.py on
       # nextest's own list, in the database job); here, that check's own cases.
       - name: The scratch-database guard's regression cases (P5.4, D-067), database.sh's (Phase 5 gate), and its filter check's own cases (Phase 7 gate)
@@ -144,8 +128,51 @@ jobs:
         run: python3 tests/guardrails/check_no_floats.py
       - name: Web dependency isolation
         run: python3 tests/guardrails/check_web_deps.py
+
+  # lint's two long parts, each a job of its own so they run beside it (slice 74's C1, D-102): a
+  # PR's time to green is then the longest job's, not lint's 27 minutes. All three are required
+  # checks in the ruleset.
+  guardrails:
+    name: guardrails
+    needs: changes
+    # Skips only on a docs-only change that `changes` classified and finished cleanly (D-068): any
+    # other result, its failure or an empty output, runs this job.
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Guardrail fixtures (determinism bans and web isolation)
         run: python3 tests/guardrails/run_fixtures.py
+
+  # Docker and Python only: no toolchain, no cache.
+  stack-checks:
+    name: stack-checks
+    needs: changes
+    # Skips only on a docs-only change that `changes` classified and finished cleanly (D-068): any
+    # other result, its failure or an empty output, runs this job.
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The stack's collector and Postgres healthcheck, by effect, with planted breaks (P7.6d, D-084; the dex probe and the free-space knob, D-086)
+        run: |
+          python3 .github/scripts/dex-error-messages.py --check
+          python3 .github/scripts/test-dex-logs.py
+          python3 .github/scripts/test-dex-logs.py --mutants
+          python3 .github/scripts/test-pg-health.py
+          python3 .github/scripts/test-pg-health.py --mutants
+          python3 .github/scripts/test-collector-probes.py
+          python3 .github/scripts/test-collector-probes.py --mutants
+      - name: The nightly's permissions, report path and readiness waits, and their regression cases (P5.3, D-066)
+        run: |
+          python3 .github/scripts/check-nightly.py
+          python3 .github/scripts/check-nightly.py --self-test
+          .github/scripts/test-nightly-issue.sh
+          python3 .github/scripts/test-nightly-latency.py
+          .github/scripts/test-nightly-ready.sh
 
   supply-chain:
     name: supply-chain
