@@ -18,6 +18,15 @@ clippy.toml files and lint attributes are what gets tested. For each case:
                                 compile and must make the check exit 2, never pass;
   WEB_CASES below               manifest edits checked with check_web_deps.py.
 
+The copy itself is a temporary directory (tens of MB). It builds into a fresh target directory of
+its own on disk, never /tmp, which is a RAM-backed filesystem on the seats' host: a temporary
+directory inside the target directory cargo would use here (CARGO_TARGET_DIR, else target/),
+removed when the run ends. A target kept between runs was measured and dropped (slice 74's C2,
+D-099): with the copy's fresh file times it saved nothing. Every file of the copy, and every file
+a case restores, gets a fresh time (shutil.copyfile, never copy2): cargo's freshness check is by
+time, so a file put back with its old time beside a newer build of other content would be taken as
+built (D-052's run 1; slice 74's S4 probe).
+
 Before running cases it checks that the three clippy.toml files are identical and that every
 banned path in them is expected by at least one fixture.
 
@@ -38,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -54,11 +64,23 @@ class HarnessError(Exception):
 
 
 def run(cmd, cwd, env=None):
+    """Runs cmd in a process group of its own. If this run ends while waiting (a signal, Ctrl-C),
+    the whole group is killed: cargo and the rustc processes it started, which outlive cargo."""
     try:
-        return subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                universal_newlines=True, start_new_session=True)
     except OSError as exc:
         raise HarnessError("cannot run " + cmd[0] + ": " + str(exc))
+    try:
+        out, err = proc.communicate()
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def float_fns(path):
@@ -87,6 +109,17 @@ def banned_paths(clippy_toml):
         return re.findall(r'path\s*=\s*"([^"]+)"', f.read())
 
 
+def copy_fresh(src, dst):
+    """Copies the bytes and the mode, never the times: the copy is newer than any earlier build."""
+    shutil.copyfile(src, dst)
+    shutil.copymode(src, dst)
+
+
+def target_root(repo):
+    """Where the run's own target goes: the target directory cargo would use here, on disk."""
+    return os.path.abspath(os.environ.get("CARGO_TARGET_DIR") or os.path.join(repo, "target"))
+
+
 class Workspace:
     """A scratch copy of the repository plus a pristine copy to restore from between cases."""
 
@@ -104,8 +137,10 @@ class Workspace:
             for top in (self.pristine, self.root):
                 dst = os.path.join(top, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(src, dst)
-        self.env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(self.base, "target"))
+                copy_fresh(src, dst)
+        os.makedirs(target_root(repo), exist_ok=True)
+        self.target = tempfile.mkdtemp(prefix="guardrails-", dir=target_root(repo))
+        self.env = dict(os.environ, CARGO_TARGET_DIR=self.target)
         self.touched = set()
 
     def path(self, rel):
@@ -149,13 +184,14 @@ class Workspace:
         for rel in self.touched:
             src, dst = os.path.join(self.pristine, rel), self.path(rel)
             if os.path.exists(src):
-                shutil.copy2(src, dst)
+                copy_fresh(src, dst)
             elif os.path.exists(dst):
                 os.remove(dst)
         self.touched = set()
 
     def cleanup(self):
         shutil.rmtree(self.base, ignore_errors=True)
+        shutil.rmtree(self.target, ignore_errors=True)
 
 
 def clippy(ws, crate, locked):
@@ -577,6 +613,10 @@ def check_structure(repo, report):
 
 
 def main():
+    # A TERM or HUP ends the run through its finally, so the copy and the run's own target (GBs
+    # mid-build) are removed, after run() has killed the cargo it was waiting on (R1's D2-1).
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(143))
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--only", help="run only cases whose name contains this text")
     parser.add_argument("--verbose", action="store_true", help="print details for passing cases too")
@@ -596,6 +636,7 @@ def main():
         if not args.only:
             check_structure(repo, report)
         ws = Workspace(repo)
+        print("target: %s (this run's own, removed at the end)" % ws.target, flush=True)
         run_determinism(ws, report, args.only)
         run_float_values(ws, report, args.only)
         run_meta(ws, report, args.only)
