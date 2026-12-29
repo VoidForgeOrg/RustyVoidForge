@@ -8,7 +8,7 @@ python3 tests/guardrails/check_web_deps.py      # the real check on this workspa
 python3 tests/guardrails/run_fixtures.py        # every fixture case; --only TEXT, --verbose
 ```
 
-`run_fixtures.py` works on a temporary copy of the workspace, so nothing here is a workspace member. The [harness docstring](run_fixtures.py) explains the matching rules ([D-012](../../docs/decision-log.md#d-012-guardrail-fixtures)).
+`run_fixtures.py` works on a temporary copy of the workspace, so nothing here is a workspace member. The copy builds into `guardrails/` inside the target directory (`VOIDFORGE_GUARDRAILS_TARGET` overrides it), kept between runs so the dependencies compile once; each run first prunes the workspace crates from it ([D-099](../../docs/decision-log.md#d-099-ci-caches-from-main-only-and-the-fixtures-kept-target-slice-74)). The [harness docstring](run_fixtures.py) explains the matching rules ([D-012](../../docs/decision-log.md#d-012-guardrail-fixtures)).
 
 | Folder | Holds |
 | --- | --- |

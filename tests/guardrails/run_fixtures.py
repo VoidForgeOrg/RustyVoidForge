@@ -18,6 +18,18 @@ clippy.toml files and lint attributes are what gets tested. For each case:
                                 compile and must make the check exit 2, never pass;
   WEB_CASES below               manifest edits checked with check_web_deps.py.
 
+The copy builds into a target directory that outlives the run (slice 74's C2, D-099): the
+dependencies, ~300 crates, compile once and are reused, where a fresh temporary target recompiled
+them on every run. It is VOIDFORGE_GUARDRAILS_TARGET if set, else guardrails/ inside the target
+directory cargo would use here (CARGO_TARGET_DIR, else target/). It is never the workspace's own
+build: the copy's crates are edited per case, and must not overwrite the real crates' artifacts.
+Cargo's fingerprints decide what rebuilds; the copy's crates always do, because each run's copy is
+a new directory, but they reuse much of the last run's work (incremental data, unchanged crates),
+which halves a warm run. The target settles near 3 GB; if it ever passes
+VOIDFORGE_GUARDRAILS_TARGET_MAX_GB (6), the run first removes the workspace crates' artifacts,
+keeping the dependencies. Each run holds an flock beside it (guardrails.lock) for its whole length,
+so two runs never prune each other's build.
+
 Before running cases it checks that the three clippy.toml files are identical and that every
 banned path in them is expected by at least one fixture.
 
@@ -33,6 +45,7 @@ Usage: run_fixtures.py [--only SUBSTRING] [--verbose]   (run from the repository
 Exit codes: 0 every case behaved as intended, 1 a case did not, 2 the harness could not run.
 """
 import argparse
+import fcntl
 import filecmp
 import json
 import os
@@ -87,10 +100,71 @@ def banned_paths(clippy_toml):
         return re.findall(r'path\s*=\s*"([^"]+)"', f.read())
 
 
+def guardrails_target(repo):
+    """The fixtures' own target directory, kept between runs (see the docstring)."""
+    explicit = os.environ.get("VOIDFORGE_GUARDRAILS_TARGET")
+    if explicit:
+        return os.path.abspath(explicit)
+    return os.path.join(os.path.abspath(os.environ.get("CARGO_TARGET_DIR") or os.path.join(repo, "target")),
+                        "guardrails")
+
+
+def prune_workspace_crates(target, repo):
+    """Removes this workspace's crates from the fixtures' target, keeping every dependency: the
+    copy's crates rebuild on every run anyway, and each run's copy leaves new ones behind."""
+    names = [d for d in os.listdir(os.path.join(repo, "crates"))
+             if os.path.isfile(os.path.join(repo, "crates", d, "Cargo.toml"))]
+    prefixes = tuple(p for n in names for p in (n + "-", n.replace("-", "_") + "-", "lib" + n.replace("-", "_") + "-"))
+    removed = 0
+    if not os.path.isdir(target):
+        return removed
+    for profile in os.listdir(target):
+        for sub in ("deps", ".fingerprint", "build", "incremental"):
+            folder = os.path.join(target, profile, sub)
+            if not os.path.isdir(folder):
+                continue
+            for entry in os.listdir(folder):
+                if entry.startswith(prefixes):
+                    path = os.path.join(folder, entry)
+                    if os.path.isdir(path) and not os.path.islink(path):
+                        shutil.rmtree(path)
+                    else:
+                        os.remove(path)
+                    removed += 1
+    return removed
+
+
+def size_gb(path):
+    """Bytes on disk, each hard link counted once (cargo links its outputs), as du counts them."""
+    total, seen = 0, set()
+    for top, _, files in os.walk(path):
+        for f in files:
+            try:
+                st = os.lstat(os.path.join(top, f))
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_blocks * 512
+    return total / 1e9
+
+
+def hold_target(target):
+    """An exclusive flock beside the fixtures' target, held until this process exits."""
+    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    handle = open(target + ".lock", "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waiting for another guardrail run on " + target, flush=True)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
 class Workspace:
     """A scratch copy of the repository plus a pristine copy to restore from between cases."""
 
-    def __init__(self, repo):
+    def __init__(self, repo, target):
         self.base = tempfile.mkdtemp(prefix="voidforge-guardrails-")
         self.pristine = os.path.join(self.base, "pristine")
         self.root = os.path.join(self.base, "work")
@@ -105,7 +179,7 @@ class Workspace:
                 dst = os.path.join(top, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
-        self.env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(self.base, "target"))
+        self.env = dict(os.environ, CARGO_TARGET_DIR=target)
         self.touched = set()
 
     def path(self, rel):
@@ -595,7 +669,16 @@ def main():
         print("using " + version.stdout.strip())
         if not args.only:
             check_structure(repo, report)
-        ws = Workspace(repo)
+        target = guardrails_target(repo)
+        held = hold_target(target)  # noqa: F841 (held until exit)
+        limit = float(os.environ.get("VOIDFORGE_GUARDRAILS_TARGET_MAX_GB") or 6)
+        size = size_gb(target)
+        note = "%.1f GB, under the %g GB limit" % (size, limit)
+        if size > limit:
+            note = "%.1f GB, over the %g GB limit: %d artifacts of this workspace's crates pruned" % (
+                size, limit, prune_workspace_crates(target, repo))
+        print("target: %s (kept between runs; %s)" % (target, note), flush=True)
+        ws = Workspace(repo, target)
         run_determinism(ws, report, args.only)
         run_float_values(ws, report, args.only)
         run_meta(ws, report, args.only)

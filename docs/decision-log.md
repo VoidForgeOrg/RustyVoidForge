@@ -3050,3 +3050,34 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **Running out of wait exits 1,** the same as a failed suite. A person reads the message; a script can tell the two apart only from stderr (R1's N3).
   - **serve, seed and catalog compile the server and web outside the lock,** heavy from a cold target. If the load comes back, lock just their build step (R1's N4).
 - Where it's recorded: `.github/scripts/build-lock.sh`, `.github/scripts/test-build-lock.sh`, the justfile, `.config/nextest.toml`, the CI lint job, AGENTS.md.
+
+### D-099: CI caches from main only, and the fixtures' kept target (slice 74)
+
+- Date and package: 2026-12-29, slice 74 PR 2 (mission voidforge-mvp, slice 74-build-speed; Tom: "Alright, start with all"). These are items 2 and 3 of slices/74-build-speed/PROPOSAL.md §4: C3 and C2.
+- Why:
+  - **C3:** the repository's Actions caches held 10.55 GB in 23 entries on 12-29, against GitHub's 10 GB: main's (7.49 GB in 15) plus one per job for each PR ref. Past the limit GitHub evicts the least recently used, main's too. Every job then compiles cold.
+  - **C2:** `tests/guardrails/run_fixtures.py` built its workspace copy into a fresh temporary target, so every run compiled all ~300 dependencies again, uncached. On main's last green run the step took 668 s, the longest in lint.
+- Decision:
+  - **C3:** all nine `Swatinem/rust-cache` steps (six in ci.yml, three in nightly.yml) set `save-if: ${{ github.ref == 'refs/heads/main' }}`. A pull request restores main's caches and saves none. The nightly saves on its scheduled runs, which are main's.
+  - **C2:** the fixtures build into a target kept between runs:
+    - **Where:** `VOIDFORGE_GUARDRAILS_TARGET`, else `guardrails/` inside the target directory cargo would use (`CARGO_TARGET_DIR`, else `target/`).
+    - **Never the workspace's own build:** the copy's crates are edited per case.
+    - **Reuse:** cargo's fingerprints decide what rebuilds. The copy is a new directory each run, but cargo reuses the last run's incremental data and unchanged units. That halves a warm run.
+    - **Size:** the target settles near 3 GB. Past `VOIDFORGE_GUARDRAILS_TARGET_MAX_GB` (6), a run first removes this workspace's crates from it and keeps the dependencies.
+    - **Concurrency:** each run holds an flock beside it (`guardrails.lock`) for its whole length.
+    - **On CI** it is `target/guardrails`, which rust-cache keeps and prunes like `target/` itself (a nested target dir, with its CACHEDIR.TAG).
+- Alternatives considered:
+  - **The workspace's own `target/`:** the copy's crates share names with the real ones, so the fixtures would disturb the real build's state.
+  - **Pruning the copy's crates on every run:** the target stays at 1.4 GB, but the run is as slow as cold (1138 s against 1269 s).
+  - **A per-PR cache:** that's the overflow C3 stops.
+- Tested by effect (on this host, under the build lock; slices/74-build-speed/proof-c2):
+  - **Cold:** 1269 s, all 143 cases passing; the target 2.7 GB.
+  - **Warm, the copy's crates kept:** 608 s, all 143 passing; the target 2.9 to 3.2 GB, the growth in incremental data.
+  - **Warm, the copy's crates pruned:** 1138 s, passing.
+  - **The size limit:** checked both ways, at 6 GB (kept, 3.7 GB counted with links twice, since fixed to count like du) and 1 GB (602 artifacts pruned, back to 1.4 GB).
+  - Host load varied between these runs (from about 3 to 40), so the times are indicative.
+- Known limits:
+  - **CI's gain is smaller than a seat's.** rust-cache keeps only the dependencies, not the copy's crates or their incremental data, so on CI the step saves the dependency compile alone. It's measured on the first pull requests after main has saved.
+  - **The cache budget isn't checked by a script.** A new rust-cache step without `save-if` would save per PR again.
+  - **A PR's second push** restores main's cache, not its own, and rebuilds its own changes.
+- Where it's recorded: `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `tests/guardrails/run_fixtures.py`, `tests/guardrails/README.md`.
