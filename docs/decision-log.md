@@ -3051,34 +3051,22 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **serve, seed and catalog compile the server and web outside the lock,** heavy from a cold target. If the load comes back, lock just their build step (R1's N4).
 - Where it's recorded: `.github/scripts/build-lock.sh`, `.github/scripts/test-build-lock.sh`, the justfile, `.config/nextest.toml`, the CI lint job, AGENTS.md.
 
-### D-099: CI caches from main only, and the fixtures' kept target (slice 74)
+### D-099: CI caches from main only, and the fixtures' fresh file times (slice 74)
 
-- Date and package: 2026-12-29, slice 74 PR 2 (mission voidforge-mvp, slice 74-build-speed; Tom: "Alright, start with all"). These are items 2 and 3 of slices/74-build-speed/PROPOSAL.md §4: C3 and C2.
-- Why:
-  - **C3:** the repository's Actions caches held 10.55 GB in 23 entries on 12-29, against GitHub's 10 GB: main's (7.49 GB in 15) plus one per job for each PR ref. Past the limit GitHub evicts the least recently used, main's too. Every job then compiles cold.
-  - **C2:** `tests/guardrails/run_fixtures.py` built its workspace copy into a fresh temporary target, so every run compiled all ~300 dependencies again, uncached. On main's last green run the step took 668 s, the longest in lint.
-- Decision:
-  - **C3:** all nine `Swatinem/rust-cache` steps (six in ci.yml, three in nightly.yml) set `save-if: ${{ github.ref == 'refs/heads/main' }}`. A pull request restores main's caches and saves none. The nightly saves on its scheduled runs, which are main's.
-  - **C2:** the fixtures build into a target kept between runs:
-    - **Where:** `VOIDFORGE_GUARDRAILS_TARGET`, else `guardrails-<checkout>/` inside the target directory cargo would use (`CARGO_TARGET_DIR`, else `target/`). `<checkout>` is a short hash of the checkout's path. Cargo names a workspace crate's artifacts the same whatever the checkout's path, so a target shared by two checkouts can hand one the other's newer build as fresh (D-076; reproduced in slice 74's S4 probe). A shared `CARGO_TARGET_DIR` therefore still gives each checkout its own.
-    - **Never the workspace's own build:** the copy's crates are edited per case.
-    - **Reuse:** cargo's fingerprints decide what rebuilds. The copy is a new directory each run, but cargo reuses the last run's incremental data and unchanged units. That halves a warm run.
-    - **Size:** the target settles near 3 GB. Past `VOIDFORGE_GUARDRAILS_TARGET_MAX_GB` (6), a run first removes this workspace's crates from it and keeps the dependencies.
-    - **Concurrency:** each run holds an flock beside it (`guardrails-<checkout>.lock`) for its whole length.
-    - **Fresh times:** the copy, and every file a case restores, gets a fresh mtime (`shutil.copyfile`, never `copy2`). A file put back with its old time beside a newer build of other content would be taken as built, as in D-052's run 1 (R1's N1).
-    - **On CI** it is `target/guardrails-<checkout>`, which rust-cache keeps and prunes like `target/` itself (a nested target dir, with its CACHEDIR.TAG).
-- Alternatives considered:
-  - **The workspace's own `target/`:** the copy's crates share names with the real ones, so the fixtures would disturb the real build's state.
-  - **Pruning the copy's crates on every run:** the target stays at 1.4 GB, but the run is as slow as cold (1138 s against 1269 s).
-  - **A per-PR cache:** that's the overflow C3 stops.
-- Tested by effect (on this host, under the build lock; slices/74-build-speed/proof-c2):
-  - **Cold:** 1269 s, all 143 cases passing; the target 2.7 GB.
-  - **Warm, the copy's crates kept:** 608 s, all 143 passing; the target 2.9 to 3.2 GB, the growth in incremental data.
-  - **Warm, the copy's crates pruned:** 1138 s, passing.
-  - **The size limit:** checked both ways, at 6 GB (kept, 3.7 GB counted with links twice, since fixed to count like du) and 1 GB (602 artifacts pruned, back to 1.4 GB).
-  - Host load varied between these runs (from about 3 to 40), so the times are indicative.
+- Date and package: 2026-12-29, slice 74 PR 2 (mission voidforge-mvp, slice 74-build-speed; Tom: "Alright, start with all"; the lead's RULING-74-2 in the slice's SPEC.md). These are items 2 and 3 of slices/74-build-speed/PROPOSAL.md §4: C3 is done; C2 was measured and dropped.
+- C3, caches saved from main only:
+  - **Why:** on 12-29 the repository's Actions caches held 10.55 GB in 23 entries, against GitHub's 10 GB. That was main's 7.49 GB in 15 entries, plus one entry per job for each PR ref. Past the limit GitHub evicts the least recently used, main's too, and every job then compiles cold.
+  - **Decision:** all nine `Swatinem/rust-cache` steps (six in ci.yml, three in nightly.yml) set `save-if: ${{ github.ref == 'refs/heads/main' }}`. A pull request restores main's caches and saves none. The nightly saves on its scheduled runs, which are main's.
+  - **Checked:** on this PR's CI, main's cache was restored and nothing was saved (dev-qa).
+- C2, a target kept between the guardrail fixtures' runs, **measured and dropped:**
+  - **Why it was tried:** `tests/guardrails/run_fixtures.py` builds its workspace copy into a fresh target, so every run compiles all ~300 dependencies again. On main the step took 668 s, lint's longest.
+  - **What was measured** (slices/74-build-speed/proof-c2; dev-qa's figures in qa-c2c3/):
+    - The kept target saved nothing. dev-qa measured, with the copy's fresh file times: a cold run 1,028 s CPU and a warm run 1,030 s, both 143/143. On CI it was 12.0 min, against 11.1 on main.
+    - An earlier warm run of 608 s came only from copying with the original file times (`shutil.copy2`). Cargo then took the previous run's builds of the copy's crates as fresh, which is the hazard below, so that figure is void.
+    - rust-cache doesn't re-save on an exact key hit, so on CI a kept target would have reached the cache only when Cargo.lock or the toolchain changed.
+  - **So the fixtures build into a fresh target per run, as before,** now on disk: a temporary directory inside the target directory cargo would use (`CARGO_TARGET_DIR`, else `target/`), removed when the run ends. Before, it was inside the copy in /tmp, a RAM-backed filesystem on the seats' host. The copy itself, tens of MB, stays in /tmp.
+- **Fresh file times (kept, R1's N1):** the copy, and every file a case restores, gets a fresh mtime (`shutil.copyfile` and `copymode`, never `copy2`). Cargo judges freshness by time. A file put back with its old time beside a newer build of other content would be taken as built: D-052's run 1 hit it, and slice 74's S4 probe reproduced it across checkouts. dev-qa's planted check, an `arithmetic_side_effects` violation backdated to 2020, is caught.
 - Known limits:
-  - **CI's gain is smaller than a seat's.** rust-cache keeps only the dependencies, not the copy's crates or their incremental data, so on CI the step saves the dependency compile alone. It's measured on the first pull requests after main has saved.
   - **The cache budget isn't checked by a script.** A new rust-cache step without `save-if` would save per PR again.
   - **A PR's second push** restores main's cache, not its own, and rebuilds its own changes.
 - Where it's recorded: `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `tests/guardrails/run_fixtures.py`, `tests/guardrails/README.md`.
