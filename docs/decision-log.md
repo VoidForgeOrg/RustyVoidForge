@@ -3086,7 +3086,7 @@ Each entry records its date, the package that made it, the decision, the reasons
 - Alternatives considered:
   - **S4 for dependencies only** (cargo's build-dir split, with a separate target for the workspace crates): more machinery than the gain, and the time check still applies to what's shared.
   - **sccache (S5):** a host install, not approved.
-- Tested by effect (slices/74-build-speed/proof-s3): `cargo nextest run --workspace --no-run`, cold, then after a one-line edit in voidforge-core. Each mode ran in a target of its own, under the build lock, with full debug info forced by `CARGO_PROFILE_DEV_DEBUG=full` as main has it:
+- Tested by effect (slices/74-build-speed/proof-s3): `cargo nextest run --workspace --no-run`, cold, then after a one-line edit in voidforge-core. Each mode ran in a target of its own, under the build lock, with full debug info forced by `CARGO_PROFILE_DEV_DEBUG=full` as main has it. (proof-s3/invalid-quota is a discarded first run, stopped when its target outgrew /tmp.)
 
   | | full (before) | line-tables-only | change |
   |---|---|---|---|
