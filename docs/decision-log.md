@@ -3100,4 +3100,5 @@ Each entry records its date, the package that made it, the decision, the reasons
   CI's test, lint and database jobs build the same dev and test profile, so they should gain the same way. Panics keep their file:line (the server's panic hook prints its location and, with RUST_BACKTRACE, symbolized frames).
 - Known limits:
   - **The disk per worktree** is still tens of GB until S2 (one test binary per crate) lands, plus the habit of removing merged worktrees.
+- **CI's caches are bumped** (QA's LOW-1): rust-cache's key ignores the build profile, so main would keep restoring the full-debug cache, and on an exact key hit it never saves another. Every rust-cache step (ci.yml 6, nightly.yml 3) sets `prefix-key: v1-rust`: the next main run saves a line-tables-only cache under the new key, and the old entries age out. A later profile change bumps it again (v2-rust).
 - Where it's recorded: `Cargo.toml`, AGENTS.md.
