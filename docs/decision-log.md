@@ -3064,7 +3064,8 @@ Each entry records its date, the package that made it, the decision, the reasons
     - **Never the workspace's own build:** the copy's crates are edited per case.
     - **Reuse:** cargo's fingerprints decide what rebuilds. The copy is a new directory each run, but cargo reuses the last run's incremental data and unchanged units. That halves a warm run.
     - **Size:** the target settles near 3 GB. Past `VOIDFORGE_GUARDRAILS_TARGET_MAX_GB` (6), a run first removes this workspace's crates from it and keeps the dependencies.
-    - **Concurrency:** each run holds an flock beside it (`guardrails.lock`) for its whole length.
+    - **Concurrency:** each run holds an flock beside it (`guardrails-<checkout>.lock`) for its whole length.
+    - **Fresh times:** the copy, and every file a case restores, gets a fresh mtime (`shutil.copyfile`, never `copy2`). A file put back with its old time beside a newer build of other content would be taken as built, as in D-052's run 1 (R1's N1).
     - **On CI** it is `target/guardrails-<checkout>`, which rust-cache keeps and prunes like `target/` itself (a nested target dir, with its CACHEDIR.TAG).
 - Alternatives considered:
   - **The workspace's own `target/`:** the copy's crates share names with the real ones, so the fixtures would disturb the real build's state.

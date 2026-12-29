@@ -30,8 +30,11 @@ Cargo's fingerprints decide what rebuilds; the copy's crates always do, because 
 a new directory, but they reuse much of the last run's work (incremental data, unchanged crates),
 which halves a warm run. The target settles near 3 GB; if it ever passes
 VOIDFORGE_GUARDRAILS_TARGET_MAX_GB (6), the run first removes the workspace crates' artifacts,
-keeping the dependencies. Each run holds an flock beside it (guardrails.lock) for its whole length,
-so two runs never prune each other's build.
+keeping the dependencies. Each run holds an flock beside it (guardrails-<checkout>.lock) for its
+whole length, so two runs never prune each other's build. Every file of the copy, and every file a
+case restores, gets a fresh time (shutil.copyfile, never copy2): cargo's freshness check is by time,
+so a file put back with its old time beside a newer build of other content would be taken as built
+(D-052's run 1; slice 74's S4 probe), in this run or the next.
 
 Before running cases it checks that the three clippy.toml files are identical and that every
 banned path in them is expected by at least one fixture.
@@ -139,6 +142,12 @@ def prune_workspace_crates(target, repo):
     return removed
 
 
+def copy_fresh(src, dst):
+    """Copies the bytes and the mode, never the times: the copy is newer than any earlier build."""
+    shutil.copyfile(src, dst)
+    shutil.copymode(src, dst)
+
+
 def size_gb(path):
     """Bytes on disk, each hard link counted once (cargo links its outputs), as du counts them."""
     total, seen = 0, set()
@@ -183,7 +192,7 @@ class Workspace:
             for top in (self.pristine, self.root):
                 dst = os.path.join(top, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(src, dst)
+                copy_fresh(src, dst)
         self.env = dict(os.environ, CARGO_TARGET_DIR=target)
         self.touched = set()
 
@@ -228,7 +237,7 @@ class Workspace:
         for rel in self.touched:
             src, dst = os.path.join(self.pristine, rel), self.path(rel)
             if os.path.exists(src):
-                shutil.copy2(src, dst)
+                copy_fresh(src, dst)
             elif os.path.exists(dst):
                 os.remove(dst)
         self.touched = set()
