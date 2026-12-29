@@ -3102,3 +3102,37 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **The disk per worktree** is still tens of GB until S2 (one test binary per crate) lands, plus the habit of removing merged worktrees.
 - **CI's caches are bumped** (QA's LOW-1): rust-cache's key ignores the build profile, so main would keep restoring the full-debug cache, and on an exact key hit it never saves another. Every rust-cache step (ci.yml 6, nightly.yml 3) sets `prefix-key: v1-rust`: the next main run saves a line-tables-only cache under the new key, and the old entries age out. A later profile change bumps it again (v2-rust).
 - Where it's recorded: `Cargo.toml`, AGENTS.md.
+
+### D-101: one integration-test binary per crate (slice 74)
+
+- Date and package: 2026-12-29, slice 74 PR 4 (mission voidforge-mvp, slice 74-build-speed; item 5 of slices/74-build-speed/PROPOSAL.md §4, S2; Tom: "Alright, start with all").
+- **Why:** each file in a crate's `tests/` was its own test binary: 59 binaries in 8 crates, each linking the whole dependency graph again. An edit in voidforge-core relinked all of them, and they took most of the target.
+- **Decision:**
+  - Each crate with integration tests sets `autotests = false` and declares one `[[test]]` named `it`, at `tests/it.rs`. That file declares the shared `common` module, if any, and every test file as a module.
+  - The files stay where they are, so their `include_str!` paths and fixtures don't move. A file's `mod common;` becomes `use crate::common;`. insta's snapshots gain the `it__` prefix that the module path gives them; the bots crate's `include_str!` of a server snapshot follows.
+  - A test is named `<file>::<test>`. The two harnesses that run a child of their own binary (host's `crash_child`, the server's `accounts_child`) now name it through `module_path!()`.
+- **Every filter moved to the new names:**
+  - justfile: oracle-record, bless, dex-test and openapi.
+  - CI's two dex steps; determinism.sh; the nightly scripts (sim, crash, golden).
+  - database.sh: its crash run, and its Postgres filter, now `binary(=it) & (test(/^database::/) | …)`.
+  - `.config/nextest.toml`'s host-crash group: `binary_id(voidforge-host::it) & test(/^crash::/)`.
+  - AGENTS.md's dex command.
+  - **A new check, `.github/scripts/check-test-modules.py`** (lint, in the justfile and CI). `autotests = false` turns off cargo's discovery, so a test file without its `mod` line in `tests/it.rs` would never build or run, silently. The check fails on that, on an `it.rs` naming a missing file, and on a crate that turns autotests back on. It has 6 self-test cases, and a planted `tests/zz_new.rs` fails it.
+  - `check-db-filter.py` now names a mark's test `<crate>::it`, `<file>::<fn>`, with a new self-test case: a same-named fn in another file doesn't count. 13 cases.
+- **Tested by effect** (slices/74-build-speed/proof-s2):
+  - **The same tests.** `cargo nextest list --workspace --run-ignored all`, before and after, lists the same 1,290 tests, by crate and `<file>::<test>` name (before, the binary's name was the file), with the same 224 ignored. The diff is empty.
+  - **`just test` passes:** 1,066 run, 224 skipped, as on main.
+  - **The build,** measured with `cargo nextest run --workspace --no-run` in a target of its own on disk, under the build lock, with line-tables-only on both sides (D-100):
+
+    | | before | after | change |
+    |---|---|---|---|
+    | cold CPU (user+sys) | 694 s | 577 s | −17% |
+    | CPU after a one-line edit in voidforge-core | 61 s | 23 s | −62% |
+    | target | 8.7 GB | 5.2 GB | −41% |
+    | executables in deps | 4.3 GB (106) | 1.5 GB (47) | −65% |
+
+    Wall time after the edit didn't change (13 s against 12 s): this host has the cores to link the 59 binaries in parallel. The CPU saved goes to the other seats.
+- Known limits:
+  - **Under plain `cargo test`, a crate's integration tests now share one process.** nextest, the runner here, still gives each test its own process.
+- Where it's recorded: `crates/*/tests/it.rs`, each crate's `Cargo.toml`, `justfile`, `.github/workflows/ci.yml`, `.github/scripts/{database.sh,check-db-filter.py,determinism.sh,nightly-*.sh}`, `.github/scripts/check-test-modules.py`, `.config/nextest.toml`, `AGENTS.md`.
+

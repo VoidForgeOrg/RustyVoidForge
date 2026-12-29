@@ -1,7 +1,7 @@
 //! P7.4 (D2, D-079): the web's stop is one line, `web stopped`, with its cause and error, and no
 //! stderr copy of it.
 
-mod common;
+use crate::common;
 
 use std::process::Command;
 

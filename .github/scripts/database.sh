@@ -103,8 +103,8 @@ trap 'status=$?; cleanup after || { echo "error: cleanup failed" >&2; status=2; 
 
 if [ "$nightly_crash" = 1 ]; then
     echo "--- the nightly's Postgres crash seeds"
-    SQLX_OFFLINE=true cargo nextest run -p voidforge-host --test crash --run-ignored only --locked \
-        --no-capture -E 'test(=crash_nightly_postgres)'
+    SQLX_OFFLINE=true cargo nextest run -p voidforge-host --test it --run-ignored only --locked \
+        --no-capture -E 'test(=crash::crash_nightly_postgres)'
     exit 0
 fi
 
@@ -135,7 +135,7 @@ echo "--- store, host and server tests against Postgres"
 # (P7.4) were missing here until P7.6c, and replay_read (P7.6e) until the Phase 7 gate (R1's G-1), so
 # check-db-filter.py first compares what this filter selects, as nextest lists it, with every test marked
 # "needs Postgres" in the source (R2's second round): one left out fails the run.
-filter='binary(=database) | binary(=timing) | binary(=calls) | binary(=checked) | binary(=postgres) | binary(=replay_read) | (binary(=crash) & test(=every_retried_command_ends_with_exactly_one_outcome_on_postgres)) | (binary(=accounts) & !test(=accounts_child)) | binary(=routes) | binary(=serve)'
+filter='binary(=it) & (test(/^database::/) | test(/^timing::/) | test(/^calls::/) | test(/^checked::/) | test(/^postgres::/) | test(/^replay_read::/) | test(=crash::every_retried_command_ends_with_exactly_one_outcome_on_postgres) | (test(/^accounts::/) & !test(=accounts::accounts_child)) | test(/^routes::/) | test(/^serve::/))'
 selection=$(mktemp)
 SQLX_OFFLINE=true cargo nextest list --workspace --run-ignored only --locked --message-format json \
     -E "$filter" > "$selection" || { rm -f "$selection"; fail "cargo nextest list failed"; }

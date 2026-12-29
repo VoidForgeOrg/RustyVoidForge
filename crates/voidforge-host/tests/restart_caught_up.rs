@@ -4,7 +4,7 @@
 //! world behind is absent; once reads are served it reads 0, holding no peak. Its own binary:
 //! the gauges are on the process's global meter.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;

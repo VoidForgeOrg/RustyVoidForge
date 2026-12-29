@@ -11,7 +11,7 @@
 //!
 //! These need Postgres, so they are `#[ignore]`d outside the database stage (`just db-test`).
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};

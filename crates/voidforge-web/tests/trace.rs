@@ -1,7 +1,7 @@
 //! P5.1 (D-064; P4.2 T5's carry): a page's API reads carry the web handler's trace in their
 //! `traceparent`, so a browser action's trace starts in the web and continues in the API.
 
-mod common;
+use crate::common;
 
 use common::World;
 use voidforge_telemetry::testing::capture;

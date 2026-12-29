@@ -2,7 +2,7 @@
 //! (player, key) gets its first receipt at any age, through the cache or the log, and a duplicate
 //! never reaches the append, where it would be fatal. The Postgres side is in `postgres.rs`.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;

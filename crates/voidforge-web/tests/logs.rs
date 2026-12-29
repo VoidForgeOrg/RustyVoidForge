@@ -4,7 +4,7 @@
 //! `cargo test` too: libtest runs a binary's tests as threads of one process, and a per-thread
 //! subscriber there loses events to tracing's process-wide callsite cache (QA's I2).
 
-mod common;
+use crate::common;
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 

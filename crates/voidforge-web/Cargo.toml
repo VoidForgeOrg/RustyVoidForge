@@ -1,4 +1,6 @@
 [package]
+# One integration-test binary, tests/it.rs (slice 74's S2, D-101).
+autotests = false
 name = "voidforge-web"
 description = "Server-rendered HTML frontend and OIDC login; reaches the server only over HTTP"
 version.workspace = true
@@ -41,3 +43,7 @@ voidforge-telemetry = { workspace = true, features = ["testing", "http"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

@@ -3,7 +3,7 @@
 //! children; a batch's one append shows in each command's trace; no idempotency key is an
 //! attribute. Each test finds its own spans by trace id, so they can share a process.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;

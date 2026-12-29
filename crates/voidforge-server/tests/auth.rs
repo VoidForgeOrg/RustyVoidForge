@@ -15,7 +15,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
 use voidforge_server::auth::{AuthArgs, AuthConfig, FetchError, Principal, TokenVerifier};
 
-mod common;
+use crate::common;
 use common::dex::*;
 
 async fn whoami(principal: Principal) -> axum::Json<Value> {

@@ -2,7 +2,7 @@
 //! the gauges are registered on the process's global meter, so a second host in the same process
 //! would add its own readings.
 
-mod common;
+use crate::common;
 
 use common::{EPOCH, GatedLog, PATIENCE, clock_at};
 use voidforge_core::command::{Action, Command};

@@ -14,7 +14,7 @@
 //! with `client_connection_check_interval` set; the child aborts once that backend is seen
 //! sleeping, and the server rolls the transaction back when it finds the client gone.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
@@ -508,12 +508,21 @@ struct Life {
     stdout: BufReader<ChildStdout>,
 }
 
+/// libtest's name for `test` in this file: `<file>::<test>`, the file being its module in the
+/// crate's one integration-test binary (slice 74's S2, D-101).
+fn in_this_file(test: &str) -> String {
+    let file = module_path!()
+        .split_once("::")
+        .map_or(module_path!(), |(_, file)| file);
+    format!("{file}::{test}")
+}
+
 impl Life {
     fn start(at: &Where, seed: u64, commands: u64, now: i64, kill: &Option<(String, u32)>) -> Self {
         let mut child = Process::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "crash_child",
+                &in_this_file("crash_child"),
                 "--ignored",
                 "--nocapture",
                 "--test-threads",

@@ -3,7 +3,7 @@
 //! once it's released, the turn's age clears, the peak stays, and the turn's whole time (lookup
 //! included) is one observation. Its own binary: the gauges are on the process's global meter.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;

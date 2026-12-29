@@ -3,7 +3,7 @@
 //! serving; 5 s pass; world behind reads 5 s (not the minute down plus 5 s), live, and holds
 //! that peak once released. Its own binary: the gauges are on the process's global meter.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;

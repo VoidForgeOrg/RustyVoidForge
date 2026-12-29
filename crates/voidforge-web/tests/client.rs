@@ -2,7 +2,7 @@
 //! view and sends the token only when it's authenticated, and every way a call can end is one
 //! `ApiError` variant, forced here one by one.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

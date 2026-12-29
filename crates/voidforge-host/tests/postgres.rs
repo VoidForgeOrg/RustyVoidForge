@@ -2,7 +2,7 @@
 //! identical records and receipts (decision log D-036). These need Postgres, so they are
 //! `#[ignore]`d outside the database stage (`just db-test`, the CI `database` job).
 
-mod common;
+use crate::common;
 
 use common::{EPOCH, build, clock_at, config, drive, economy, key_for, start};
 use sqlx::PgPool;

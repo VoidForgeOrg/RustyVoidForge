@@ -6,7 +6,7 @@
 //! assertion** of what it must show and which reads it made (T4), so a wrong first render can't
 //! be blessed by the snapshot alone. Snapshots are broken before block tags to read as diffs.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

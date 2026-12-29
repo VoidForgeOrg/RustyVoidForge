@@ -3,7 +3,7 @@
 //! a tampered golden is pinpointed, and together they cover every command, event and outcome.
 //! `.github/scripts/determinism.sh` runs this binary; `just bless` runs [`bless`].
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

@@ -250,7 +250,7 @@ sys.exit(0 if s["records"] > 0 and s["last_seq"] - s["records"] == int(sys.argv[
 
 # 8. The core's invariants after every record.
 VOIDFORGE_NIGHTLY_DATABASE_URL="$url" cargo nextest run --cargo-profile release -p voidforge-host \
-    --test nightly --locked --run-ignored only --no-capture -E 'test(=nightly_invariants)' \
+    --test it --locked --run-ignored only --no-capture -E 'test(=nightly::nightly_invariants)' \
     > "$log_dir/invariants.log" 2>&1 || finish failed "an invariant broke (see $log_dir/invariants.log)"
 # Every state was checked: the snapshot's, then one after each record.
 python3 -c '

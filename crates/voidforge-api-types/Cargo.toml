@@ -1,4 +1,6 @@
 [package]
+# One integration-test binary, tests/it.rs (slice 74's S2, D-101).
+autotests = false
 name = "voidforge-api-types"
 description = "Wire types and OpenAPI schemas"
 version.workspace = true
@@ -17,3 +19,7 @@ jsonschema.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

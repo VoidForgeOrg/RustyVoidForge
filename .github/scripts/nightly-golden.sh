@@ -18,12 +18,12 @@ rm -f "$log_dir/golden.log" "$log_dir/replay.json"
 say() { echo "nightly-golden: $*" >&2; }
 status=0
 
-cargo nextest run --cargo-profile release -p voidforge-host --test golden --locked \
-    -E 'test(=every_golden_replays_exactly) | test(=the_goldens_are_what_a_fresh_recording_gives)' \
+cargo nextest run --cargo-profile release -p voidforge-host --test it --locked \
+    -E 'test(=golden::every_golden_replays_exactly) | test(=golden::the_goldens_are_what_a_fresh_recording_gives)' \
     2>&1 | tee "$log_dir/golden.log"
 [ "${PIPESTATUS[0]}" = 0 ] || status=1
-cargo nextest run --cargo-profile release -p voidforge-replay --test cli --locked \
-    -E 'test(=every_golden_verifies_through_the_binary)' 2>&1 | tee -a "$log_dir/golden.log"
+cargo nextest run --cargo-profile release -p voidforge-replay --test it --locked \
+    -E 'test(=cli::every_golden_verifies_through_the_binary)' 2>&1 | tee -a "$log_dir/golden.log"
 [ "${PIPESTATUS[0]}" = 0 ] || status=1
 # The release binary's own report: the numbers for the summary, and a fourth look at the set.
 cargo run -q --release -p voidforge-replay --locked -- golden tests/golden --json \

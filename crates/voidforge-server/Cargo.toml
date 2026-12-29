@@ -1,4 +1,6 @@
 [package]
+# One integration-test binary, tests/it.rs (slice 74's S2, D-101).
+autotests = false
 name = "voidforge-server"
 description = "API, token checks, accounts and the leaderboard job"
 version.workspace = true
@@ -62,3 +64,7 @@ voidforge-telemetry = { workspace = true, features = ["testing", "http"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

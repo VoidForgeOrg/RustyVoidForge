@@ -2,7 +2,7 @@
 //! clock through the host give the same log records and receipts, in one process and in two.
 //! `.github/scripts/determinism.sh` runs this binary and [`two_process_double_run`] twice.
 
-mod common;
+use crate::common;
 
 use common::{clock_at, config, drive, economy, start};
 use voidforge_core::quantity::MS_PER_HOUR;

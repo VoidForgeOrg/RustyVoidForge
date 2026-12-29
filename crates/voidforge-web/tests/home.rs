@@ -3,7 +3,7 @@
 //! a message on the page, with the API's status (§5.5, §6). The 401 and the full universe are
 //! in `login.rs`, beside the rest of the session.
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::{Browser, Options, PLAYER, Reply, World, player_view, rules_view};

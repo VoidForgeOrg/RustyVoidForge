@@ -9,7 +9,7 @@
 //! and the test fails rather than hangs. The dex stand-in and every HTTP call run on threads of
 //! their own, so a blocking wait on the child never starves them.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
