@@ -1,0 +1,11 @@
+# nextest's settings for this workspace (slice 74, D-098). Everything not set here is nextest's default.
+
+[test-groups]
+# voidforge-host's crash tests each re-run their own binary as child processes, killed and restarted
+# at every kill point: two at once is the most a run takes on, so the rest of the suite keeps its
+# pace and a busy machine doesn't push one past its PATIENCE (tests/common/mod.rs) into a false red.
+host-crash = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'binary_id(voidforge-host::crash)'
+test-group = 'host-crash'

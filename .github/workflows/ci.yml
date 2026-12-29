@@ -123,6 +123,8 @@ jobs:
         run: |
           .github/scripts/test-build-identity.sh --self-test
           .github/scripts/test-build-identity.sh
+      - name: The justfile's build lock, one heavy run at a time on a machine (slice 74, D-098), its cases
+        run: .github/scripts/test-build-lock.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy, warnings as errors

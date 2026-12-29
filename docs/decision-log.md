@@ -3022,3 +3022,27 @@ Each entry records its date, the package that made it, the decision, the reasons
   - **A serve killed within 10 s of its start**, before its first export, and writing no stop line, isn't counted.
   - **Locally nothing restarts serve**, so the loop rule fires on a person or script. Routing all nine rules, and the supervisor G1.4 needs, are still the deployment's.
 - Where it's recorded: `deploy/grafana/provisioning/alerting/voidforge.yaml`, `deploy/grafana/tests/alerts.test.yaml`, `.github/scripts/check-grafana.py`, `deploy/verify_stack.py`, `deploy/README.md`, `deploy/RUNBOOK.md`.
+
+### D-098: one heavy run at a time on a machine (slice 74)
+
+- Date and package: 2026-12-29, slice 74 PR 1 (mission voidforge-mvp, slice 74-build-speed; Tom, through the advisor: "Alright, start with all"). The measurements and options are slices/74-build-speed/PROPOSAL.md (dev-qa); this is its item 1, S1 with S7.
+- Why: on 12-26 three seats' builds and test runs at once took the 8-core host to a load of 85 to 99. A warm `just test` took 27 minutes instead of 4, a crash test failed falsely when its 20 s `PATIENCE` ran out ("the host settled: Elapsed"), and the rig daemon timed out.
+- Decision:
+  - **A lock around the heavy recipes.** `.github/scripts/build-lock.sh <name> <command…>` takes an exclusive `flock` on `~/.cache/voidforge/build.lock` (`VOIDFORGE_BUILD_LOCK`), shared by every seat and worktree of the user. The justfile runs every recipe that builds the workspace or runs a suite through it: lint, test, db-test, determinism, e2e, smoke, smoke-extra, smoke-images, images, the three nightlies, backup-drill, dex-test, bless, oracle-record and openapi. The multi-line ones (lint, db-test, images) call a private `_<name>` recipe under the lock.
+    - **While another run holds it,** the script prints `waiting for the build lock (…), held by: just <recipe> in <folder>, pid <n> (<seat>), since <time>`, then `got the build lock after N s`.
+    - **Past `VOIDFORGE_BUILD_LOCK_WAIT` seconds (3600)** it fails without running, naming the holder again, so a hung run can't make a queue wait unnoticed.
+    - **The command runs without the lock's descriptor.** A process it leaves behind can't hold the lock after it ends.
+    - **A run inside a run doesn't wait on itself** (`VOIDFORGE_BUILD_LOCK_HELD`).
+    - **`VOIDFORGE_BUILD_LOCK=off` runs unlocked;** so does a machine without flock (macOS), with a warning.
+  - **Not locked:** `serve` and `catalog` stay running, so a lock would hold everyone. `seed`, `rules-check`, `rules-show`, `replay` and `trace-check` build one binary or one small crate.
+  - **Caps:** the justfile exports `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS` = 6, or the core count when it's under 6. A value already set wins, leaving two cores to the rest of the host.
+  - **A nextest test group:** `.config/nextest.toml` (the workspace's first) runs `voidforge-host::crash` at most two at a time. Each of those tests re-runs its binary as killed and restarted children. This applies on CI too, where it changes nothing today: two of the four per-PR crash tests are heavy.
+  - **CI is unchanged.** It doesn't use the justfile, and each job has its runner to itself. The lint job runs the lock's cases (`test-build-lock.sh`).
+- Alternatives considered: a lock per recipe kind (two different suites still stack); a lock inside the scripts (CI would take it too, and scripts call each other); a cap alone (three capped runs still make a load of ~50).
+- Tested by effect:
+  - **`test-build-lock.sh`** checks: a free lock passes on the exit status; the holder line; the waiting line naming the holder, then the run; the wait's limit failing without running; `=off`; a nested run; a left-behind process not holding the lock; no flock; a bad wait; no command. Three planted breaks each fail it: the descriptor inherited, no wait limit, and the nested marker lost. A fourth, `exec` replaced by a run and `exit 0`, is equivalent under `set -e`.
+  - **Two `just test` runs started 3 s apart in one worktree** (slices/74-build-speed/proof-s1): the second printed the waiting line naming the first, got the lock after 114 s, and ran. Both passed 1,066 of 1,066, in 116 s and 138 s, with no `Elapsed`. The host's 1-minute load peaked at 12.3, against 40 to 99 with stacked runs on 12-26.
+- Known limits:
+  - **A bare `cargo` or `cargo nextest` bypasses the lock.** It's a convention, stated in AGENTS.md.
+  - **The lock is per user on one machine.** Seats under another user, or in containers without the home directory, don't share it.
+- Where it's recorded: `.github/scripts/build-lock.sh`, `.github/scripts/test-build-lock.sh`, the justfile, `.config/nextest.toml`, the CI lint job, AGENTS.md.
