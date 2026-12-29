@@ -3060,12 +3060,12 @@ Each entry records its date, the package that made it, the decision, the reasons
 - Decision:
   - **C3:** all nine `Swatinem/rust-cache` steps (six in ci.yml, three in nightly.yml) set `save-if: ${{ github.ref == 'refs/heads/main' }}`. A pull request restores main's caches and saves none. The nightly saves on its scheduled runs, which are main's.
   - **C2:** the fixtures build into a target kept between runs:
-    - **Where:** `VOIDFORGE_GUARDRAILS_TARGET`, else `guardrails/` inside the target directory cargo would use (`CARGO_TARGET_DIR`, else `target/`).
+    - **Where:** `VOIDFORGE_GUARDRAILS_TARGET`, else `guardrails-<checkout>/` inside the target directory cargo would use (`CARGO_TARGET_DIR`, else `target/`). `<checkout>` is a short hash of the checkout's path. Cargo names a workspace crate's artifacts the same whatever the checkout's path, so a target shared by two checkouts can hand one the other's newer build as fresh (D-076; reproduced in slice 74's S4 probe). A shared `CARGO_TARGET_DIR` therefore still gives each checkout its own.
     - **Never the workspace's own build:** the copy's crates are edited per case.
     - **Reuse:** cargo's fingerprints decide what rebuilds. The copy is a new directory each run, but cargo reuses the last run's incremental data and unchanged units. That halves a warm run.
     - **Size:** the target settles near 3 GB. Past `VOIDFORGE_GUARDRAILS_TARGET_MAX_GB` (6), a run first removes this workspace's crates from it and keeps the dependencies.
     - **Concurrency:** each run holds an flock beside it (`guardrails.lock`) for its whole length.
-    - **On CI** it is `target/guardrails`, which rust-cache keeps and prunes like `target/` itself (a nested target dir, with its CACHEDIR.TAG).
+    - **On CI** it is `target/guardrails-<checkout>`, which rust-cache keeps and prunes like `target/` itself (a nested target dir, with its CACHEDIR.TAG).
 - Alternatives considered:
   - **The workspace's own `target/`:** the copy's crates share names with the real ones, so the fixtures would disturb the real build's state.
   - **Pruning the copy's crates on every run:** the target stays at 1.4 GB, but the run is as slow as cold (1138 s against 1269 s).

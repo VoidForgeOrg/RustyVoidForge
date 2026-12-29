@@ -20,9 +20,12 @@ clippy.toml files and lint attributes are what gets tested. For each case:
 
 The copy builds into a target directory that outlives the run (slice 74's C2, D-099): the
 dependencies, ~300 crates, compile once and are reused, where a fresh temporary target recompiled
-them on every run. It is VOIDFORGE_GUARDRAILS_TARGET if set, else guardrails/ inside the target
-directory cargo would use here (CARGO_TARGET_DIR, else target/). It is never the workspace's own
-build: the copy's crates are edited per case, and must not overwrite the real crates' artifacts.
+them on every run. It is VOIDFORGE_GUARDRAILS_TARGET if set, else guardrails-<checkout>/ inside
+the target directory cargo would use here (CARGO_TARGET_DIR, else target/), <checkout> a short hash
+of this checkout's path. It is never the workspace's own build: the copy's crates are edited per
+case, and must not overwrite the real crates' artifacts. Nor is it ever another checkout's: cargo
+names a workspace crate's artifacts the same whatever its checkout's path, so a target two
+checkouts share can hand one the other's newer build as fresh (D-076, and slice 74's S4 probe).
 Cargo's fingerprints decide what rebuilds; the copy's crates always do, because each run's copy is
 a new directory, but they reuse much of the last run's work (incremental data, unchanged crates),
 which halves a warm run. The target settles near 3 GB; if it ever passes
@@ -47,6 +50,7 @@ Exit codes: 0 every case behaved as intended, 1 a case did not, 2 the harness co
 import argparse
 import fcntl
 import filecmp
+import hashlib
 import json
 import os
 import re
@@ -105,8 +109,9 @@ def guardrails_target(repo):
     explicit = os.environ.get("VOIDFORGE_GUARDRAILS_TARGET")
     if explicit:
         return os.path.abspath(explicit)
+    checkout = hashlib.sha256(os.path.realpath(repo).encode()).hexdigest()[:12]
     return os.path.join(os.path.abspath(os.environ.get("CARGO_TARGET_DIR") or os.path.join(repo, "target")),
-                        "guardrails")
+                        "guardrails-" + checkout)
 
 
 def prune_workspace_crates(target, repo):
