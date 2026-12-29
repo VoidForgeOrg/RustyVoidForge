@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -63,11 +64,23 @@ class HarnessError(Exception):
 
 
 def run(cmd, cwd, env=None):
+    """Runs cmd in a process group of its own. If this run ends while waiting (a signal, Ctrl-C),
+    the whole group is killed: cargo and the rustc processes it started, which outlive cargo."""
     try:
-        return subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                universal_newlines=True, start_new_session=True)
     except OSError as exc:
         raise HarnessError("cannot run " + cmd[0] + ": " + str(exc))
+    try:
+        out, err = proc.communicate()
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def float_fns(path):
@@ -600,6 +613,10 @@ def check_structure(repo, report):
 
 
 def main():
+    # A TERM or HUP ends the run through its finally, so the copy and the run's own target (GBs
+    # mid-build) are removed, after run() has killed the cargo it was waiting on (R1's D2-1).
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(143))
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--only", help="run only cases whose name contains this text")
     parser.add_argument("--verbose", action="store_true", help="print details for passing cases too")
