@@ -92,6 +92,18 @@ if [[ $got -eq 3 ]]; then pass "VOIDFORGE_BUILD_LOCK=off runs while the lock is 
 else fail "=off: exit $got"; fi
 release
 
+# The trap handles the signal, never ignores it: an ignored one would be inherited by the command.
+"$lock_sh" termed bash -c "echo \$\$ > '$work/termed'; exec sleep 30" > "$work/out" 2>&1 &
+termed=$!
+pids+=("$termed")
+waitfor "$work/termed"
+kill -TERM "$(cat "$work/termed")"
+got=0
+timeout 10 tail --pid="$termed" -f /dev/null || got=timeout
+[[ $got == timeout ]] || { wait "$termed" || got=$?; }
+if [[ $got == 143 ]]; then pass "a TERM to the command still ends it (143)"
+else fail "a TERM to the command: got $got"; fi
+
 run timeout 30 env VOIDFORGE_BUILD_LOCK_WAIT=2 "$lock_sh" outer "$lock_sh" inner bash -c 'exit 3'
 if [[ $got -eq 3 ]] && ! grep -q waiting "$work/out"; then pass "a run inside a run doesn't wait on itself"
 else fail "nested: exit $got"; fi
