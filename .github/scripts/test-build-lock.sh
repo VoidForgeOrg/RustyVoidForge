@@ -2,7 +2,8 @@
 # Cases for build-lock.sh (slice 74, D-098), on a lock file of their own, never the host's: a free
 # lock runs the command with its exit status; a held lock says who holds it and waits, then runs; a
 # wait past VOIDFORGE_BUILD_LOCK_WAIT fails without running the command; a run inside a run doesn't
-# wait on itself; a process the command leaves behind doesn't hold the lock; =off and a machine
+# wait on itself; a process the command leaves behind doesn't hold the lock; a TERM to the lock's
+# shell alone doesn't free it while the command runs; =off and a machine
 # without flock run unlocked.
 # Usage: test-build-lock.sh   (run from the repository root)
 set -euo pipefail
@@ -79,6 +80,12 @@ run timeout 30 env VOIDFORGE_BUILD_LOCK_WAIT=1 "$lock_sh" late bash -c "touch '$
 if [[ $got -eq 1 && ! -e $work/late-ran ]] && grep -q "wasn't free within 1 s, so \`just late\` didn't run; held by: just holder in" "$work/out"; then
     pass "a wait past VOIDFORGE_BUILD_LOCK_WAIT fails, names the holder and doesn't run the command"
 else fail "the wait's limit: exit $got, ran: $([[ -e $work/late-ran ]] && echo yes || echo no)"; fi
+
+kill -TERM "$holder_pid"
+sleep 0.5
+run timeout 30 env VOIDFORGE_BUILD_LOCK_WAIT=1 "$lock_sh" after-term true
+if [[ $got -eq 1 ]] && kill -0 "$holder_pid" 2> /dev/null; then pass "a TERM to the lock's shell alone keeps the lock while its command runs"
+else fail "after a TERM to the holder's shell: exit $got"; fi
 
 run timeout 30 env VOIDFORGE_BUILD_LOCK=off "$lock_sh" unlocked bash -c 'exit 3'
 if [[ $got -eq 3 ]]; then pass "VOIDFORGE_BUILD_LOCK=off runs while the lock is held"

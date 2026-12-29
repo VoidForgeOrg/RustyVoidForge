@@ -258,8 +258,11 @@ images-compose:
 # `just smoke` against the images (D-065): seed from the server image, serve under compose, the
 # web walk against the web image, then `docker compose stop` must end in exit 0. The same needs
 # and owner safety as `smoke`.
-smoke-images: images
-    {{lock}} smoke-images .github/scripts/e2e.sh --images --smoke
+smoke-images:
+    {{lock}} smoke-images {{self}} _images 2 _smoke-images
+
+_smoke-images:
+    .github/scripts/e2e.sh --images --smoke
 
 # The smoke test (Technical Plan P4.5, D-062): the e2e job's web walk alone, on the fast rules
 # against the compose stack: alice logs in through dex with a cookie jar and plays the MVP loop

@@ -56,5 +56,9 @@ printf 'just %s in %s, pid %s%s, since %s\n' "$name" "$PWD" "$$" \
     "${OPENRIG_SESSION_NAME:+ ($OPENRIG_SESSION_NAME)}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$lock"
 
 export VOIDFORGE_BUILD_LOCK_HELD=1
+# A TERM, INT or HUP sent to this shell alone waits for the command (bash runs a trap only after the
+# foreground command ends), so the lock is never freed while the command still runs (R1's N1).
+# Ctrl-C reaches the command too, and ends both. Only a SIGKILL of this shell alone frees it early.
+trap 'signalled=1' TERM INT HUP
 # 9>&-: the command runs without the lock's descriptor; this shell holds it until the command ends.
 "$@" 9>&-
