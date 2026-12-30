@@ -7,5 +7,5 @@
 host-crash = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary_id(voidforge-host::crash)'
+filter = 'binary_id(voidforge-host::it) & test(/^crash::/)'
 test-group = 'host-crash'

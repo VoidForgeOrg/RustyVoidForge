@@ -1,4 +1,6 @@
 [package]
+# One integration-test binary, tests/it.rs (slice 74's S2, D-101).
+autotests = false
 name = "voidforge-worldgen"
 description = "Seeded world generation"
 version.workspace = true
@@ -17,3 +19,7 @@ voidforge-core.workspace = true
 
 [dev-dependencies]
 voidforge-testkit.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

@@ -942,11 +942,25 @@ async fn a_known_principal_is_one_read_and_no_insert(pool: PgPool) {
 
 const CHILD: &str = "VOIDFORGE_ACCOUNTS_CHILD";
 
+/// libtest's name for `test` in this file: `<file>::<test>`, the file being its module in the
+/// crate's one integration-test binary (slice 74's S2, D-101).
+fn in_this_file(test: &str) -> String {
+    let file = module_path!()
+        .split_once("::")
+        .map_or(module_path!(), |(_, file)| file);
+    format!("{file}::{test}")
+}
+
 /// Runs this binary's `accounts_child` against `url` with `kill` armed (or none); returns how
 /// it ended and what it printed. A child that outlives `PATIENCE` is killed and fails the test.
 fn child(url: &str, kill: Option<&str>) -> (std::process::ExitStatus, String) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["accounts_child", "--exact", "--ignored", "--nocapture"])
+        .args([
+            &in_this_file("accounts_child"),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
         .env(CHILD, kill.unwrap_or("none"))
         .env("VOIDFORGE_ACCOUNTS_URL", url)
         .stdout(std::process::Stdio::piped())

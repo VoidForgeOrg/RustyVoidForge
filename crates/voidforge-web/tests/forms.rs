@@ -7,7 +7,7 @@
 //! calls) beside what the player sees, since a banner alone can't show that an order wasn't
 //! sent twice.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

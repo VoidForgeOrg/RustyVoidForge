@@ -49,8 +49,8 @@ finish() {
 }
 
 say "file store: seeds $VOIDFORGE_CRASH_SEED_BASE..$((VOIDFORGE_CRASH_SEED_BASE + VOIDFORGE_CRASH_SEEDS))"
-cargo nextest run -p voidforge-host --test crash --locked --run-ignored only --no-capture \
-    -E 'test(=crash_nightly)' 2>&1 | tee "$log_dir/file.log"
+cargo nextest run -p voidforge-host --test it --locked --run-ignored only --no-capture \
+    -E 'test(=crash::crash_nightly)' 2>&1 | tee "$log_dir/file.log"
 file_status=${PIPESTATUS[0]}
 
 # Both stores run even when the first fails: the night reports everything it can. A defect in

@@ -2,7 +2,7 @@
 //! /register` and the web's own states, what the form keeps (§4.3), and the one-shot lines.
 //! Through the API stand-in, so each answer is staged exactly.
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::{Browser, Options, Page, Reply, World};

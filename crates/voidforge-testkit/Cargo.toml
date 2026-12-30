@@ -1,4 +1,6 @@
 [package]
+# One integration-test binary, tests/it.rs (slice 74's S2, D-101).
+autotests = false
 name = "voidforge-testkit"
 description = "Test builders and golden logs, dev only"
 version.workspace = true
@@ -21,3 +23,7 @@ proptest.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

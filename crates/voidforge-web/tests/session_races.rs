@@ -3,7 +3,7 @@
 //! never recreates a deleted record), and a new login starts with no form keys (the callback
 //! clears what `cycle_id` keeps). D-061.
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::{Reply, World};

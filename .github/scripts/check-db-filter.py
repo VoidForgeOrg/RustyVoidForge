@@ -12,7 +12,8 @@ new Postgres test in a binary the filter picks by test name (crash) would be nam
 database.sh lists its own filter's selection (`cargo nextest list --run-ignored only -E <filter>
 --message-format json`) and passes the JSON here before it runs the same filter. It fails when:
 - a test marked `#[ignore = "needs Postgres…"]` in `crates/<crate>/tests/<name>.rs` isn't
-  selected (matched by binary and by test name, a `mod`'s tests included);
+  selected (matched in the crate's one test binary, `<crate>::it`, by `<name>::<test>`, a `mod`'s
+  tests in that file included: slice 74's S2, D-101);
 - a mark mentions Postgres in any other form, unless EXCEPTIONS names that test with where it
   runs; an exception that is selected, or isn't in the list, is stale and fails too;
 - a mark sits anywhere but a test binary's own file (`crates/<crate>/tests/<name>.rs`), or isn't
@@ -29,9 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # A Postgres-only test's own mark: the reason starts with it.
 MARK = "needs Postgres"
-# Tests that need Postgres but run elsewhere, by (binary id, test name): where they run.
+# Tests that need Postgres but run elsewhere, by (binary id, <file>::<test>): where they run.
 EXCEPTIONS = {
-    ("voidforge-host::crash", "crash_nightly_postgres"): "database.sh --nightly-crash",
+    ("voidforge-host::it", "crash::crash_nightly_postgres"): "database.sh --nightly-crash",
 }
 IGNORE = re.compile(r'^\s*#\[ignore = "([^"]*)"\]')
 FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)")
@@ -43,8 +44,11 @@ class Bad(Exception):
     pass
 
 
-def marks(files: dict[str, str], packages: dict[str, str]) -> list[tuple[str, str, str]]:
-    """(binary id, test fn, the mark's reason) for every mark mentioning Postgres."""
+def marks(files: dict[str, str], packages: dict[str, str],
+          own: frozenset[tuple[str, str]] = frozenset()) -> list[tuple[str, str, str]]:
+    """(binary id, test name, the mark's reason) for every mark mentioning Postgres. A file is a
+    module of its crate's one binary, `<crate>::it`, named `<file>::<fn>`; a file in `own` (crate
+    dir, file stem) is a binary of its own, `<crate>::<file>`, named `<fn>` (RULING-74-3)."""
     found = []
     for path, text in files.items():
         lines = text.splitlines()
@@ -66,7 +70,11 @@ def marks(files: dict[str, str], packages: dict[str, str]) -> list[tuple[str, st
                     break
             if name is None:
                 raise Bad("%s:%d: a Postgres mark not followed by a test function" % (path, i + 1))
-            found.append(("%s::%s" % (packages[parts[1]], Path(path).stem), name, m.group(1)))
+            stem = Path(path).stem
+            if (parts[1], stem) in own:
+                found.append(("%s::%s" % (packages[parts[1]], stem), name, m.group(1)))
+            else:
+                found.append(("%s::it" % packages[parts[1]], "%s::%s" % (stem, name), m.group(1)))
     return found
 
 
@@ -80,6 +88,12 @@ def listed(listing: dict) -> dict[str, dict[str, bool]]:
 
 def problems(found: list[tuple[str, str, str]], tests: dict[str, dict[str, bool]]) -> list[str]:
     def cases(binary: str, name: str) -> list[bool]:
+        # The test itself, or the same fn in a mod of its file: <file>::<mod>::<fn> in the crate's
+        # one binary, <mod>::<fn> in a binary of its own.
+        if binary.endswith("::it"):
+            file, _, fn = name.partition("::")
+            return [sel for test, sel in tests.get(binary, {}).items()
+                    if test == name or (test.startswith(file + "::") and test.endswith("::" + fn))]
         return [sel for test, sel in tests.get(binary, {}).items() if test == name or test.endswith("::" + name)]
 
     out = []
@@ -116,15 +130,17 @@ def self_test() -> int:
             name: {"filter-match": {"status": "matches" if sel else "mismatch"}} for name, sel in tests.items()}}
             for binary, tests in suites.items()}}
 
-    DB, CRASH = "voidforge-store::database", "voidforge-host::crash"
+    DB, CRASH = "voidforge-store::it", "voidforge-host::it"
     db = {"crates/voidforge-store/tests/database.rs":
           "%s\nasync fn a(pool: PgPool) {}\nmod m {\n    #[sqlx::test]\n    %s\n    // why\n    async fn b() {}\n}\n"
           % (PG, PG)}
     crash_rs = ('%s\nasync fn every_retried(p: P) {}\n#[ignore = "nightly, needs Postgres: just nightly-crash"]\n'
                 'async fn crash_nightly_postgres(p: P) {}\n' % PG)
     both = {**db, "crates/voidforge-host/tests/crash.rs": crash_rs}
-    good = {DB: {"a": True, "m::b": True},
-            CRASH: {"every_retried": True, "crash_nightly_postgres": False, "other": False}}
+    good = {DB: {"database::a": True, "database::m::b": True},
+            CRASH: {"crash::every_retried": True, "crash::crash_nightly_postgres": False, "crash::other": False,
+                    # The same fn name in another file is another test (the one binary, D-101).
+                    "golden::every_retried": False}}
 
     def with_(binary: str, **tests: bool) -> dict:
         return {**good, binary: {**good[binary], **tests}}
@@ -132,26 +148,34 @@ def self_test() -> int:
     cases = [
         ("every marked test selected, a mod's and the nightly exception", both, good, 0),
         # R2's narrowed arm: `(binary(=replay_read) & test(=__nonexistent__))` selects nothing.
-        ("a binary named but narrowed to nothing", both, {**good, DB: {"a": False, "m::b": False}}, 2),
+        ("a binary named but narrowed to nothing", both, {**good, DB: {"database::a": False, "database::m::b": False}}, 2),
         # R1's N1: a third Postgres test in crash, which the filter picks by one test's name.
         ("a new Postgres test in a test-scoped binary",
          {**db, "crates/voidforge-host/tests/crash.rs": crash_rs + "%s\nasync fn a_third(p: P) {}\n" % PG},
-         with_(CRASH, a_third=False), 1),
+         with_(CRASH, **{"crash::a_third": False}), 1),
         ("a binary missing from the list", both, {CRASH: good[CRASH]}, 2),
-        ("a mod's test unselected", both, with_(DB, **{"m::b": False}), 1),
-        ("the nightly exception selected", both, with_(CRASH, crash_nightly_postgres=True), 1),
+        ("a mod's test unselected", both, with_(DB, **{"database::m::b": False}), 1),
+        ("the same fn selected in another file only", both,
+         with_(CRASH, **{"crash::every_retried": False, "golden::every_retried": True}), 1),
+        ("the nightly exception selected", both, with_(CRASH, **{"crash::crash_nightly_postgres": True}), 1),
         ("a Postgres mark in another form, not an exception",
          {**db, "crates/voidforge-host/tests/crash.rs": crash_rs + '#[ignore = "slow, needs Postgres"]\nasync fn x(p: P) {}\n'},
-         with_(CRASH, x=False), 1),
+         with_(CRASH, **{"crash::x": False}), 1),
         ("the exception gone from the source", db, good, 1),
+        ("a marked test in a file that is its own binary",
+         {**both, "crates/voidforge-host/tests/metrics.rs": "%s\nasync fn m(p: P) {}\n" % PG},
+         {**good, "voidforge-host::metrics": {"m": True}}, 0, {("voidforge-host", "metrics")}),
+        ("the same, unselected",
+         {**both, "crates/voidforge-host/tests/metrics.rs": "%s\nasync fn m(p: P) {}\n" % PG},
+         {**good, "voidforge-host::metrics": {"m": False}}, 1, {("voidforge-host", "metrics")}),
         ("an unmarked test is not needed",
          {**both, "crates/voidforge-store/tests/line.rs": "#[test]\nfn l() {}\n"},
-         {**good, "voidforge-store::line": {"l": False}}, 0),
+         with_(DB, **{"line::l": False}), 0),
     ]
     failures = 0
-    for name, files, suites, want in cases:
+    for name, files, suites, want, *own in cases:
         try:
-            got = problems(marks(files, pkgs), listed(listing(suites)))
+            got = problems(marks(files, pkgs, frozenset(own[0] if own else ())), listed(listing(suites)))
         except Bad as e:
             got = [str(e)]
         if len(got) != want:
@@ -182,9 +206,13 @@ def main() -> int:
     for manifest in ROOT.glob("crates/*/Cargo.toml"):
         m = re.search(r'^name = "([^"]+)"', manifest.read_text(), re.M)
         packages[manifest.parent.name] = m.group(1)
+    # Test files that are binaries of their own: a [[test]] named other than "it" (RULING-74-3).
+    own = frozenset((manifest.parent.name, name) for manifest in ROOT.glob("crates/*/Cargo.toml")
+                    for name in re.findall(r'^\[\[test\]\]\nname = "([^"]+)"', manifest.read_text(), re.M)
+                    if name != "it")
     files = {str(p.relative_to(ROOT)): p.read_text() for p in sorted(ROOT.glob("crates/**/*.rs"))}
     try:
-        found = marks(files, packages)
+        found = marks(files, packages, own)
     except Bad as e:
         print("check-db-filter: %s" % e)
         return 1

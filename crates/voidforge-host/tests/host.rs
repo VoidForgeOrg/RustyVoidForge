@@ -2,7 +2,7 @@
 //! per step of the Architectural Design's write path and per crash-table row that applies before
 //! idempotency (P2.4) and recovery (P2.5). The clock is manual, so every test is deterministic.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;

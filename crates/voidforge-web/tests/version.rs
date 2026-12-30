@@ -1,7 +1,7 @@
 //! `GET /version` (P7.1, D-076): the web's own identity, public, JSON and never cached, with the
 //! same shape as the server's. It reads no session and calls nothing.
 
-mod common;
+use crate::common;
 
 use common::{WEB_VERSION, World};
 use serde_json::{Value, json};

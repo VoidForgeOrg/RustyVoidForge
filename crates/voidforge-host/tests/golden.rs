@@ -1,9 +1,9 @@
 //! Golden logs (Technical Plan P2.6; decision log D-040): the goldens in `tests/golden/` replay
 //! exactly, they are what a fresh recording gives (so they change only through `just bless`),
 //! a tampered golden is pinpointed, and together they cover every command, event and outcome.
-//! `.github/scripts/determinism.sh` runs this binary; `just bless` runs [`bless`].
+//! `.github/scripts/determinism.sh` runs this file's tests; `just bless` runs [`bless`].
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

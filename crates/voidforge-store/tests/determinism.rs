@@ -1,7 +1,7 @@
 //! The determinism suite's snapshot round trip (Technical Plan, CI/CD: "Double run, observation
 //! invariance, golden replays and snapshot round trip"; decision log D-024, D-035).
 //!
-//! testkit may not depend on store (Project layering), so this binary drives testkit's harnesses
+//! testkit may not depend on store (Project layering), so this file drives testkit's harnesses
 //! (`Scenario`, `Economy`, the busy world) and worldgen's generated worlds from the store side,
 //! as worldgen's own `determinism` binary does. `just determinism` and the CI job run it, and run
 //! [`two_process_double_run`] in two processes.

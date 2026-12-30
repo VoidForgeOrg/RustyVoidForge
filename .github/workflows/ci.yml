@@ -132,6 +132,10 @@ jobs:
           .github/scripts/test-build-identity.sh
       - name: The justfile's build lock, one heavy run at a time on a machine (slice 74, D-098), its cases
         run: .github/scripts/test-build-lock.sh
+      - name: Every integration-test file is declared in its crate's one test binary (slice 74, D-101)
+        run: |
+          python3 .github/scripts/check-test-modules.py --self-test
+          python3 .github/scripts/check-test-modules.py
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy, warnings as errors
@@ -317,9 +321,9 @@ jobs:
               --commit "$VOIDFORGE_GIT_SHA" --build "$VOIDFORGE_BUILD" -- "target/debug/voidforge-$bin" "$check"
           done
       - name: Token checks against the real dex
-        run: SQLX_OFFLINE=true cargo nextest run -p voidforge-server --test dex --locked --run-ignored only --no-capture
+        run: SQLX_OFFLINE=true cargo nextest run -p voidforge-server --test it --locked --run-ignored only --no-capture -E 'test(/^dex::/)'
       - name: The dex client against the real dex (P6.2, D-072)
-        run: SQLX_OFFLINE=true cargo nextest run -p voidforge-server --test dex_grpc --locked --run-ignored only --no-capture
+        run: SQLX_OFFLINE=true cargo nextest run -p voidforge-server --test it --locked --run-ignored only --no-capture -E 'test(/^dex_grpc::/)'
       - name: On failure, the logs (serve, the bots, the terminal login, seed, dex, Postgres)
         if: failure()
         run: |

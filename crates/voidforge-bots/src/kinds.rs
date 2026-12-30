@@ -80,7 +80,7 @@ mod tests {
 
     /// Rules v0's `/rules` answer, as the server's routes snapshot pins it.
     fn v0() -> Value {
-        let snap = include_str!("../../voidforge-server/tests/snapshots/routes__rules_v0.snap");
+        let snap = include_str!("../../voidforge-server/tests/snapshots/it__routes__rules_v0.snap");
         let body = snap.splitn(3, "---\n").nth(2).expect("an insta snapshot");
         serde_json::from_str(body).expect("the snapshot is the view's JSON")
     }

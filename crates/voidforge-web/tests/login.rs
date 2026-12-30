@@ -2,7 +2,7 @@
 //! credentials and signs what each test asks for, and an API that answers `/players/me`.
 //! Each check the lead's ruling names (T1) has a test here that fails when the check is gone.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

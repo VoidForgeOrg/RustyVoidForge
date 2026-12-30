@@ -82,6 +82,8 @@ _lint:
     .github/scripts/test-scratch-db.sh
     .github/scripts/test-database-guard.sh
     .github/scripts/test-build-lock.sh
+    python3 .github/scripts/check-test-modules.py --self-test
+    python3 .github/scripts/check-test-modules.py
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     python3 tests/guardrails/check_no_floats.py
@@ -200,12 +202,12 @@ serve:
 # Records the slice 72 preservation oracle into tests/oracle/pre-catalog/ (decision log D-089), once:
 # it refuses a directory that already holds a recording, because the oracle is never re-blessed.
 oracle-record:
-    VOIDFORGE_ORACLE_RECORD=1 {{lock}} oracle-record cargo nextest run -p voidforge-store --test oracle --locked --run-ignored only -E 'test(=record)' --no-capture
+    VOIDFORGE_ORACLE_RECORD=1 {{lock}} oracle-record cargo nextest run -p voidforge-store --test it --locked --run-ignored only -E 'test(=oracle::record)' --no-capture
 
 # Records every golden scenario through the host into tests/golden/ (decision log D-040). Golden
 # files change only this way, and a reviewer checks every change: call it out in the PR body.
 bless:
-    VOIDFORGE_BLESS=1 {{lock}} bless cargo nextest run -p voidforge-host --test golden --locked --run-ignored only -E 'test(=bless)' --no-capture
+    VOIDFORGE_BLESS=1 {{lock}} bless cargo nextest run -p voidforge-host --test it --locked --run-ignored only -E 'test(=golden::bless)' --no-capture
 
 # The CI e2e job's scenario (decision log D-052): bots log in through dex, join, build, race to
 # colonize and transport cargo, against a fresh universe and the real serve binary; then the
@@ -283,10 +285,10 @@ smoke-extra:
 # Needs the CI dex config, which has the password grant: DEX_CONFIG=config.ci.yaml just up. The
 # client's tests create dex logins (p62-*@voidforge.test), which stay in dex's database.
 dex-test:
-    {{lock}} dex-test cargo nextest run -p voidforge-server --test dex --test dex_grpc --locked --run-ignored only --no-capture
+    {{lock}} dex-test cargo nextest run -p voidforge-server --test it --locked --run-ignored only --no-capture -E 'test(/^dex::/) | test(/^dex_grpc::/)'
 
 # Writes crates/voidforge-api-types/openapi.json from the API types (decision log D-045). The
 # public contract changes only this way, and a reviewer checks every change: call it out in the
 # PR body.
 openapi:
-    VOIDFORGE_BLESS_OPENAPI=1 {{lock}} openapi cargo nextest run -p voidforge-api-types --test openapi_file --locked --run-ignored only -E 'test(=bless)' --no-capture
+    VOIDFORGE_BLESS_OPENAPI=1 {{lock}} openapi cargo nextest run -p voidforge-api-types --test it --locked --run-ignored only -E 'test(=openapi_file::bless)' --no-capture
