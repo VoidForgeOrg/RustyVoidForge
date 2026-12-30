@@ -3152,14 +3152,15 @@ Each entry records its date, the package that made it, the decision, the reasons
 - **Why:** lint was a PR's longest job, at 1,642 s on main's last run (12-29). Its two long steps were the guardrail fixtures (722 s) and the collector, Postgres-health and dex-log checks (652 s), with the nightly's checks next (121 s). Everything else, fmt and clippy included, took about 3 minutes. The next-longest job was e2e, at 630 s.
 - **Decision:** three jobs, each with the same docs-only condition (D-068):
   - `lint` keeps the fast scripts, fmt, clippy, no-floats and web isolation.
-  - `guardrails` runs the fixtures. It keeps the toolchain and rust-cache.
+  - `guardrails` runs the fixtures. It keeps the toolchain and rust-cache, with `save-if` main and `prefix-key: v1-rust` like the others (D-099, D-100). That makes ci.yml's seventh rust-cache step and the repository's tenth (QA and R1's R1-1): one more cache entry, saved from main only.
   - `stack-checks` runs the collector, Postgres-health and dex-log checks with their mutants, and the nightly's checks. They need Docker and Python only, so the job has no toolchain and no cache entry.
   - `just lint` still runs all of it, in one go.
 - **The ruleset:** "main: required CI checks" (25258005) must require `guardrails` and `stack-checks` beside `lint`, or those checks stop protecting main. That is Tom's change, made when this merges; the exact body is in slices/74-build-speed/ruleset-25258005-after.json.
-- **Expected:** a PR's time to green falls from lint's ~27 min to the longest job's: stack-checks at ~12 to 13 min, then e2e's ~10.5. The measure is this PR's own CI times, and the median over the next ten PRs.
+- **Measured on this PR's CI** (6cc3ef0, all 11 jobs green): lint 237 s, guardrails 560 s, stack-checks 786 s, e2e 615 s, drill 458 s, database 362 s. The longest job is now stack-checks, at 13.1 min, against lint's 27.4 on main. The lasting measure is the median time to green over the next ten PRs.
 - **Not done, C4** (splitting e2e's new-kinds walk off): it would take e2e to ~7 min, but stack-checks would still be the longest job, so it buys nothing yet.
 - Known limits:
   - **More runner minutes:** each new job checks out and sets up again, about a minute each.
   - **A new long lint step** belongs in one of the side jobs, or lint becomes the long pole again.
+  - **Any new required check needs the same order, every time** (R1's nit): the ruleset change is applied first, then the PR that adds the job merges at once. A required check that never reports blocks every PR, and a job that isn't required doesn't protect main.
 - Where it's recorded: `.github/workflows/ci.yml`, `.github/scripts/check-nightly.py`'s docstring, `AGENTS.md`.
 

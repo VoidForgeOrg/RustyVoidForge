@@ -144,6 +144,9 @@ jobs:
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - name: Guardrail fixtures (determinism bans and web isolation)
         run: python3 tests/guardrails/run_fixtures.py
 
