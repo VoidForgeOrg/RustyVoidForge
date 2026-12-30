@@ -83,3 +83,9 @@ unimplemented = "warn"
 # of wrapping silently (D-032). The core, rules and worldgen also forbid unchecked operators.
 [profile.release]
 overflow-checks = true
+
+# Line tables only in dev and test builds (slice 74's S3, D-100): backtraces and panics keep their
+# function names and file:line, without the full debug info no seat's debugger uses. It cuts a
+# cold build's CPU by about a quarter (25%), and the bytes linked and stored on every edit.
+[profile.dev]
+debug = "line-tables-only"

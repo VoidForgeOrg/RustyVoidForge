@@ -70,7 +70,10 @@ jobs:
         with:
         # Only main saves (slice 74's C3, D-099); a pull request restores main's caches. One entry
         # per job per PR ref took the repository past GitHub's 10 GB, evicting main's.
+        # prefix-key: the cache key ignores the build profile, so a profile change (D-100's
+        # line-tables-only) bumps it, or main would restore and keep the old profile's cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - name: No managed blocks in tracked files
         run: .github/scripts/check-no-managed-blocks.sh
       - name: Managed-block check regression cases
@@ -171,6 +174,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
           tool: cargo-nextest@0.9.148
@@ -194,6 +198,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
           tool: cargo-nextest@0.9.148
@@ -233,6 +238,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
           tool: cargo-nextest@0.9.148
@@ -280,6 +286,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
         with:
           tool: cargo-nextest@0.9.148
@@ -401,6 +408,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v1-rust
       - name: dex (CI config), healthy
         run: docker compose -f deploy/compose.yaml up --build --detach --wait --wait-timeout 300 dex
       - name: The drill
