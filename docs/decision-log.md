@@ -3110,31 +3110,39 @@ Each entry records its date, the package that made it, the decision, the reasons
 - **Decision:**
   - Each crate with integration tests sets `autotests = false` and declares one `[[test]]` named `it`, at `tests/it.rs`. That file declares the shared `common` module, if any, and every test file as a module.
   - The files stay where they are, so their `include_str!` paths and fixtures don't move. A file's `mod common;` becomes `use crate::common;`. insta's snapshots gain the `it__` prefix that the module path gives them; the bots crate's `include_str!` of a server snapshot follows.
-  - A test is named `<file>::<test>`. The two harnesses that run a child of their own binary (host's `crash_child`, the server's `accounts_child`) now name it through `module_path!()`.
+  - **Files with process-wide state stay binaries of their own** (RULING-74-3, R1-1). These are host's `metrics`, `progress`, `recovery`, `restart_caught_up` and `restart_still_behind`, and web's `logs`, `metrics` and `trace`. They install a global subscriber, the metrics recorder or a log sink. Under plain `cargo test`, a crate's binary runs its tests as threads of one process, so these files' tests failed there (11 of them: R1's run). The repo promises plain `cargo test` works (web's AGENTS.md, `tests/logs.rs`, telemetry's `testing.rs`). Each is a `[[test]]` named after its file, unchanged from before; a later file like them gets the same.
+  - A test is named `<file>::<test>` in `it`, and `<test>` in a binary of its own, as before. The two harnesses that run a child of their own binary (host's `crash_child`, the server's `accounts_child`) now name it through `module_path!()`.
 - **Every filter moved to the new names:**
   - justfile: oracle-record, bless, dex-test and openapi.
   - CI's two dex steps; determinism.sh; the nightly scripts (sim, crash, golden).
   - database.sh: its crash run, and its Postgres filter, now `binary(=it) & (test(/^database::/) | …)`.
   - `.config/nextest.toml`'s host-crash group: `binary_id(voidforge-host::it) & test(/^crash::/)`.
   - AGENTS.md's dex command.
-  - **A new check, `.github/scripts/check-test-modules.py`** (lint, in the justfile and CI). `autotests = false` turns off cargo's discovery, so a test file without its `mod` line in `tests/it.rs` would never build or run, silently. The check fails on that, on an `it.rs` naming a missing file, on a crate that turns autotests back on, and on a `tests/<dir>/main.rs` (cargo's multi-file layout, also never built: QA's LOW-1). A module directory, `tests/<dir>/mod.rs`, counts as a file. It has 9 self-test cases, and a planted `tests/zz_new.rs` and `tests/zz/main.rs` each fail it.
+  - **A new check, `.github/scripts/check-test-modules.py`** (lint, in the justfile and CI). `autotests = false` turns off cargo's discovery, so a file outside `tests/it.rs` that isn't a `[[test]]` of its own would never build or run, silently. The check reads the test targets from `cargo metadata` (R1-2) and fails on each of these:
+    - an undeclared file, or an `it.rs` naming a missing one;
+    - an `it` target removed or repointed, or an own target not at `tests/<name>.rs`;
+    - a file both in `it.rs` and its own target (autotests turned back on);
+    - an undeclared `tests/<dir>/mod.rs`, or a `tests/<dir>/main.rs` (QA's LOW-1).
+
+    It has 11 self-test cases. On the real tree, removing host's `it` target, repointing it, turning autotests on, removing an own target, or adding an undeclared `tests/extra/mod.rs` each fails it. `check-db-filter.py` names a mark in an own-binary file by that binary (15 cases).
   - `check-db-filter.py` now names a mark's test `<crate>::it`, `<file>::<fn>`, with a new self-test case: a same-named fn in another file doesn't count. 13 cases.
 - **Tested by effect** (slices/74-build-speed/proof-s2):
   - **The same tests.** `cargo nextest list --workspace --run-ignored all`, before and after, lists the same 1,290 tests, by crate and `<file>::<test>` name (before, the binary's name was the file), with the same 224 ignored. The diff is empty.
   - **`just test` passes:** 1,066 run, 224 skipped, as on main.
+  - **Plain `cargo test --workspace --no-fail-fast`** fails only the two tests that fail on base too (known limits); R1's 11 pass.
   - **The build,** measured with `cargo nextest run --workspace --no-run` in a target of its own on disk, under the build lock, with line-tables-only on both sides (D-100):
 
     | | before | after | change |
     |---|---|---|---|
-    | cold CPU (user+sys) | 694 s | 577 s | −17% |
-    | CPU after a one-line edit in voidforge-core | 61 s | 23 s | −62% |
-    | target | 8.7 GB | 5.2 GB | −41% |
-    | executables in deps | 4.3 GB (106) | 1.5 GB (47) | −65% |
+    | cold CPU (user+sys) | 757 s | 620 s | −18% |
+    | CPU after a one-line edit in voidforge-core | 60 s | 29 s | −51% |
+    | target | 8.7 GB | 5.8 GB | −33% |
+    | executables in deps | 4.3 GB (106) | 1.9 GB (55) | −55% |
 
-    Wall time after the edit didn't change (13 s against 12 s): this host has the cores to link the 59 binaries in parallel. The CPU saved goes to the other seats.
+    That is with the eight own-binary files (RULING-74-3). Without them it was 61 s to 23 s and 8.7 to 5.2 GB (proof-s2/times-51891cf.txt). Wall time after the edit hardly moves (18 s against 15 s): this host has the cores to link the binaries in parallel. The CPU saved goes to the other seats.
 - Known limits:
   - **A `mod` line behind a `cfg` that is never true** (`#[cfg(any())] mod x;`) passes the check, and the file doesn't build (QA's N-1).
-  - **Tests that rely on a process of their own** (metrics, progress, the two restart files: the global meter) still get one, because nextest runs each test in its own process. Their comments now say so.
-  - **Under plain `cargo test`, a crate's integration tests now share one process.** nextest, the runner here, still gives each test its own process.
+  - **Plain `cargo test` fails two tests, on base and head alike:** host's unit test `instruments::tests::latency_buckets_tell_milliseconds_apart` (3 runs in 4), and the server's `register::every_refused_registration_is_one_count_under_its_code`, which fails in its own binary on base too. Neither is S2's. nextest passes both.
+  - **A new file with process-wide state** needs its own `[[test]]`. Nothing detects the need: plain `cargo test` fails, and nextest doesn't.
 - Where it's recorded: `crates/*/tests/it.rs`, each crate's `Cargo.toml`, `justfile`, `.github/workflows/ci.yml`, `.github/scripts/{database.sh,check-db-filter.py,determinism.sh,nightly-*.sh}`, `.github/scripts/check-test-modules.py`, `.config/nextest.toml`, `AGENTS.md`.
 

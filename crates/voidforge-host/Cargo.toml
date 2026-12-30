@@ -34,3 +34,33 @@ workspace = true
 [[test]]
 name = "it"
 path = "tests/it.rs"
+
+# Its own binary: it holds process-wide state (a global subscriber, the metrics recorder or the
+# log sink), so under plain `cargo test` it must not share a process (RULING-74-3, D-101).
+[[test]]
+name = "metrics"
+path = "tests/metrics.rs"
+
+# Its own binary: it holds process-wide state (a global subscriber, the metrics recorder or the
+# log sink), so under plain `cargo test` it must not share a process (RULING-74-3, D-101).
+[[test]]
+name = "progress"
+path = "tests/progress.rs"
+
+# Its own binary: it holds process-wide state (a global subscriber, the metrics recorder or the
+# log sink), so under plain `cargo test` it must not share a process (RULING-74-3, D-101).
+[[test]]
+name = "recovery"
+path = "tests/recovery.rs"
+
+# Its own binary: it holds process-wide state (a global subscriber, the metrics recorder or the
+# log sink), so under plain `cargo test` it must not share a process (RULING-74-3, D-101).
+[[test]]
+name = "restart_caught_up"
+path = "tests/restart_caught_up.rs"
+
+# Its own binary: it holds process-wide state (a global subscriber, the metrics recorder or the
+# log sink), so under plain `cargo test` it must not share a process (RULING-74-3, D-101).
+[[test]]
+name = "restart_still_behind"
+path = "tests/restart_still_behind.rs"

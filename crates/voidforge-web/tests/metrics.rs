@@ -5,7 +5,7 @@
 //! that can stage it; each such exit is typed `LoginOutcome::Failed`, so the compiler keeps the set
 //! closed.
 
-use crate::common;
+mod common;
 
 use std::collections::HashMap;
 use std::sync::Arc;

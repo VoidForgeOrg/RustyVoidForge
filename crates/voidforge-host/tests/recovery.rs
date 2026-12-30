@@ -2,7 +2,7 @@
 //! A host that stops, cleanly or not, comes back byte-identical to one that never stopped. The
 //! Postgres side is in `postgres.rs`.
 
-use crate::common;
+mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

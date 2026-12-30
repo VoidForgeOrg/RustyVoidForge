@@ -1,8 +1,8 @@
-//! P5.1 (D-064), P7.6b (D-082): the host's metrics move when the game does. One test in its own process (nextest
-//! runs each test in one; the crate's tests share a binary, D-101): the gauges are registered on
-//! the process's global meter, so a second host in the same process would add its own readings.
+//! P5.1 (D-064), P7.6b (D-082): the host's metrics move when the game does. One test in its own binary:
+//! the gauges are registered on the process's global meter, so a second host in the same process
+//! would add its own readings.
 
-use crate::common;
+mod common;
 
 use common::{EPOCH, GatedLog, PATIENCE, clock_at};
 use voidforge_core::command::{Action, Command};

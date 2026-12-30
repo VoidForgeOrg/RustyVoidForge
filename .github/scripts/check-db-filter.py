@@ -44,8 +44,11 @@ class Bad(Exception):
     pass
 
 
-def marks(files: dict[str, str], packages: dict[str, str]) -> list[tuple[str, str, str]]:
-    """(binary id, <file>::<test fn>, the mark's reason) for every mark mentioning Postgres."""
+def marks(files: dict[str, str], packages: dict[str, str],
+          own: frozenset[tuple[str, str]] = frozenset()) -> list[tuple[str, str, str]]:
+    """(binary id, test name, the mark's reason) for every mark mentioning Postgres. A file is a
+    module of its crate's one binary, `<crate>::it`, named `<file>::<fn>`; a file in `own` (crate
+    dir, file stem) is a binary of its own, `<crate>::<file>`, named `<fn>` (RULING-74-3)."""
     found = []
     for path, text in files.items():
         lines = text.splitlines()
@@ -67,7 +70,11 @@ def marks(files: dict[str, str], packages: dict[str, str]) -> list[tuple[str, st
                     break
             if name is None:
                 raise Bad("%s:%d: a Postgres mark not followed by a test function" % (path, i + 1))
-            found.append(("%s::it" % packages[parts[1]], "%s::%s" % (Path(path).stem, name), m.group(1)))
+            stem = Path(path).stem
+            if (parts[1], stem) in own:
+                found.append(("%s::%s" % (packages[parts[1]], stem), name, m.group(1)))
+            else:
+                found.append(("%s::it" % packages[parts[1]], "%s::%s" % (stem, name), m.group(1)))
     return found
 
 
@@ -81,10 +88,13 @@ def listed(listing: dict) -> dict[str, dict[str, bool]]:
 
 def problems(found: list[tuple[str, str, str]], tests: dict[str, dict[str, bool]]) -> list[str]:
     def cases(binary: str, name: str) -> list[bool]:
-        # <file>::<fn> itself, or the same fn in a mod of that file (<file>::<mod>::<fn>).
-        file, _, fn = name.partition("::")
-        return [sel for test, sel in tests.get(binary, {}).items()
-                if test == name or (test.startswith(file + "::") and test.endswith("::" + fn))]
+        # The test itself, or the same fn in a mod of its file: <file>::<mod>::<fn> in the crate's
+        # one binary, <mod>::<fn> in a binary of its own.
+        if binary.endswith("::it"):
+            file, _, fn = name.partition("::")
+            return [sel for test, sel in tests.get(binary, {}).items()
+                    if test == name or (test.startswith(file + "::") and test.endswith("::" + fn))]
+        return [sel for test, sel in tests.get(binary, {}).items() if test == name or test.endswith("::" + name)]
 
     out = []
     for binary, name, reason in found:
@@ -152,14 +162,20 @@ def self_test() -> int:
          {**db, "crates/voidforge-host/tests/crash.rs": crash_rs + '#[ignore = "slow, needs Postgres"]\nasync fn x(p: P) {}\n'},
          with_(CRASH, **{"crash::x": False}), 1),
         ("the exception gone from the source", db, good, 1),
+        ("a marked test in a file that is its own binary",
+         {**both, "crates/voidforge-host/tests/metrics.rs": "%s\nasync fn m(p: P) {}\n" % PG},
+         {**good, "voidforge-host::metrics": {"m": True}}, 0, {("voidforge-host", "metrics")}),
+        ("the same, unselected",
+         {**both, "crates/voidforge-host/tests/metrics.rs": "%s\nasync fn m(p: P) {}\n" % PG},
+         {**good, "voidforge-host::metrics": {"m": False}}, 1, {("voidforge-host", "metrics")}),
         ("an unmarked test is not needed",
          {**both, "crates/voidforge-store/tests/line.rs": "#[test]\nfn l() {}\n"},
          with_(DB, **{"line::l": False}), 0),
     ]
     failures = 0
-    for name, files, suites, want in cases:
+    for name, files, suites, want, *own in cases:
         try:
-            got = problems(marks(files, pkgs), listed(listing(suites)))
+            got = problems(marks(files, pkgs, frozenset(own[0] if own else ())), listed(listing(suites)))
         except Bad as e:
             got = [str(e)]
         if len(got) != want:
@@ -190,9 +206,13 @@ def main() -> int:
     for manifest in ROOT.glob("crates/*/Cargo.toml"):
         m = re.search(r'^name = "([^"]+)"', manifest.read_text(), re.M)
         packages[manifest.parent.name] = m.group(1)
+    # Test files that are binaries of their own: a [[test]] named other than "it" (RULING-74-3).
+    own = frozenset((manifest.parent.name, name) for manifest in ROOT.glob("crates/*/Cargo.toml")
+                    for name in re.findall(r'^\[\[test\]\]\nname = "([^"]+)"', manifest.read_text(), re.M)
+                    if name != "it")
     files = {str(p.relative_to(ROOT)): p.read_text() for p in sorted(ROOT.glob("crates/**/*.rs"))}
     try:
-        found = marks(files, packages)
+        found = marks(files, packages, own)
     except Bad as e:
         print("check-db-filter: %s" % e)
         return 1

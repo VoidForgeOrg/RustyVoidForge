@@ -1,10 +1,10 @@
 //! QA's F1 on c1c168c, R2 on f1399d7 and RULING-3 (D-082): start-up is not behind, however long.
 //! An event came due while serve was down for a minute; the host's catch-up turn is held in its
 //! append for 40 s, longer than the peak window, before the API serves reads. Throughout,
-//! world behind is absent; once reads are served it reads 0, holding no peak. Its own process
-//! (nextest runs each test in one, D-101): the gauges are on the process's global meter.
+//! world behind is absent; once reads are served it reads 0, holding no peak. Its own binary:
+//! the gauges are on the process's global meter.
 
-use crate::common;
+mod common;
 
 use std::time::Duration;
 use voidforge_testkit::v0;
