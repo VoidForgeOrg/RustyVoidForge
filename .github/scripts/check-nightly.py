@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The nightly workflow's static rules (Technical Plan P5.3; decision log D-066), run by CI's lint
-job. A finding is an error with the rule it breaks.
+"""The nightly workflow's static rules (Technical Plan P5.3; decision log D-066), run by CI's
+stack-checks job (slice 74's C1, D-102). A finding is an error with the rule it breaks.
 
 - The workflow reads only: `permissions: contents: read` at the top.
 - Only `report` may write, and only issues: `contents: read, issues: write`.
